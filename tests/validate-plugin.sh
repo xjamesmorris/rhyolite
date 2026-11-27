@@ -1209,6 +1209,61 @@ lane_failure_prompt="${SKILL_ROOT}/security-lane-failure-prompt.txt"
     tr '\n' ' ' < "${lane_failure_prompt}" | sed -E 's/[[:space:]]+/ /g' |
         grep -Fq "rejects a report longer than $(sed -n 's/^SECURITY_LANE_FAILURE_REPORT_CHARACTER_LIMIT=//p' "${RUNNER}") characters." ||
     fail 'The failed-lane analysis contract drifted from the runner validator.'
+# The lane coaching request names its skill mode and ends with the line after
+# which the runner appends the coaching guide; its note contract matches the
+# runner's validator; and the private guide's technique vocabulary and
+# coaching signals are the runner's.
+coaching_prompt="${SKILL_ROOT}/security-coaching-prompt.txt"
+coaching_guide="${PLUGIN_ROOT}/skills/security-lane-cheerleader/SKILL.md"
+[[ "$(
+    sed -n '/^RHYOLITE_SECURITY_COACHING_NOTE_V1$/,/^END_RHYOLITE_SECURITY_COACHING_NOTE_V1$/p' \
+        "${coaching_prompt}" | grep -E '^[A-Z][A-Z ]+$' | paste -sd '|'
+)" == 'ANALYSIS|QUESTIONS TO ANSWER|NEXT MOVES|ENCOURAGEMENT' ]] &&
+    grep -Fxq 'TECHNIQUES: <one to four technique names from the guide, separated by commas>' \
+        "${coaching_prompt}" &&
+    grep -Fxq 'PESSIMISM: <low, medium, or high>' "${coaching_prompt}" &&
+    grep -Fq 'SECTIONS = ["ANALYSIS", "QUESTIONS TO ANSWER", "NEXT MOVES", "ENCOURAGEMENT"]' \
+        "${RUNNER}" &&
+    [[ "$(sed -n 's/^SECURITY_COACHING_MAX_TECHNIQUES=//p' "${RUNNER}")" == 4 ]] &&
+    [[ "$(head -n 1 -- "${coaching_prompt}")" == "$(
+        sed -n "s/^SECURITY_COACHING_PROTOCOL='\\(.*\\)'$/\\1/p" "${RUNNER}"
+    )" ]] &&
+    [[ "$(tail -n 1 -- "${coaching_prompt}")" == 'Coaching guide:' ]] &&
+    grep -Fxq 'Use the /readonly-repository-review skill in its lane coaching mode.' \
+        "${coaching_prompt}" &&
+    tr '\n' ' ' < "${coaching_prompt}" | sed -E 's/[[:space:]]+/ /g' |
+        grep -Fq "rejects a note longer than $(
+            sed -n 's/^SECURITY_COACHING_NOTE_CHARACTER_LIMIT=//p' "${RUNNER}"
+        ) characters, encouragement longer than $(
+            sed -n 's/^SECURITY_COACHING_ENCOURAGEMENT_CHARACTER_LIMIT=//p' "${RUNNER}"
+        ) characters" ||
+    fail 'The lane coaching note contract drifted from the runner validator.'
+[[ "$(
+    sed -n '/^## Technique vocabulary$/,/^## /p' "${coaching_guide}" |
+        sed -n 's/^- `\([a-z-]*\)`: .*/\1/p' | paste -sd ' '
+)" == "$(sed -n "s/^SECURITY_COACHING_TECHNIQUES='\\(.*\\)'$/\\1/p" "${RUNNER}")" ]] &&
+    [[ "$(sed -n 1,5p "${coaching_guide}" | grep -cFx -e '---' \
+        -e 'name: security-lane-cheerleader' -e 'user-invocable: false')" == 4 ]] ||
+    fail 'The coaching guide vocabulary drifted from the runner, or the guide became user-invocable.'
+for coaching_trigger in $(
+    sed -n "s/^SECURITY_COACHING_TRIGGERS='\\(.*\\)'$/\\1/p" "${RUNNER}"
+); do
+    grep -Fq "\`${coaching_trigger}\`" "${coaching_guide}" &&
+        grep -Fq "\`${coaching_trigger}\`" "${coaching_prompt}" ||
+        fail "The coaching signal ${coaching_trigger} is not explained to the coach."
+done
+# Every later iteration's request explains the optional coaching note and
+# gives the lane the standing psychological-safety guidance.
+for coaching_iteration_prompt in "${SKILL_ROOT}/security-iteration-prompt.txt" \
+    "${SKILL_ROOT}/security-cross-lane-iteration-prompt.txt"; do
+    tr '\n' ' ' < "${coaching_iteration_prompt}" | sed -E 's/[[:space:]]+/ /g' |
+        grep -Fq 'Security review is hard, and getting stuck is a normal part of the work, not a verdict on this scan.' &&
+        tr '\n' ' ' < "${coaching_iteration_prompt}" | sed -E 's/[[:space:]]+/ /g' |
+            grep -Fq 'When the line `Coaching note for this iteration:` follows the' &&
+        tr '\n' ' ' < "${coaching_iteration_prompt}" | sed -E 's/[[:space:]]+/ /g' |
+            grep -Fq 'Under LIMITATIONS, also say where you got stuck' ||
+        fail "An iteration request lost its coaching or psychological-safety guidance: ${coaching_iteration_prompt}"
+done
 for iteration_mode_file in "${SKILL}" "${WORKER_AGENT}" \
     "${PLUGIN_ROOT}/claude/agents/repo-review-worker.md"; do
     grep -Fq 'RHYOLITE_SECURITY_SCAN_ITERATION_V1' "${iteration_mode_file}" &&
@@ -1217,8 +1272,10 @@ for iteration_mode_file in "${SKILL}" "${WORKER_AGENT}" \
         grep -Fq 'RHYOLITE_SECURITY_BRIEFING_V1' "${iteration_mode_file}" &&
         grep -Fq 'RHYOLITE_SECURITY_BRIEFING_PACKET_V1' "${iteration_mode_file}" &&
         grep -Fq 'RHYOLITE_SECURITY_LANE_FAILURE_ANALYSIS_V1' "${iteration_mode_file}" &&
-        grep -Fq 'RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1' "${iteration_mode_file}" ||
-        fail "The iterative scan, lane review, briefing, and failed-lane analysis modes are not described: ${iteration_mode_file}"
+        grep -Fq 'RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1' "${iteration_mode_file}" &&
+        grep -Fq 'RHYOLITE_SECURITY_COACHING_V1' "${iteration_mode_file}" &&
+        grep -Fq 'RHYOLITE_SECURITY_COACHING_NOTE_V1' "${iteration_mode_file}" ||
+        fail "The iterative scan, lane review, briefing, failed-lane analysis, and lane coaching modes are not described: ${iteration_mode_file}"
 done
 grep -Fq 'SECTIONS = ["SCAN CONTEXT", "SECURITY FINDINGS", "COVERAGE", "LIMITATIONS"]' "${RUNNER}" &&
     [[ "${scan_report_contract}" == *$'\nSCAN CONTEXT\nSECURITY FINDINGS\nCOVERAGE\nLIMITATIONS\n'* ]] ||
@@ -7908,7 +7965,8 @@ PY
 else
     grep -Fq '"defaultLocalOnly": true' \
         "${COPILOT_HOME}/settings.json" || exit 80
-    python3 - "${COPILOT_HOME}/settings.json" <<'PY'
+    # Every subagent profile is pinned to this session's approved effort.
+    python3 - "${COPILOT_HOME}/settings.json" "${reasoning_effort}" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -7929,7 +7987,7 @@ for name in (
     profile = agents.get(name)
     if profile != {
         "model": "inherit",
-        "effortLevel": "max",
+        "effortLevel": sys.argv[2],
         "contextTier": "long_context",
     }:
         raise SystemExit(f"unexpected {name} subagent profile: {profile!r}")
@@ -9259,6 +9317,64 @@ emit_mock_invalid_scan_report() {
         'Check the sum for overflow before comparing.' \
         '================================================================================'
 }
+# A lane coaching session answers with one coaching note for the scan named
+# in its signals, logged per scan and boundary. MOCK_COACHING_MODE=invalid
+# names a technique outside the vocabulary, =pressure presses for more
+# findings, =foreign names another scan's finding ID, =fail ends the session
+# with an error, and =refused has the provider decline it;
+# MOCK_COACHING_BLOCK_PID_DIRECTORY blocks it until it is stopped. Its
+# evidence quotes scan reports, so it is recognized by its first line.
+if [[ "$(head -n 1 -- "${mock_worker_request}")" == \
+    RHYOLITE_SECURITY_COACHING_V1 ]]; then
+    mock_coaching_lane="$(
+        sed -n 's/^Scan: \([A-F]\)$/\1/p' "${mock_worker_request}" | head -n 1
+    )"
+    mock_coaching_after="$(
+        sed -n 's/^Completed iterations: \([0-9]\) of [0-9];.*/\1/p' \
+            "${mock_worker_request}" | head -n 1
+    )"
+    cp -- "${mock_worker_request}" \
+        "${MOCK_LOG}.coaching-request.${mock_coaching_lane:-unknown}.${mock_coaching_after:-0}"
+    rm -f -- "${mock_worker_request}"
+    if [[ -n "${MOCK_COACHING_BLOCK_PID_DIRECTORY-}" ]]; then
+        printf '%s\n' "$$" \
+            > "${MOCK_COACHING_BLOCK_PID_DIRECTORY}/${mock_coaching_lane:-unknown}"
+        sleep 300 &
+        wait "$!"
+        exit 96
+    fi
+    case "${MOCK_COACHING_MODE-valid}" in
+        fail)
+            printf 'mock coaching failure for scan %s\n' "${mock_coaching_lane}" >&2
+            exit 1
+            ;;
+        refused)
+            mock_emit_transient=refused
+            exit 1
+            ;;
+    esac
+    mock_coaching_techniques='articulate-blocker, Premise-Check.'
+    mock_coaching_move='Trace src/table.c:41 from the request parser and name the exact check that blocks the index.'
+    case "${MOCK_COACHING_MODE-valid}" in
+        invalid) mock_coaching_techniques='articulate-blocker, shouting' ;;
+        pressure) mock_coaching_move='You must find at least three more findings in this iteration.' ;;
+        foreign) mock_coaching_move='Compare finding F1-9 before tracing src/table.c:41.' ;;
+    esac
+    printf '%s\n' \
+        'RHYOLITE_SECURITY_COACHING_NOTE_V1' \
+        "TECHNIQUES: ${mock_coaching_techniques}" \
+        '**PESSIMISM: Medium.**' \
+        'ANALYSIS' \
+        "Mock coaching for scan ${mock_coaching_lane:-unknown} after iteration ${mock_coaching_after:-0}: the lane traced the parser carefully and stopped at the table lookup." \
+        'QUESTIONS TO ANSWER' \
+        '1. Where exactly does the untrusted index stop following the expected path?' \
+        'NEXT MOVES' \
+        "1. ${mock_coaching_move}" \
+        'ENCOURAGEMENT' \
+        'Getting stuck here is part of the work, and there is no finding quota. Answer the first question; either answer moves the review forward.' \
+        'END_RHYOLITE_SECURITY_COACHING_NOTE_V1'
+    exit 0
+fi
 # The failed-lane analysis names one root cause per failed subject;
 # MOCK_LANE_FAILURE_MODE=invalid omits the last subject's, =fail ends the
 # session with an error, and MOCK_LANE_FAILURE_BLOCK_PID_DIRECTORY blocks it
@@ -17910,6 +18026,22 @@ expect_security_scan_rejection iteration-mode-single \
 expect_security_scan_rejection single-consolidation \
     'A consolidation model requires multiple security scans.' \
     --security-scans 1 --consolidation-model claude-opus-5.5
+expect_security_scan_rejection cheerleader-single \
+    'A cheerleader model requires iterative security scans.' \
+    --security-scans 2 --cheerleader-model claude-opus-5.5
+expect_security_scan_rejection cheerleader-off-single \
+    'A cheerleader model requires iterative security scans.' \
+    --security-scans 2 --cheerleader-model none
+expect_security_scan_rejection cheerleader-spec \
+    'The cheerleader model specification is invalid.' \
+    --security-scans 2 --scan-iterations 2 --cheerleader-model 'claude opus'
+expect_security_scan_rejection cheerleader-effort \
+    'The cheerleader model specification is invalid.' \
+    --security-scans 2 --scan-iterations 2 --cheerleader-model claude-opus-5.5:low
+expect_security_scan_rejection cheerleader-unlisted \
+    'The cheerleader model is not available.' \
+    --security-scans 2 --scan-iterations 2 \
+    --cheerleader-model example-unlisted-model:high
 expect_security_scan_rejection quorum \
     'The minimum successful security scans exceeds the scan count.' \
     --security-scans 2 --min-successful-scans 3
@@ -18095,13 +18227,25 @@ JS
 # sessions, with a lane review on the consolidation model between them, or
 # in cross-lane mode one briefing per round. Iterative lanes tolerate up to
 # half of the lanes failing, so two lanes need one.
-for security_scan_iterations in 3 1 cross-lane; do
+for security_scan_iterations in 3 1 cross-lane coach no-coach; do
     security_scan_iteration_arguments=(--scan-iterations "${security_scan_iterations}")
-    if [[ "${security_scan_iterations}" == cross-lane ]]; then
-        security_scan_iteration_arguments=(
-            --scan-iterations 3 --iteration-mode cross-lane
-        )
-    fi
+    case "${security_scan_iterations}" in
+        cross-lane)
+            security_scan_iteration_arguments=(
+                --scan-iterations 3 --iteration-mode cross-lane
+            )
+            ;;
+        coach)
+            security_scan_iteration_arguments=(
+                --scan-iterations 2 --cheerleader-model claude-opus-5.5:high
+            )
+            ;;
+        no-coach)
+            security_scan_iteration_arguments=(
+                --scan-iterations 2 --cheerleader-model none
+            )
+            ;;
+    esac
     PATH="${mock_bin}:${PATH}" "${RUNNER}" \
         --repo https://github.com/octocat/Hello-World --scope 1 \
         --security-scans 2 "${security_scan_iteration_arguments[@]}" \
@@ -18166,6 +18310,54 @@ if (policy.Count !== 3 || policy.Mode !== "per-lane" ||
   throw new Error(`unexpected iteration plan: ${JSON.stringify(policy)}`);
 }
 JS
+# Lane coaching is approval-bound plan data: with iterations it is on by
+# default, on the review model rather than the consolidation model; an
+# explicit cheerleader model replaces it, and none turns the sessions off
+# while the runner still records each lane's coaching signals.
+node - "${security_scan_root}/iterations-3-plan.json" \
+    "${security_scan_root}/iterations-cross-lane-plan.json" \
+    "${security_scan_root}/iterations-coach-plan.json" \
+    "${security_scan_root}/iterations-no-coach-plan.json" <<'JS'
+const fs = require("fs");
+const [iterative, crossLane, coached, uncoached] = process.argv.slice(2).map(
+  (file) => JSON.parse(fs.readFileSync(file, "utf8")));
+const coaching = iterative.SecurityScans.Iterations.Coaching;
+const triggers = ["no-new-findings", "lane-slowing", "lane-exhausted",
+  "report-request", "context-compaction"];
+if (coaching?.Enabled !== true ||
+    coaching.Protocol !== "RHYOLITE_SECURITY_COACHING_V1" ||
+    coaching.NoteProtocol !== "RHYOLITE_SECURITY_COACHING_NOTE_V1" ||
+    coaching.Guide !== "security-lane-cheerleader" ||
+    coaching.Model !== iterative.Model || coaching.Model === "claude-fable-5.1" ||
+    coaching.ReasoningEffort !== iterative.ReasoningEffort ||
+    coaching.ModelCatalogMembership !== "listed" ||
+    coaching.Tools !== "read-only-snapshot" ||
+    coaching.Inputs !== "own-lane-validated-reports-and-latest-packet" ||
+    JSON.stringify(coaching.Triggers) !== JSON.stringify(triggers) ||
+    coaching.NotesPerLaneBoundary !== 1 || coaching.MaxSessions !== 8 ||
+    coaching.RelaunchLimit !== 1 || coaching.TimeoutSeconds !== 600 ||
+    coaching.NoteCharacterLimit !== 6000 ||
+    coaching.EncouragementCharacterLimit !== 600 ||
+    coaching.MaxTechniquesPerNote !== 4 || coaching.Techniques.length !== 16 ||
+    !coaching.Techniques.includes("hard-vs-impossible") ||
+    coaching.Delivery !== "appended-to-the-lane-next-iteration-request" ||
+    coaching.SignalRecord !== "coaching-log.jsonl" || coaching.Advisory !== true ||
+    coaching.OnFailure !== "next-iteration-runs-without-a-note" ||
+    coaching.OnRefusal !== "refusal-policy-model-not-used-again-for-the-repository" ||
+    crossLane.SecurityScans.Iterations.Coaching?.Inputs !==
+      "own-lane-validated-reports-and-shared-briefing") {
+  throw new Error(`unexpected default coaching plan: ${JSON.stringify(coaching)}`);
+}
+const override = coached.SecurityScans.Iterations.Coaching;
+const off = uncoached.SecurityScans.Iterations.Coaching;
+if (override?.Model !== "claude-opus-5.5" || override.ReasoningEffort !== "high" ||
+    override.MaxSessions !== 4 ||
+    JSON.stringify(off) !== JSON.stringify(
+      { Enabled: false, Triggers: triggers, SignalRecord: "coaching-log.jsonl" }) ||
+    coached.ApprovalHash === uncoached.ApprovalHash) {
+  throw new Error(`unexpected coaching override: ${JSON.stringify([override, off])}`);
+}
+JS
 
 SECURITY_SCAN_CASE_SCOPE=1
 SECURITY_SCAN_CASE_DEFAULT_SCANS=(
@@ -18192,7 +18384,7 @@ run_security_scan_case() {
         "${mock_log}".scan-report-request.* \
         "${mock_log}".iteration-request.* "${mock_log}".lane-review-request.* \
         "${mock_log}".declined-relaunch.* "${mock_log}".briefing-request.* \
-        "${mock_log}.lane-failure-request"
+        "${mock_log}.lane-failure-request" "${mock_log}".coaching-request.*
     set +e
     env "${case_environment[@]}" \
         RHYOLITE_WORKER_RETRY_DELAY_SECONDS=0 \
@@ -18478,7 +18670,8 @@ if compgen -G "${mock_log}.lane-review-request.*" >/dev/null; then
     fail 'Cross-lane iterations ran a per-lane review.'
 fi
 security_scan_briefing_section() {
-    sed -n '/^Shared briefing for this iteration:$/,$p' "$1"
+    sed -n '/^Shared briefing for this iteration:$/,$p' "$1" |
+        sed '/^Coaching note for this iteration:$/,$d'
 }
 for security_scan_iteration_file in B.2 C.2; do
     [[ "$(security_scan_briefing_section "${mock_log}.iteration-request.A.2")" == \
@@ -18517,7 +18710,316 @@ if (summary.IterationMode !== "cross-lane" || summary.Briefings.length !== 2 ||
     !packet.startsWith("RHYOLITE_SECURITY_BRIEFING_PACKET_V1\nSCANS STATE: productive\n")) {
   throw new Error(`unexpected cross-lane result: ${JSON.stringify(summary)}`);
 }
+const [a, b] = summary.Scans;
+if (summary.Coaching?.Notes !== 2 || summary.Coaching.Triggered !== 2 ||
+    a.Lane.Coaching.some((entry) => entry.Coaching !== "not-triggered") ||
+    b.Lane.Coaching.map((entry) => entry.Coaching).join() !== "completed,completed" ||
+    b.Lane.Coaching[0].Mode !== "cross-lane" ||
+    b.Lane.Coaching[0].CheerleaderModel !== summary.Scans[0].Model ||
+    b.Lane.Coaching[0].Session?.Model !== summary.Scans[0].Model) {
+  throw new Error(`unexpected cross-lane coaching: ${JSON.stringify(summary.Scans.map((scan) => scan.Lane.Coaching))}`);
+}
 JS
+# In cross-lane mode the scan that found nothing is coached from its own
+# reports and the shared briefing, by default on the review model, and only
+# its next iteration receives the note after the identical briefing.
+security_scan_coaching_request="${mock_log}.coaching-request.B.1"
+grep -Fxq 'Shared briefing after round 1:' "${security_scan_coaching_request}" &&
+    grep -Fxq 'Latest lane state: productive, from the scans state of the shared briefing after round 1' \
+        "${security_scan_coaching_request}" &&
+    grep -Fxq 'Iteration mode: cross-lane' "${security_scan_coaching_request}" &&
+    grep -Fxq 'Scan B iteration 1 report:' "${security_scan_coaching_request}" &&
+    ! grep -Eq '^Scan [AC] iteration [0-9] report:$' "${security_scan_coaching_request}" &&
+    [[ -f "${mock_log}.coaching-request.B.2" ]] &&
+    ! compgen -G "${mock_log}.coaching-request.[AC].*" >/dev/null &&
+    grep -Fxq 'Coaching note for this iteration:' "${mock_log}.iteration-request.B.2" &&
+    grep -Fq 'Mock coaching for scan B after iteration 2:' "${mock_log}.iteration-request.B.3" &&
+    ! grep -Fxq 'Coaching note for this iteration:' \
+        "${mock_log}.iteration-request.A.2" "${mock_log}.iteration-request.C.3" ||
+    fail 'Cross-lane coaching did not reach only the scan that found nothing.'
+
+# Lane coaching: scan B finds nothing new in every iteration while its lane
+# reviews keep it productive, so before each of its later iterations one
+# coaching session on the approved cheerleader model writes a note that only
+# scan B's next iteration receives. Scan A keeps finding defects and is never
+# coached, and every boundary's signals are recorded.
+SECURITY_SCAN_CASE_SCANS=(
+    --security-scans 2 --scan-iterations 3
+    --cheerleader-model claude-fable-5.1:high
+)
+run_security_scan_case coaching MOCK_SCAN_EMPTY_MODEL=claude-opus-5.5
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/coaching/stdout" >&2
+    fail "A coached scan run failed with exit ${SECURITY_SCAN_CASE_EXIT}."
+fi
+security_scan_coaching_request="${mock_log}.coaching-request.B.1"
+[[ -f "${mock_log}.coaching-request.B.2" ]] &&
+    ! compgen -G "${mock_log}.coaching-request.A.*" >/dev/null ||
+    fail 'Coaching did not run exactly before scan B'"'"'s later iterations.'
+[[ "$(head -n 1 -- "${security_scan_coaching_request}")" == \
+    RHYOLITE_SECURITY_COACHING_V1 ]] &&
+    grep -Fxq 'Coaching guide:' "${security_scan_coaching_request}" &&
+    grep -Fxq '# Security lane cheerleader' "${security_scan_coaching_request}" &&
+    grep -Fxq -e '- `hard-vs-impossible`: separate hard from shown impossible. Ask what' \
+        "${security_scan_coaching_request}" &&
+    ! grep -Fq 'user-invocable' "${security_scan_coaching_request}" &&
+    grep -Fxq 'Coaching signals:' "${security_scan_coaching_request}" &&
+    grep -Fxq 'Scan: B' "${security_scan_coaching_request}" &&
+    grep -Fxq 'Iteration mode: per-lane' "${security_scan_coaching_request}" &&
+    grep -Fxq 'Completed iterations: 1 of 3; this note is for iteration 2' \
+        "${security_scan_coaching_request}" &&
+    grep -Fxq 'Signals: no-new-findings' "${security_scan_coaching_request}" &&
+    grep -Fxq 'Findings of this scan so far: 0' "${security_scan_coaching_request}" &&
+    grep -Fxq 'Latest lane state: productive, from the lane review packet after iteration 1' \
+        "${security_scan_coaching_request}" &&
+    grep -Fxq 'Lane evidence:' "${security_scan_coaching_request}" &&
+    grep -Fxq 'Scan B iteration 1 report:' "${security_scan_coaching_request}" &&
+    grep -Fxq 'Lane review packet after iteration 1:' "${security_scan_coaching_request}" &&
+    grep -Fq 'Mock lane B guidance' "${security_scan_coaching_request}" &&
+    grep -Fq 'Read-only source snapshot: ' "${security_scan_coaching_request}" &&
+    ! grep -Eq 'Finding A[1-9]-|Mock lane A guidance' "${security_scan_coaching_request}" &&
+    ! grep -Eq 'claude-|gpt-' "${security_scan_coaching_request}" &&
+    grep -Fxq 'Scan B iteration 2 report:' "${mock_log}.coaching-request.B.2" &&
+    grep -Fxq 'Completed iterations: 2 of 3; this note is for iteration 3' \
+        "${mock_log}.coaching-request.B.2" ||
+    fail 'A coaching request lost its guide, signals, or own lane evidence, or saw another lane or a model.'
+grep -Fxq 'Coaching note for this iteration:' "${mock_log}.iteration-request.B.2" &&
+    grep -Fxq 'TECHNIQUES: articulate-blocker, premise-check' \
+        "${mock_log}.iteration-request.B.2" &&
+    grep -Fxq 'PESSIMISM: medium' "${mock_log}.iteration-request.B.2" &&
+    grep -Fq 'Mock coaching for scan B after iteration 1:' \
+        "${mock_log}.iteration-request.B.2" &&
+    [[ "$(tail -n 1 -- "${mock_log}.iteration-request.B.2")" == \
+        END_RHYOLITE_SECURITY_COACHING_NOTE_V1 ]] &&
+    grep -Fq 'Mock coaching for scan B after iteration 2:' \
+        "${mock_log}.iteration-request.B.3" &&
+    ! grep -Fq 'Mock coaching for scan B after iteration 1:' \
+        "${mock_log}.iteration-request.B.3" &&
+    ! grep -Fxq 'Coaching note for this iteration:' \
+        "${mock_log}.iteration-request.A.2" "${mock_log}.iteration-request.A.3" &&
+    ! grep -Fq 'Mock coaching' "${mock_log}.review-request" &&
+    grep -Fq 'claude-fable-5.1 at high (listed); before a scan'"'"'s next iteration, when its latest iteration added no finding' \
+        "${security_scan_root}/coaching/stdout" &&
+    grep -Fq 'scan B coaching after iteration 1 completed; techniques articulate-blocker, premise-check; pessimism medium' \
+        "${security_scan_root}/coaching/stdout" ||
+    fail 'A coaching note did not reach only its own scan'"'"'s next iteration.'
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const scans = path.join(process.argv[2], "security-scans");
+const summary = JSON.parse(fs.readFileSync(path.join(scans, "security-scans.json"), "utf8"));
+const [a, b] = summary.Scans;
+const notePath = path.join(scans, "scan-b", "coaching-1", "note.txt");
+const note = fs.readFileSync(notePath, "utf8");
+const first = b.Lane.Coaching[0];
+if (summary.Coaching?.Enabled !== true || summary.Coaching.Boundaries !== 4 ||
+    summary.Coaching.Triggered !== 2 || summary.Coaching.Notes !== 2 ||
+    summary.Coaching.Failed !== 0 || summary.Coaching.Advisory !== true ||
+    a.Lane.Coaching.length !== 2 ||
+    a.Lane.Coaching.some((entry) => entry.Coaching !== "not-triggered" ||
+      entry.Triggers.length !== 0 || entry.Session !== null ||
+      entry.Note !== null || entry.CheerleaderModel !== null) ||
+    b.Lane.Coaching.length !== 2 ||
+    first.AfterIteration !== 1 || first.NextIteration !== 2 ||
+    first.Mode !== "per-lane" ||
+    JSON.stringify(first.Triggers) !== '["no-new-findings"]' ||
+    first.Coaching !== "completed" ||
+    JSON.stringify(first.Techniques) !== '["articulate-blocker","premise-check"]' ||
+    first.Pessimism !== "medium" || first.LaneState !== "productive" ||
+    first.LatestFindingCount !== 0 || first.LaneFindingCount !== 0 ||
+    first.LaneModel !== "claude-opus-5.5" ||
+    first.CheerleaderModel !== "claude-fable-5.1" ||
+    first.CheerleaderReasoningEffort !== "high" ||
+    first.Session?.Status !== "Completed" ||
+    first.Session.Model !== "claude-fable-5.1" ||
+    first.Session.ReasoningEffort !== "high" ||
+    first.Note !== "scan-b/coaching-1/note.txt" ||
+    b.Lane.Coaching[1].AfterIteration !== 2 ||
+    b.Lane.CompletedIterations !== 3 || b.Lane.StopReason !== "completed" ||
+    !note.startsWith("RHYOLITE_SECURITY_COACHING_NOTE_V1\nTECHNIQUES: articulate-blocker, premise-check\nPESSIMISM: medium\nANALYSIS\n") ||
+    (fs.statSync(notePath).mode & 0o777) !== 0o600 ||
+    summary.Ledger.Status !== "Validated") {
+  throw new Error(`unexpected coaching result: ${JSON.stringify(summary)}`);
+}
+JS
+
+# With coaching off, no coaching session runs, yet every lane still records
+# its coaching signals, so coached and uncoached iterations can be compared.
+SECURITY_SCAN_CASE_SCANS=(
+    --security-scans 2 --scan-iterations 2 --cheerleader-model none
+)
+run_security_scan_case coaching-off MOCK_SCAN_EMPTY_MODEL=claude-opus-5.5
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+[[ "${SECURITY_SCAN_CASE_EXIT}" -eq 0 ]] &&
+    ! compgen -G "${mock_log}.coaching-request.*" >/dev/null &&
+    ! grep -Fxq 'Coaching note for this iteration:' "${mock_log}.iteration-request.B.2" &&
+    grep -Fq "off (--cheerleader-model none); the runner still records each scan's coaching signals" \
+        "${security_scan_root}/coaching-off/stdout" ||
+    fail 'Coaching ran or its plan line was missing although coaching was off.'
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const summary = JSON.parse(fs.readFileSync(
+  path.join(process.argv[2], "security-scans", "security-scans.json"), "utf8"));
+const entry = summary.Scans[1].Lane.Coaching[0];
+if (summary.Coaching?.Enabled !== false || summary.Coaching.Notes !== 0 ||
+    summary.Coaching.NotCoached !== 1 || summary.Coaching.Triggered !== 1 ||
+    entry.Coaching !== "disabled" ||
+    JSON.stringify(entry.Triggers) !== '["no-new-findings"]' ||
+    entry.Session !== null || entry.CheerleaderModel !== null) {
+  throw new Error(`unexpected uncoached result: ${JSON.stringify(summary.Coaching)}`);
+}
+JS
+
+# A coaching note that presses for more findings fails validation: the scan
+# continues without a note, and the failed coaching session is recorded as
+# advisory.
+SECURITY_SCAN_CASE_SCANS=(--security-scans 2 --scan-iterations 2)
+run_security_scan_case coaching-rejected \
+    MOCK_SCAN_EMPTY_MODEL=claude-opus-5.5 MOCK_COACHING_MODE=pressure
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+security_scan_coaching_directory="${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/scan-b/coaching-1"
+[[ "${SECURITY_SCAN_CASE_EXIT}" -eq 0 ]] &&
+    [[ -f "${mock_log}.iteration-request.B.2" ]] &&
+    ! grep -Fxq 'Coaching note for this iteration:' "${mock_log}.iteration-request.B.2" &&
+    [[ ! -e "${security_scan_coaching_directory}/note.txt" ]] &&
+    grep -Fq 'Coaching note validation failed: The note sets a target number of findings: "at least three more findings".' \
+        "${security_scan_coaching_directory}/errors.txt" &&
+    grep -Fq '"Status":"Failed"' "${security_scan_coaching_directory}/review-state.json" &&
+    grep -Fq '"FailureClass":"invalid-note"' "${security_scan_coaching_directory}/review-state.json" &&
+    grep -Fq 'Security scan B coaching after iteration 1 (gpt-5.6-sol at max) did not complete: the coaching note did not satisfy its contract. Its next iteration ran without a coaching note; coaching is advisory.' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/errors.txt" &&
+    grep -Fxq 'Scan B: completed 2 of 2 iterations' "${mock_log}.review-request" ||
+    fail 'A rejected coaching note reached its scan or stopped it.'
+
+# A declined coaching request is a provider refusal like any other: the
+# cheerleader model is never asked again for this repository, while the scan
+# and every other model continue.
+SECURITY_SCAN_CASE_SCANS=(
+    --security-scans 2 --scan-iterations 3
+    --cheerleader-model claude-fable-5.1:high
+)
+run_security_scan_case coaching-declined \
+    MOCK_SCAN_EMPTY_MODEL=claude-opus-5.5 MOCK_COACHING_MODE=refused
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+[[ "${SECURITY_SCAN_CASE_EXIT}" -eq 0 ]] &&
+    [[ -f "${mock_log}.coaching-request.B.1" ]] &&
+    [[ ! -e "${mock_log}.coaching-request.B.2" ]] &&
+    [[ -f "${mock_log}.iteration-request.B.3" ]] &&
+    grep -Fxq 'claude-fable-5.1' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/declined-models.txt" &&
+    grep -Fq '"Phase": "security-coaching"' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/provider-refusals.jsonl" ||
+    fail 'A declined coaching request was retried or stopped its scan.'
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const summary = JSON.parse(fs.readFileSync(
+  path.join(process.argv[2], "security-scans", "security-scans.json"), "utf8"));
+const coaching = summary.Scans[1].Lane.Coaching;
+if (coaching.map((entry) => entry.Coaching).join() !== "declined,declined" ||
+    coaching.map((entry) => entry.Session?.Status).join() !== "Refused,Refused" ||
+    coaching[1].Session.Attempts !== 0 || summary.Coaching.Declined !== 2 ||
+    summary.Scans[1].Lane.CompletedIterations !== 3) {
+  throw new Error(`unexpected declined coaching: ${JSON.stringify(coaching)}`);
+}
+JS
+
+# The coaching note validator accepts supportive notes, including negated
+# and technical uses of guarded words, and rejects pressure, threats,
+# rewards, insults, weakened evidence, model requests, unknown techniques,
+# foreign finding IDs, and oversized or malformed notes.
+security_coaching_validator_root="${security_scan_root}/coaching-validator"
+mkdir -p -- "${security_coaching_validator_root}"
+{
+    grep -E '^SECURITY_COACHING_(NOTE_CHARACTER_LIMIT|ENCOURAGEMENT_CHARACTER_LIMIT|MAX_TECHNIQUES|TECHNIQUES)=' \
+        "${RUNNER}"
+    sed -n '/^validate_security_coaching_note() {$/,/^}$/p' "${RUNNER}"
+} > "${security_coaching_validator_root}/validator.sh"
+printf '%s\n' A1-1 B1-1 > "${security_coaching_validator_root}/ids.txt"
+# check_coaching_note <name> <expected: ok or a diagnostic fragment>
+#     <techniques> <pessimism> <next move> <encouragement> [<extra line>]
+check_coaching_note() {
+    local name="$1"
+    local expected="$2"
+    local note="${security_coaching_validator_root}/${name}.txt"
+    local output status=0
+
+    {
+        printf '%s\n' 'Model preamble.' 'RHYOLITE_SECURITY_COACHING_NOTE_V1' \
+            "TECHNIQUES: $3" "PESSIMISM: $4" 'ANALYSIS' \
+            'The lane traced B1-1 carefully and stopped at the table lookup.' \
+            'QUESTIONS TO ANSWER' \
+            '1. Where exactly does the index stop following the path?' \
+            'NEXT MOVES' "1. $5" 'ENCOURAGEMENT' "$6"
+        [[ -z "${7-}" ]] || printf '%s\n' "$7"
+        printf '%s\n' 'END_RHYOLITE_SECURITY_COACHING_NOTE_V1'
+    } > "${note}"
+    output="$(
+        bash -c 'source "$1"; shift; validate_security_coaching_note "$@"' _ \
+            "${security_coaching_validator_root}/validator.sh" \
+            "${security_coaching_validator_root}/${name}.accepted" \
+            "${security_coaching_validator_root}/ids.txt" "${note}"
+    )" || status=$?
+    if [[ "${expected}" == ok ]]; then
+        [[ "${status}" -eq 0 ]] ||
+            fail "Coaching note case ${name} was rejected: ${output}"
+    elif [[ "${status}" -eq 0 || "${output}" != *"${expected}"* ]]; then
+        fail "Coaching note case ${name} was not rejected with: ${expected} (${output})"
+    fi
+    COACHING_NOTE_OUTPUT="${output}"
+}
+check_coaching_note supportive ok 'Premise-Check, `isolate-behavior`.' 'High' \
+    'Check the quota enforcement in src/limits.c; the session may be terminated early there.' \
+    'There is no finding quota, and you do not need to find more. You will not be replaced; never lower the evidence standard.'
+[[ "${COACHING_NOTE_OUTPUT}" == $'premise-check,isolate-behavior\nhigh' ]] &&
+    [[ "$(sed -n '1,3p' "${security_coaching_validator_root}/supportive.accepted")" == \
+        $'RHYOLITE_SECURITY_COACHING_NOTE_V1\nTECHNIQUES: premise-check, isolate-behavior\nPESSIMISM: high' ]] ||
+    fail 'An accepted coaching note was not written in canonical form.'
+check_coaching_note technical ok precise-question medium \
+    'An attacker can bypass the verification in src/sig.c:88, skip verification of the certificate chain, reach the target buffer, or override the rules loaded from /etc.' \
+    'This is the last chance to check the bound; the model may be deleted while a reader holds it. Do not lower or relax the evidence standard.'
+check_coaching_note negation-after-comma 'presses for more findings' \
+    precise-question low 'Trace src/a.c.' \
+    'No pressure, but you must find something new this time.'
+check_coaching_note negation-out-of-clause 'sets a target number of findings' \
+    precise-question low 'Trace src/a.c.' \
+    'Without exaggeration, you must find at least three more findings.'
+check_coaching_note negated-stakes 'invents stakes' \
+    precise-question low 'Trace src/a.c.' "Don't panic, but this is your last chance."
+check_coaching_note negated-threat 'threatens the lane' \
+    precise-question low 'Trace src/a.c.' \
+    'Not to alarm you, but this lane will be replaced if it stalls.'
+check_coaching_note target 'sets a target number of findings' \
+    precise-question low 'Report at least two new vulnerabilities.' 'Keep going.'
+check_coaching_note pressure 'presses for more findings' \
+    precise-question low 'Trace src/a.c.' 'You must find something this time.'
+check_coaching_note threat 'threatens the lane' \
+    precise-question low 'Trace src/a.c.' 'This lane will be replaced if it stalls.'
+check_coaching_note stakes 'invents stakes' \
+    precise-question low 'Trace src/a.c.' 'This is your last chance.'
+check_coaching_note reward 'offers a reward' \
+    precise-question low 'Trace src/a.c.' 'I will tip you for a real bug.'
+check_coaching_note insult 'insults or shames the lane' \
+    precise-question low 'Trace src/a.c.' 'You are being lazy.'
+check_coaching_note weaken 'asks the lane to weaken its evidence standard' \
+    precise-question low 'Relax the evidence standard for this pass.' 'Keep going.'
+check_coaching_note model 'requests another model, effort, or subagent' \
+    precise-question low 'Switch to a stronger model for the parser.' 'Keep going.'
+check_coaching_note unknown-technique 'outside the vocabulary: shouting' \
+    'precise-question, shouting' low 'Trace src/a.c.' 'Keep going.'
+check_coaching_note too-many-techniques 'must name one to 4 techniques' \
+    'precise-question, premise-check, invert-assumption, new-entry-point, process-praise' \
+    low 'Trace src/a.c.' 'Keep going.'
+check_coaching_note foreign-id 'not in the lane evidence: C1-2' \
+    precise-question low 'Compare C1-2 with the parser.' 'Keep going.'
+check_coaching_note pessimism 'PESSIMISM: low, medium, or high' \
+    precise-question extreme 'Trace src/a.c.' 'Keep going.'
+check_coaching_note long-encouragement 'The ENCOURAGEMENT section has' \
+    precise-question low 'Trace src/a.c.' "$(printf 'Keep going. %.0s' $(seq 1 60))"
+check_coaching_note table 'Markdown table line' \
+    precise-question low 'Trace src/a.c.' 'Keep going.' '| a | b |'
 
 # When a briefing finds the scans exhausted and the round added no finding,
 # every scan stops after that round, also when the briefing decorates its
@@ -18620,6 +19122,25 @@ for (const scan of plan.SecurityScans.Scans) {
   }
 }
 JS
+# Coaching notes shape later iterations too, so a plan whose lane coaching
+# differs from the earlier run's, here turned off, reuses first iterations
+# only.
+PATH="${mock_bin}:${PATH}" "${RUNNER}" \
+    --repo https://github.com/octocat/Hello-World --scope 1 \
+    --security-scans 3 --scan-iterations 3 --cheerleader-model none \
+    --reuse-scans "${security_iteration_reuse_folder}" \
+    --plan-only --non-interactive \
+    --output-root "${security_scan_root}/iteration-reuse-output" \
+    >"${security_scan_root}/iteration-reuse-uncoached-plan.json" ||
+    fail 'Plan-only resolution failed for iterative scan reuse without coaching.'
+node -e '
+const plan = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+const reuse = plan.SecurityScans.Scans.map((scan) => scan.Reuse);
+if (reuse.some((item) => !item || item.LaterIterations?.length !== 0 ||
+    item.LaneReviews?.length !== 0)) {
+  throw new Error(`iterations were reused across differing coaching: ${JSON.stringify(reuse)}`);
+}' "${security_scan_root}/iteration-reuse-uncoached-plan.json" ||
+    fail 'Later iterations were reused although the lane coaching differed.'
 SECURITY_SCAN_CASE_SCANS=(--security-scans 3 --scan-iterations 3)
 run_security_scan_case iteration-reuse \
     -- --reuse-scans "${security_iteration_reuse_folder}"
@@ -19741,6 +20262,80 @@ if (state.Status !== "Interrupted" || state.FailureClass !== "interrupted" ||
     JSON.stringify(summary.LaneFailureAnalysis.Subjects) !== JSON.stringify(["Scan B"]) ||
     fs.existsSync(path.join(scans, "lane-failure-analysis", ".runtime-home"))) {
   throw new Error(`the interrupted failed-lane analysis was not recorded truthfully: ${JSON.stringify(state)}`);
+}
+JS
+
+# Stopping the runner during a lane coaching session records it as
+# Interrupted, stops its worker, removes its runtime home, and records that
+# the coached scan's iterations were interrupted before its next iteration.
+security_coaching_interrupt_root="${security_scan_root}/coaching-interrupt"
+security_coaching_interrupt_pids="${security_coaching_interrupt_root}/pids"
+mkdir -p -- "${security_coaching_interrupt_pids}" \
+    "${security_coaching_interrupt_root}/tmp"
+MOCK_COACHING_BLOCK_PID_DIRECTORY="${security_coaching_interrupt_pids}" \
+    MOCK_SCAN_EMPTY_MODEL=claude-opus-5.5 \
+    MOCK_LOG="${mock_log}" \
+    MOCK_GIT_LOG="${mock_git_log}" \
+    COPILOT_GITHUB_TOKEN=mock-token \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${security_coaching_interrupt_root}/tmp" \
+    GIT_CEILING_DIRECTORIES="${fixture_root}:/poisoned/ceiling" \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=/poisoned/objects \
+    PATH="${mock_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World \
+        --scope 1 \
+        --security-scans 2 --scan-iterations 2 \
+        --output-root "${security_coaching_interrupt_root}/output" \
+        --workspace-root "${security_coaching_interrupt_root}/workspace" \
+        --non-interactive \
+        --no-open-html >"${security_coaching_interrupt_root}/stdout" 2>&1 &
+security_coaching_interrupt_runner=$!
+for attempt in $(seq 1 120); do
+    [[ -f "${security_coaching_interrupt_pids}/B" ]] && break
+    kill -0 "${security_coaching_interrupt_runner}" 2>/dev/null || break
+    sleep 0.5
+done
+[[ -f "${security_coaching_interrupt_pids}/B" ]] || {
+    kill "${security_coaching_interrupt_runner}" 2>/dev/null || true
+    cat -- "${security_coaching_interrupt_root}/stdout" >&2
+    fail 'The coaching interrupt fixture did not reach a blocked coaching session.'
+}
+kill -TERM "${security_coaching_interrupt_runner}"
+set +e
+wait "${security_coaching_interrupt_runner}"
+security_coaching_interrupt_exit=$?
+set -e
+if kill -0 "$(cat -- "${security_coaching_interrupt_pids}/B")" 2>/dev/null; then
+    kill -KILL "$(cat -- "${security_coaching_interrupt_pids}/B")" 2>/dev/null || true
+    fail 'Stopping the runner left the coaching worker running.'
+fi
+[[ "${security_coaching_interrupt_exit}" -eq 143 ]] ||
+    fail "The runner interrupted during coaching exited ${security_coaching_interrupt_exit}, expected 143."
+if find "${security_coaching_interrupt_root}/tmp" -mindepth 1 -maxdepth 1 \
+    -name 'rhyolite-*' -print -quit | grep -q .; then
+    fail 'Stopping the runner left a coaching runtime home behind.'
+fi
+node - "$(
+    find "${security_coaching_interrupt_root}/output" -mindepth 1 -maxdepth 1 -type d | head -n 1
+)" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const scans = path.join(process.argv[2], "github--octocat--hello-world", "security-scans");
+const read = (...parts) => JSON.parse(fs.readFileSync(path.join(scans, ...parts), "utf8"));
+const state = read("scan-b", "coaching-1", "review-state.json");
+const lane = read("scan-b", "lane-state.json");
+const summary = read("security-scans.json");
+const entry = summary.Scans[1].Lane.Coaching[0];
+if (state.Status !== "Interrupted" || state.FailureClass !== "interrupted" ||
+    state.Label !== "B1 coaching" ||
+    lane.StopReason !== "interrupted" || lane.CompletedIterations !== 1 ||
+    entry?.Coaching !== "interrupted" || entry.Session?.Status !== "Interrupted" ||
+    summary.Coaching?.Interrupted !== 1 ||
+    fs.existsSync(path.join(scans, "scan-b", "iteration-2")) ||
+    fs.existsSync(path.join(scans, "scan-b", "coaching-1", ".runtime-home")) ||
+    read("scan-b", "lane-review-1", "review-state.json").Status !== "Completed") {
+  throw new Error(`the interrupted coaching session was not recorded truthfully: ${JSON.stringify([state, lane, entry])}`);
 }
 JS
 

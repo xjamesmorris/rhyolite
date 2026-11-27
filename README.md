@@ -1021,11 +1021,12 @@ lane that keeps looking for what its earlier iterations missed:
   imports its earlier report as its first iteration. With per-lane
   iterations, it also imports the contiguous later iterations and lane
   review packets of the same lane of an earlier per-lane run whose lane
-  reviews ran on this plan's consolidation model and effort, and resumes at
-  its first missing iteration or lane review. The plan binds each reused
-  report's and packet's SHA-256 digest, and the run checks each again,
-  packets against the lane's finding IDs. Cross-lane runs reuse first
-  iterations only, because later rounds follow the shared briefings.
+  reviews ran on this plan's consolidation model and effort and whose lane
+  coaching matches this plan's, and resumes at its first missing iteration
+  or lane review. The plan binds each reused report's and packet's SHA-256
+  digest, and the run checks each again, packets against the lane's finding
+  IDs. Cross-lane runs reuse first iterations only, because later rounds
+  follow the shared briefings.
 - Guided setup does not ask for iterations; choose them on the command
   line, or at plan approval under `Edit setup`, `Security scans`.
 
@@ -1049,6 +1050,62 @@ instead, in rounds:
 - A run plans `iterations - 1` briefings instead of the lane reviews, and
   the plan's `MaxBriefingSessions` is twice that count. A round waits for
   every lane, so a slow lane delays the next round.
+
+### Lane coaching
+
+With iterative scans, a scan that seems stuck gets a coach before its next
+iteration. This adapts the mandatory coaching consult of the BinChomp
+exploit pipeline (Valentina Palmiotti, BSides Canberra 2026), where a stuck
+agent briefs a "cheerleader" before it retries, to read-only review. Current
+research finds that praise, threats, or invented stakes in prompts do not
+make current models better, so the coach mentors with precise questions,
+bounded next moves, and brief, honest encouragement, and never relaxes the
+evidence standard:
+
+- Before each later iteration, Rhyolite measures the lane's coaching
+  signals: its latest iteration added no finding (`no-new-findings`), its
+  lane review or, in cross-lane mode, the shared briefing judged the work
+  slowing or exhausted (`lane-slowing`, `lane-exhausted`), or its session
+  needed a same-session report request or was compacted (`report-request`,
+  `context-compaction`).
+- When one fires, one coaching session on the cheerleader model, by default
+  the review model, with the read-only snapshot tools of a lane review,
+  reads the private `security-lane-cheerleader` coaching guide, the
+  signals, and only that lane's validated reports and latest packet or
+  briefing. It returns one short note: the techniques it applies, from a
+  fixed vocabulary such as `precise-question`, `premise-check`,
+  `hard-vs-impossible`, and `coverage-deliverable`; the lane's pessimism;
+  an analysis; precise questions to answer first; bounded next moves; and
+  brief encouragement.
+- Rhyolite validates the note: its exact sections, one to four known
+  techniques, at most 6000 characters and 600 for the encouragement, only
+  finding IDs from the lane's evidence, and no quota, threat, reward,
+  insult, invented stake, weakened evidence standard, or request for
+  another model, effort, or subagent. Only that lane's next iteration
+  receives the note, after its packet or briefing; the consolidation review
+  never sees notes.
+- Every later iteration's request also says that getting stuck is normal,
+  invites reasonable risks with hypotheses while the evidence standard
+  stays unchanged, and asks the lane to say where it got stuck.
+- Coaching is advisory. A failed or rejected coaching session never stops a
+  scan; its next iteration runs without a note. A declined coaching request
+  is a provider refusal like any other, so the cheerleader model is not
+  used again for the repository. With the default cheerleader, the review
+  model, that also skips that model's later scan iterations and lane
+  reviews and hands the report to the next approved report writer, as a
+  refused lane review would.
+- A run adds at most one coaching session per lane before each later
+  iteration, each within 600 seconds, capped by the session timeout, with
+  the scans' one fresh relaunch; the plan's `MaxSessions` is the bound.
+- `--cheerleader-model MODEL[:EFFORT]` chooses another model, and
+  `--cheerleader-model none` turns the sessions off while Rhyolite still
+  records every lane's coaching signals, so coached and uncoached runs can
+  be compared. The choice is approval-bound
+  (`SecurityScans.Iterations.Coaching`) and not remembered.
+- `security-scans/scan-<x>/coaching-log.jsonl` records each boundary's
+  signals, outcome, techniques, and pessimism, `coaching-<n>/` keeps the
+  request, the note, and the session records, and `security-scans.json`
+  adds `Lane.Coaching` and a `Coaching` summary.
 
 ### Failed-lane analysis
 

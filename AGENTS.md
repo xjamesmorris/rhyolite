@@ -185,7 +185,13 @@ supported and must not drive new work.
   worker phases, currently the report-repair confidence edit; guided setup
   never asks for it, preferences do not remember it, a Copilot model that was
   not already checked gets the same pre-launch check, and the launcher passes
-  it as `MechanicalModel=`. `--min-successful-scans
+  it as `MechanicalModel=`. `--cheerleader-model
+  MODEL[:EFFORT]|default|none` names the approval-bound lane coaching model
+  of iterative scans, or turns coaching off; it requires `--scan-iterations
+  2` or `3`, guided setup never asks for it, preferences do not remember
+  it, a Copilot model that was not already checked gets the same pre-launch
+  check, and the launcher passes it as `CheerleaderModel=`.
+  `--min-successful-scans
   1-6|default`, `--commit <full-sha>`, and `--reuse-scans <run output
   folder>` add `MinimumSuccessfulScans=`, `Commit=`, and `ReuseScans=` to the
   setup block; `--commit` and `--reuse-scans` require exactly one
@@ -342,6 +348,13 @@ supported and must not drive new work.
   research, and commercial sources, deepens provenance coverage for scope 3,
   and requires persisted source-landscape, inaccessible-resource, and
   retrieval-priority report sections.
+- `plugins/rhyolite/skills/security-lane-cheerleader/SKILL.md` is the
+  private, non-user-invocable lane coaching guide. The runner appends its
+  body, without front matter, verbatim to every lane coaching request, so
+  every harness's coach reads the same trusted guide. Its technique
+  vocabulary and coaching signals are strict interfaces shared with the
+  runner's `SECURITY_COACHING_TECHNIQUES` and `SECURITY_COACHING_TRIGGERS`
+  and Linux validation.
 - `research-policy.json` is the versioned default broker policy.
   `research-event-integers.json` is the shared broker/runner inventory for
   every exact integer leaf in every event type, including nested and optional
@@ -519,7 +532,9 @@ supported and must not drive new work.
   imports that report as its first iteration; with per-lane iterations, it
   also imports the contiguous later iterations and lane review packets of
   the same lane of an earlier per-lane run whose lane reviews ran on the
-  approved consolidation model and effort. Their digests are approval-bound
+  approved consolidation model and effort and whose approved lane coaching
+  (`Iterations.Coaching`: off, or on with the same protocols and
+  cheerleader model and effort) matches. Their digests are approval-bound
   as `Reuse.LaterIterations` and `Reuse.LaneReviews`, each is validated
   again (packets against the lane's finding IDs) before use, a mismatch
   fails that iteration or lane review without a worker, and the lane
@@ -587,6 +602,36 @@ supported and must not drive new work.
   relaunch, refusal, and declined-model rules, runs for at most 600 seconds
   capped by the session timeout, skips declined and interrupted sessions,
   and is recorded in `security-scans.json` as `LaneFailureAnalysis`.
+- Lane coaching is approval-bound as `SecurityScans.Iterations.Coaching`.
+  With iterations it is on by default, on the review model;
+  `--cheerleader-model` names another model, and `none` turns the sessions
+  off (`Enabled: false`) while the runner still evaluates and records every
+  lane's coaching signals. Before each later iteration of a lane, the runner
+  measures `no-new-findings`, `lane-slowing`, `lane-exhausted`,
+  `report-request`, and `context-compaction` from its own state records and
+  the latest lane review packet or shared briefing; when one fires, one
+  advisory session on the cheerleader model, with the read-only snapshot
+  tools and enforcement of a lane review, receives
+  `RHYOLITE_SECURITY_COACHING_V1` from `security-coaching-prompt.txt`, the
+  coaching guide, the runner's signals, and only that lane's validated
+  reports and latest packet or briefing. The runner validates its
+  `RHYOLITE_SECURITY_COACHING_NOTE_V1` note (sections in order, one to four
+  techniques from the guide's vocabulary, a low, medium, or high pessimism,
+  at most 6000 characters and 600 for the encouragement, only finding IDs of
+  that evidence, and no quota, threat, reward, insult, invented stake,
+  weakened evidence standard, or model, effort, or subagent request unless
+  directly negated), sanitizes it, and appends it after the line `Coaching
+  note for this iteration:` to only that lane's next iteration request. A
+  failed or rejected coaching session never stops a lane, and no note
+  reaches another lane or the consolidation review. Coaching follows the
+  scan relaunch, refusal, and declined-model rules, so a declined coaching
+  request removes the cheerleader model, by default the review model, from
+  the rest of the repository's review. A coaching session runs for at most
+  600 seconds, capped by the session timeout. Each lane records every
+  boundary in `coaching-log.jsonl` with only fixed tokens, counts, and
+  approved model IDs, and `security-scans.json` adds `Lane.Coaching` and
+  `Coaching`. Both iteration prompts carry the standing psychological-safety
+  paragraph and ask the lane to say under LIMITATIONS where it got stuck.
 - Scope 3 keeps direct model/effort/harness attribution direct-evidence-only.
   Heuristic model candidates are separate non-attribution about repository
   assets, never people. Prefer family-level identification, cite

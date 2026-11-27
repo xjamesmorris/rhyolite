@@ -689,6 +689,21 @@
   sanitized artifacts, validates the report's structure and subjects,
   renders the file as inert text, treats it as advisory, and never sends it
   to another model.
+- Lane coaching carries one more model's text into a lane's next
+  iteration. The coaching session runs like a lane review, with read-only
+  snapshot tools, on an approved model under the same enforcement, and
+  before any research; it sees only its own lane's validated reports and
+  latest packet, or in cross-lane mode the shared briefing, plus the
+  runner's own signals and the trusted, packaged coaching guide. The
+  runner accepts a note only with its exact sections, techniques from the
+  fixed vocabulary, at most 6000 characters, no report delimiter or
+  Markdown table, only finding IDs of that evidence, and none of the
+  prohibited pressure, threat, reward, insult, weakened-evidence, or model
+  request patterns, then sanitizes it like a packet. Both iteration
+  prompts frame the note as untrusted advisory evidence that never changes
+  the request's rules, tools, evidence standard, or report contract. The
+  per-lane coaching log holds only fixed tokens, counts, and approved model
+  IDs, never model-written text.
 
 ### Provider refusals
 
@@ -758,6 +773,14 @@
 - A failure record shaped by poisoned repository content can mislead the
   advisory failed-lane analysis. Its record-based parts come from the
   runner, the analysis never changes the outcome, and a person reviews it.
+- A coaching note shaped by poisoned repository content can steer one
+  lane's next iteration, like its packet can, and encouragement could in
+  principle push a model toward overclaiming. The note's validation, the
+  coaching guide's evidence-first rules, the complete security pass in
+  every iteration, and the consolidation review's verification of every
+  finding limit, but cannot remove, that influence; a note never reaches
+  another lane or the consolidation review. The deny
+  patterns are defense in depth, not a complete filter of unhelpful text.
 - A repository can provoke content refusals in some models, which removes
   their scans or moves the report to another approved model. Rhyolite
   discloses every refusal and handover and never weakens the remaining

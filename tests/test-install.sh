@@ -134,7 +134,9 @@ const required = [
     "skills/readonly-repository-review/research-prompt.txt",
     "skills/readonly-repository-review/research-policy.json",
     "skills/readonly-repository-review/research-event-integers.json",
+    "skills/readonly-repository-review/security-coaching-prompt.txt",
     "skills/research-source-assessment/SKILL.md",
+    "skills/security-lane-cheerleader/SKILL.md",
 ];
 const executables = [
     "bin/rhyolite", "bin/rhyolite-summary", "scripts/show-welcome-panel.sh",

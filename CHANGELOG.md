@@ -4,6 +4,32 @@
 
 ### Added
 
+- Lane coaching for iterative scans, adapted from the "cheerleader" consult
+  of the BinChomp exploit pipeline (Valentina Palmiotti, BSides Canberra
+  2026). Before a lane's next iteration, when its latest iteration added no
+  finding, its lane review or shared briefing judged it slowing or
+  exhausted, or its session needed a report request or was compacted, one
+  advisory session on the cheerleader model, with the read-only snapshot
+  tools of a lane review, reads the new private `security-lane-cheerleader`
+  coaching guide, the runner's signals, and only that lane's evidence, and
+  writes a short note: techniques from a fixed vocabulary, the lane's
+  pessimism, an analysis, precise questions, bounded next moves, and brief,
+  honest encouragement. Rhyolite validates the note, including its size,
+  finding IDs, and the absence of quotas, threats, rewards, insults,
+  invented stakes, weakened evidence standards, and model requests, and
+  appends it to only that lane's next iteration request. Coaching is
+  advisory: a failed or rejected note never stops a lane, and a declined
+  coaching request follows the refusal policy like any other. `--cheerleader-model MODEL[:EFFORT]`
+  chooses the model (default: the review model) and `none` turns the
+  sessions off; the launcher passes it as `CheerleaderModel=`. The plan
+  binds `SecurityScans.Iterations.Coaching`, each lane records its signals
+  and outcomes in `coaching-log.jsonl`, and `security-scans.json` adds
+  `Lane.Coaching` and `Coaching`. Every later iteration's request now also
+  says that getting stuck is normal, invites reasonable risks with
+  hypotheses under an unchanged evidence standard, and asks the lane to say
+  where it got stuck. Because notes shape later iterations, `--reuse-scans`
+  now reuses later iterations only when the earlier run's lane coaching
+  matches the plan's.
 - `--reuse-scans` now works with iterative scans. A reused scan imports its
   earlier report as its first iteration; with per-lane iterations it also
   imports the contiguous later iterations and lane review packets of the

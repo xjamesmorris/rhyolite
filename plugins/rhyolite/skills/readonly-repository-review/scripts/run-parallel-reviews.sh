@@ -13,6 +13,8 @@ SECURITY_CROSS_LANE_ITERATION_PROMPT_PATH="${SKILL_ROOT}/security-cross-lane-ite
 SECURITY_BRIEFING_PROMPT_PATH="${SKILL_ROOT}/security-briefing-prompt.txt"
 SECURITY_LANE_REVIEW_PROMPT_PATH="${SKILL_ROOT}/security-lane-review-prompt.txt"
 SECURITY_LANE_FAILURE_PROMPT_PATH="${SKILL_ROOT}/security-lane-failure-prompt.txt"
+SECURITY_COACHING_PROMPT_PATH="${SKILL_ROOT}/security-coaching-prompt.txt"
+SECURITY_COACHING_GUIDE_PATH="${PLUGIN_ROOT}/skills/security-lane-cheerleader/SKILL.md"
 CONSOLIDATION_PROMPT_PATH="${SKILL_ROOT}/consolidation-prompt.txt"
 RESEARCH_POLICY_DEFAULT="${SKILL_ROOT}/research-policy.json"
 RESEARCH_EVENT_INTEGER_CONTRACT="${SKILL_ROOT}/research-event-integers.json"
@@ -127,13 +129,38 @@ SECURITY_LANE_REVIEW_PROTOCOL='RHYOLITE_SECURITY_LANE_REVIEW_V1'
 SECURITY_ITERATION_PACKET_PROTOCOL='RHYOLITE_SECURITY_ITERATION_PACKET_V1'
 SECURITY_ITERATION_PACKET_CHARACTER_LIMIT=16000
 # Failed-lane root-cause analysis: when a scan, iteration, lane review, or
-# briefing failed, one advisory, tool-less session on the consolidation model
-# analyses the runner's sanitized failure records. It never changes the
-# outcome.
+# briefing failed, one advisory session on the consolidation model, with the
+# read-only snapshot tools of a lane review, analyses the runner's sanitized
+# failure records. It never changes the outcome.
 SECURITY_LANE_FAILURE_PROTOCOL='RHYOLITE_SECURITY_LANE_FAILURE_ANALYSIS_V1'
 SECURITY_LANE_FAILURE_REPORT_PROTOCOL='RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1'
 SECURITY_LANE_FAILURE_TIMEOUT_SECONDS=600
 SECURITY_LANE_FAILURE_REPORT_CHARACTER_LIMIT=20000
+# Lane coaching (the cheerleader): before a lane's next iteration, when the
+# runner's signals show that its latest iteration added no finding, that its
+# lane state is slowing or exhausted, or that its session needed a report
+# request or was compacted, one advisory session on the cheerleader model,
+# with the read-only snapshot tools of a lane review, writes a validated
+# coaching note that only that lane's next iteration receives. The coaching
+# guide is the private security-lane-cheerleader skill. A failed or rejected
+# coaching session never stops a lane; a refusal follows RefusalPolicy like
+# any other, so the cheerleader model is not used again for the repository.
+# --cheerleader-model none disables the sessions; the runner still records
+# each lane's coaching signals.
+CHEERLEADER_MODEL_SPEC=""
+CHEERLEADER_MODEL=""
+CHEERLEADER_REASONING_EFFORT=""
+CHEERLEADER_MODEL_CATALOG_MEMBERSHIP=""
+SECURITY_COACHING_ENABLED=0
+SECURITY_COACHING_PROTOCOL='RHYOLITE_SECURITY_COACHING_V1'
+SECURITY_COACHING_NOTE_PROTOCOL='RHYOLITE_SECURITY_COACHING_NOTE_V1'
+SECURITY_COACHING_TIMEOUT_SECONDS=600
+SECURITY_COACHING_NOTE_CHARACTER_LIMIT=6000
+SECURITY_COACHING_ENCOURAGEMENT_CHARACTER_LIMIT=600
+SECURITY_COACHING_MAX_TECHNIQUES=4
+# The guide's technique vocabulary, in its order, and the coaching signals.
+SECURITY_COACHING_TECHNIQUES='precise-question trace-to-divergence articulate-blocker premise-check hard-vs-impossible invert-assumption change-abstraction new-entry-point revisit-boring-code methodology-checklist coverage-deliverable isolate-behavior time-box-and-pivot normalize-null-result process-praise risk-permission'
+SECURITY_COACHING_TRIGGERS='no-new-findings lane-slowing lane-exhausted report-request context-compaction'
 # --reuse-scans: validated reports of completed scans from an earlier run of
 # the same repository and commit, reused by scan index when the harness,
 # context tier, scan protocol, model, and effort match. Each digest is
@@ -287,6 +314,12 @@ Options:
                                    Model for mechanical worker phases, the
                                    tool-less report-repair confidence edit
                                    (default: the model writing the report)
+  --cheerleader-model MODEL[:EFFORT]|default|none
+                                   With iterative scans, the model that
+                                   coaches a scan lane between iterations
+                                   when it finds nothing new, slows, or loses
+                                   focus (default: --model); none turns
+                                   coaching off
   --min-successful-scans N|default Scans that must succeed before consolidation
                                    (default: half the scans, rounded up, with
                                    three or more scans or with iterations;
@@ -1664,6 +1697,20 @@ json_string_or_null() {
     fi
 }
 
+# A JSON array of fixed tokens from a list separated by spaces or commas.
+json_token_array() {
+    local token separator=''
+    local -a tokens=()
+
+    read -r -a tokens <<< "${1//,/ }"
+    printf '['
+    for token in "${tokens[@]}"; do
+        printf '%s"%s"' "${separator}" "$(json_escape "${token}")"
+        separator=','
+    done
+    printf ']'
+}
+
 source_remote_url_json() {
     if [[ "$1" == LocalPath ]]; then
         printf null
@@ -2187,6 +2234,47 @@ security_lane_failure_analysis_json() {
         "${SECURITY_LANE_FAILURE_REPORT_CHARACTER_LIMIT}"
 }
 
+# The time limit of one lane coaching session: its own limit, capped by the
+# approved session timeout.
+security_coaching_timeout_seconds() {
+    local limit=$((SESSION_TIMEOUT_MINUTES * 60))
+
+    ((limit < SECURITY_COACHING_TIMEOUT_SECONDS)) ||
+        limit="${SECURITY_COACHING_TIMEOUT_SECONDS}"
+    printf '%s' "${limit}"
+}
+
+# The approval-bound lane coaching policy of iterative scans. The runner
+# evaluates every lane's coaching signals before its next iteration and
+# records them even when coaching is off, so coached and uncoached
+# iterations can be compared.
+security_coaching_json() {
+    local inputs='own-lane-validated-reports-and-latest-packet'
+
+    if ((SECURITY_COACHING_ENABLED == 0)); then
+        printf '{"Enabled":false,"Triggers":%s,"SignalRecord":"coaching-log.jsonl"}' \
+            "$(json_token_array "${SECURITY_COACHING_TRIGGERS}")"
+        return 0
+    fi
+    [[ "${SECURITY_ITERATION_MODE}" != cross-lane ]] ||
+        inputs='own-lane-validated-reports-and-shared-briefing'
+    printf '{"Enabled":true,"Protocol":"%s","NoteProtocol":"%s","Guide":"security-lane-cheerleader","Model":"%s","ReasoningEffort":"%s","ModelCatalogMembership":"%s","Tools":"read-only-snapshot","Inputs":"%s","Triggers":%s,"NotesPerLaneBoundary":1,"MaxSessions":%s,"RelaunchLimit":%s,"TimeoutSeconds":%s,"NoteCharacterLimit":%s,"EncouragementCharacterLimit":%s,"MaxTechniquesPerNote":%s,"Techniques":%s,"Delivery":"appended-to-the-lane-next-iteration-request","SignalRecord":"coaching-log.jsonl","OnFailure":"next-iteration-runs-without-a-note","OnRefusal":"refusal-policy-model-not-used-again-for-the-repository","Advisory":true}' \
+        "${SECURITY_COACHING_PROTOCOL}" \
+        "${SECURITY_COACHING_NOTE_PROTOCOL}" \
+        "$(json_escape "${CHEERLEADER_MODEL}")" \
+        "$(json_escape "${CHEERLEADER_REASONING_EFFORT}")" \
+        "$(json_escape "${CHEERLEADER_MODEL_CATALOG_MEMBERSHIP}")" \
+        "${inputs}" \
+        "$(json_token_array "${SECURITY_COACHING_TRIGGERS}")" \
+        "$((SECURITY_SCAN_COUNT * (SECURITY_SCAN_ITERATIONS - 1) * (1 + SECURITY_SCAN_RELAUNCH_LIMIT)))" \
+        "${SECURITY_SCAN_RELAUNCH_LIMIT}" \
+        "$(security_coaching_timeout_seconds)" \
+        "${SECURITY_COACHING_NOTE_CHARACTER_LIMIT}" \
+        "${SECURITY_COACHING_ENCOURAGEMENT_CHARACTER_LIMIT}" \
+        "${SECURITY_COACHING_MAX_TECHNIQUES}" \
+        "$(json_token_array "${SECURITY_COACHING_TECHNIQUES}")"
+}
+
 # The approval-bound iteration policy. A lane is one scan and all of its
 # iterations. Per-lane mode runs a lane review on the consolidation model
 # between a lane's iterations; cross-lane mode runs one briefing of every
@@ -2226,11 +2314,12 @@ security_scan_iterations_json() {
                 "${SECURITY_SCAN_RELAUNCH_LIMIT}"
         )"
     fi
-    printf '{"Count":%s,"Mode":"%s","SessionPolicy":"fresh-session-per-iteration","Protocol":"%s","CarriedEvidence":"%s","FindingIds":"<scan><iteration>-<number>","EarlyStop":"%s","LaneReview":%s,"Briefing":%s,"MaxScanSessions":%s,"MaxLaneReviewSessions":%s,"MaxBriefingSessions":%s}' \
+    printf '{"Count":%s,"Mode":"%s","SessionPolicy":"fresh-session-per-iteration","Protocol":"%s","CarriedEvidence":"%s","FindingIds":"<scan><iteration>-<number>","EarlyStop":"%s","LaneReview":%s,"Briefing":%s,"Coaching":%s,"MaxScanSessions":%s,"MaxLaneReviewSessions":%s,"MaxBriefingSessions":%s}' \
         "${SECURITY_SCAN_ITERATIONS}" \
         "${SECURITY_ITERATION_MODE}" \
         "${SECURITY_ITERATION_PROTOCOL}" \
         "${carried}" "${early}" "${lane_review}" "${briefing}" \
+        "$(security_coaching_json)" \
         "$((SECURITY_SCAN_COUNT * SECURITY_SCAN_ITERATIONS * relaunches))" \
         "$(
             [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]] && printf 0 ||
@@ -2403,6 +2492,13 @@ security_scans_text() {
     else
         printf '  %-18s %s per repository (%s security scans, then 1 consolidation review); AI credit use grows with each session\n' \
             'Model sessions:' "$((SECURITY_SCAN_COUNT + 1))" "${SECURITY_SCAN_COUNT}"
+    fi
+    if ((SECURITY_SCAN_ITERATIONS > 1 && SECURITY_COACHING_ENABLED)); then
+        printf '  %-18s %s\n' 'Coaching:' \
+            "${CHEERLEADER_MODEL} at ${CHEERLEADER_REASONING_EFFORT} (${CHEERLEADER_MODEL_CATALOG_MEMBERSHIP}); before a scan's next iteration, when its latest iteration added no finding, its lane state is slowing or exhausted, or its session needed a report request or was compacted, one advisory session with read-only snapshot tools and at most $(security_coaching_timeout_seconds) seconds writes a coaching note that only that scan's next iteration receives; up to $((SECURITY_SCAN_COUNT * (SECURITY_SCAN_ITERATIONS - 1) * (1 + SECURITY_SCAN_RELAUNCH_LIMIT))) coaching sessions with relaunches; a failed or rejected note never stops a scan, while a declined coaching request, like any provider refusal, removes the cheerleader model from the rest of this repository's review"
+    elif ((SECURITY_SCAN_ITERATIONS > 1)); then
+        printf '  %-18s %s\n' 'Coaching:' \
+            "off (--cheerleader-model none); the runner still records each scan's coaching signals"
     fi
     printf '  %-18s %s\n' 'Failure analysis:' \
         "when a scan, iteration, lane review, or briefing fails, one advisory session on ${CONSOLIDATION_MODEL} at ${CONSOLIDATION_REASONING_EFFORT}, with read-only snapshot tools and at most $(security_lane_failure_timeout_seconds) seconds, analyses the runner's sanitized failure records; it never changes the outcome"
@@ -3114,6 +3210,11 @@ while (($# > 0)); do
         --mechanical-model)
             require_value "$1" "${2-}"
             MECHANICAL_MODEL_SPEC="$2"
+            shift 2
+            ;;
+        --cheerleader-model)
+            require_value "$1" "${2-}"
+            CHEERLEADER_MODEL_SPEC="$2"
             shift 2
             ;;
         --min-successful-scans)
@@ -4156,6 +4257,15 @@ resolve_security_scan_reuse() {
             "${CONSOLIDATION_MODEL}:${CONSOLIDATION_REASONING_EFFORT}" \
             "${SECURITY_ITERATION_PROTOCOL}" "${SECURITY_LANE_REVIEW_PROTOCOL}" \
             "${SECURITY_ITERATION_PACKET_PROTOCOL}" \
+            "$(
+                if ((SECURITY_COACHING_ENABLED)); then
+                    printf 'on|%s|%s|%s:%s' "${SECURITY_COACHING_PROTOCOL}" \
+                        "${SECURITY_COACHING_NOTE_PROTOCOL}" \
+                        "${CHEERLEADER_MODEL}" "${CHEERLEADER_REASONING_EFFORT}"
+                else
+                    printf off
+                fi
+            )" \
             "${scan_specs[@]}" <<'PY'
 import json
 import os
@@ -4165,8 +4275,8 @@ import sys
 
 (folder, slug, url, harness, context, protocol, limit, iterations, mode,
  consolidation, iteration_protocol, review_protocol,
- packet_protocol) = sys.argv[1:14]
-specs = sys.argv[14:]
+ packet_protocol, coaching) = sys.argv[1:15]
+specs = sys.argv[15:]
 iterations = int(iterations)
 SESSION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -4247,15 +4357,34 @@ for label in "abcdef" if trusted(scans, True) else "":
     })
 earlier = scans_plan.get("Iterations") if isinstance(scans_plan.get("Iterations"), dict) else {}
 reviewer = earlier.get("LaneReview") if isinstance(earlier.get("LaneReview"), dict) else {}
-# Later iterations follow their own lane's earlier lane review packets, so
-# they are reused only from the same lane of an earlier per-lane run whose
-# lane reviews ran on this plan's consolidation model and effort, under the
-# same iteration, lane review, and packet protocols.
+earlier_coaching = (earlier.get("Coaching")
+                    if isinstance(earlier.get("Coaching"), dict) else None)
+# Coaching notes shaped the earlier later iterations too, so the earlier
+# plan's lane coaching must match this plan's: both off, or both on with the
+# same protocols and the same cheerleader model and effort. A plan from
+# before lane coaching has none and never matches.
+if coaching == "off":
+    coaching_matches = (earlier_coaching is not None
+                        and earlier_coaching.get("Enabled") is False)
+else:
+    _, coaching_protocol, note_protocol, cheerleader = coaching.split("|", 3)
+    coaching_matches = (
+        earlier_coaching is not None and earlier_coaching.get("Enabled") is True
+        and earlier_coaching.get("Protocol") == coaching_protocol
+        and earlier_coaching.get("NoteProtocol") == note_protocol
+        and f"{earlier_coaching.get('Model')}:{earlier_coaching.get('ReasoningEffort')}"
+        == cheerleader)
+# Later iterations follow their own lane's earlier lane review packets and
+# coaching notes, so they are reused only from the same lane of an earlier
+# per-lane run whose lane reviews ran on this plan's consolidation model and
+# effort, under the same iteration, lane review, and packet protocols, and
+# whose lane coaching matches this plan's.
 deep = (iterations > 1 and mode == "per-lane" and earlier.get("Mode") == "per-lane"
         and earlier.get("Protocol") == iteration_protocol
         and reviewer.get("Protocol") == review_protocol
         and reviewer.get("PacketProtocol") == packet_protocol
-        and f"{reviewer.get('Model')}:{reviewer.get('ReasoningEffort')}" == consolidation)
+        and f"{reviewer.get('Model')}:{reviewer.get('ReasoningEffort')}" == consolidation
+        and coaching_matches)
 
 
 def completed(directory, name, spec):
@@ -4487,6 +4616,40 @@ if [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]] &&
         'Cross-lane iteration mode requires iterative security scans.' \
         'With one iteration per scan there is no later round for a shared briefing to guide.' \
         'Pass --scan-iterations 2 or 3 with --iteration-mode cross-lane, or remove --iteration-mode.'
+fi
+# Lane coaching runs only between a lane's iterations. With iterations it is
+# on by default, on the review model at its reasoning effort.
+case "${CHEERLEADER_MODEL_SPEC}" in
+    ''|default|none) ;;
+    *)
+        rhyolite_valid_security_scan_model_spec "${CHEERLEADER_MODEL_SPEC}" ||
+            security_scan_usage_error \
+                'The cheerleader model specification is invalid.' \
+                "--cheerleader-model ${CHEERLEADER_MODEL_SPEC}" \
+                'Use MODEL, MODEL:EFFORT with high, xhigh, or max, default, or none.'
+        ;;
+esac
+if ((SECURITY_SCAN_ITERATIONS == 1)); then
+    if [[ -n "${CHEERLEADER_MODEL_SPEC}" &&
+        "${CHEERLEADER_MODEL_SPEC}" != default ]]; then
+        security_scan_usage_error \
+            'A cheerleader model requires iterative security scans.' \
+            'Coaching runs only between the iterations of a security scan lane.' \
+            'Pass --scan-iterations 2 or 3 with --cheerleader-model, or remove --cheerleader-model.'
+    fi
+elif [[ "${CHEERLEADER_MODEL_SPEC}" != none ]]; then
+    SECURITY_COACHING_ENABLED=1
+    if [[ -z "${CHEERLEADER_MODEL_SPEC}" ||
+        "${CHEERLEADER_MODEL_SPEC}" == default ]]; then
+        CHEERLEADER_MODEL="${MODEL}"
+        CHEERLEADER_REASONING_EFFORT="${REASONING_EFFORT}"
+        CHEERLEADER_MODEL_CATALOG_MEMBERSHIP="${MODEL_CATALOG_MEMBERSHIP}"
+    else
+        resolve_security_model_spec "${CHEERLEADER_MODEL_SPEC}" 'cheerleader'
+        CHEERLEADER_MODEL="${RESOLVED_SECURITY_MODEL}"
+        CHEERLEADER_REASONING_EFFORT="${RESOLVED_SECURITY_EFFORT}"
+        CHEERLEADER_MODEL_CATALOG_MEMBERSHIP="${RESOLVED_SECURITY_MEMBERSHIP}"
+    fi
 fi
 case "${MIN_SUCCESSFUL_SCANS_INPUT}" in
     ''|default)
@@ -7486,6 +7649,8 @@ security_scan_failure_text() {
         timeout)
             if [[ "${scan_reply_kind-}" == analysis ]]; then
                 printf 'the analysis exceeded its approved time limit'
+            elif [[ "${scan_reply_kind-}" == note ]]; then
+                printf 'the coaching session exceeded its approved time limit'
             else
                 printf 'the scan exceeded the approved session timeout'
             fi
@@ -7519,6 +7684,12 @@ security_scan_failure_text() {
             ;;
         invalid-analysis)
             printf 'the analysis report did not satisfy its contract'
+            ;;
+        missing-note)
+            printf 'the coaching session returned no complete RHYOLITE_SECURITY_COACHING_NOTE_V1 note'
+            ;;
+        invalid-note)
+            printf 'the coaching note did not satisfy its contract'
             ;;
         invalid-briefing)
             printf 'the briefing packet did not satisfy the packet contract'
@@ -7875,8 +8046,8 @@ run_security_scan_attempt() {
     local session_suffix="-${RUN_ID}"
     local session_name exit_status=0 ready=1
     local scan_attempt_started_epoch
-    # A bounded advisory session, the failed-lane analysis, has its own time
-    # limit.
+    # A bounded advisory session, the failed-lane analysis or a lane
+    # coaching session, has its own time limit.
     local time_limit="${SESSION_TIMEOUT_MINUTES}m"
     local -a arguments=()
     local -a environment=()
@@ -8031,6 +8202,8 @@ run_security_scan_attempt() {
             security_lane_review_accept_packet "${reply_sanitized}" || true
         elif [[ "${scan_reply_kind:-report}" == analysis ]]; then
             security_lane_failure_accept_report "${reply_sanitized}" || true
+        elif [[ "${scan_reply_kind:-report}" == note ]]; then
+            security_lane_coaching_accept_note "${reply_sanitized}" || true
         elif security_scan_accept_report "${reply_sanitized}"; then
             SCAN_ATTEMPT_REPORT_REQUEST='NotNeeded'
         else
@@ -8334,29 +8507,33 @@ render_security_lane_review_request() {
 # the identical scan request plus the iteration addendum with only this
 # lane's earlier validated reports and the packet for this iteration: its
 # own latest lane review packet, or in cross-lane mode the shared briefing.
+# When a coaching session wrote a validated note for this iteration, the
+# request ends with that note.
 security_lane_prepare_iteration() {
     local iteration="$1"
     local directory="${lane_directory}/iteration-${iteration}"
     local reports="${directory}/earlier-reports.txt"
     local template="${SECURITY_ITERATION_PROMPT_PATH}"
     local packet="${lane_directory}/lane-review-$((iteration - 1))/packet.txt"
+    local note="${lane_directory}/coaching-$((iteration - 1))/note.txt"
 
     if [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
         template="${SECURITY_CROSS_LANE_ITERATION_PROMPT_PATH}"
         packet="${SECURITY_SCANS_DIRECTORY}/briefing-$((iteration - 1))/packet.txt"
     fi
+    [[ -f "${note}" && ! -L "${note}" ]] || note=''
     mkdir -m 700 -- "${directory}" || return 1
     security_lane_write_reports $((iteration - 1)) > "${reports}" || return 1
     chmod 600 -- "${reports}" || return 1
     python3 - "${template}" \
         "${SECURITY_SCAN_REQUEST_PATH}" "${directory}/request.txt" \
         "${iteration}" "${SECURITY_SCAN_ITERATIONS}" "${lane_label}" \
-        "${reports}" "${packet}" <<'PY' ||
+        "${reports}" "${packet}" "${note}" <<'PY' ||
 import re
 import sys
 
 (template_path, base_path, output_path, iteration, count, label,
- reports_path, packet_path) = sys.argv[1:9]
+ reports_path, packet_path, note_path) = sys.argv[1:10]
 
 
 def read(path):
@@ -8377,6 +8554,9 @@ if set(placeholder.findall(text)) != set(values):
     sys.exit("The security iteration prompt template has unexpected placeholders.")
 # One pass, so a substituted value is never rescanned for placeholders.
 text = placeholder.sub(lambda match: values[match.group(1)], text)
+if note_path:
+    text = (text.rstrip("\n") + "\n\nCoaching note for this iteration:\n"
+            + read(note_path).strip("\n") + "\n")
 with open(output_path, "w", encoding="utf-8") as stream:
     stream.write(read(base_path).rstrip("\n") + "\n\n" + text)
 PY
@@ -8601,6 +8781,473 @@ run_security_briefing() {
     run_security_review_loop "round ${round} briefing" briefing \
         'every scan stops iterating' security-briefing 'scans state'
     exit "$?"
+}
+
+# Print the coaching guide, the private security-lane-cheerleader skill,
+# without its front matter. The runner appends it verbatim to every coaching
+# request, so every harness's coach reads the same trusted guide.
+security_coaching_guide_body() {
+    python3 - "${SECURITY_COACHING_GUIDE_PATH}" <<'PY'
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    lines = stream.read().split("\n")
+if not lines or lines[0] != "---" or "---" not in lines[1:]:
+    sys.exit("The coaching guide has no front matter.")
+body = "\n".join(lines[lines.index("---", 1) + 1:]).strip("\n")
+if not body:
+    sys.exit("The coaching guide is empty.")
+sys.stdout.write(body + "\n")
+PY
+}
+
+# Measure this lane's coaching signals after iteration <after>: the latest
+# iteration's finding count, report request, and context compactions, the
+# lane's findings so far, and the latest lane state from its lane review
+# packet or, in cross-lane mode, from the shared briefing. Sets the caller's
+# coaching_* variables; coaching_triggers lists the signals that fired.
+security_lane_coaching_signals() {
+    local after="$1"
+    local iteration state_file='' packet value=''
+
+    coaching_triggers=''
+    coaching_lane_findings=0
+    for ((iteration = 1; iteration <= after; iteration++)); do
+        state_file="${lane_directory}/scan-state.json"
+        ((iteration == 1)) ||
+            state_file="${lane_directory}/iteration-${iteration}/scan-state.json"
+        value="$(
+            sed -n 's/.*"FindingCount":\([0-9][0-9]*\).*/\1/p' \
+                "${state_file}" 2>/dev/null | head -n 1
+        )"
+        coaching_lane_findings=$((coaching_lane_findings + ${value:-0}))
+    done
+    coaching_latest_findings="${value:-0}"
+    coaching_report_request="$(
+        sed -n 's/.*"ReportRequest":"\([A-Za-z]*\)".*/\1/p' \
+            "${state_file}" 2>/dev/null | head -n 1
+    )"
+    value="$(
+        sed -n 's/.*"Compactions":\([0-9][0-9]*\).*/\1/p' \
+            "${state_file}" 2>/dev/null | head -n 1
+    )"
+    coaching_compactions="${value:-0}"
+    packet="${lane_directory}/lane-review-${after}/packet.txt"
+    [[ "${SECURITY_ITERATION_MODE}" != cross-lane ]] ||
+        packet="${SECURITY_SCANS_DIRECTORY}/briefing-${after}/packet.txt"
+    coaching_lane_state="$(
+        sed -n 's/^\(LANE\|SCANS\) STATE: \([a-z]*\)$/\2/p' \
+            "${packet}" 2>/dev/null | head -n 1
+    )"
+    ((coaching_latest_findings > 0)) || coaching_triggers+=' no-new-findings'
+    case "${coaching_lane_state}" in
+        slowing) coaching_triggers+=' lane-slowing' ;;
+        exhausted) coaching_triggers+=' lane-exhausted' ;;
+    esac
+    [[ "${coaching_report_request}" != Recovered ]] ||
+        coaching_triggers+=' report-request'
+    ((coaching_compactions == 0)) || coaching_triggers+=' context-compaction'
+    coaching_triggers="${coaching_triggers# }"
+}
+
+# The coaching request: the rendered coaching prompt, which ends with the
+# line `Coaching guide:`, and the guide; then the runner's own coaching
+# signals; then this lane's validated reports so far and its latest lane
+# review packet or shared briefing. The note may name only the finding IDs of
+# that evidence.
+render_security_coaching_request() {
+    local after="$1"
+    local packet="${lane_directory}/lane-review-${after}/packet.txt"
+    local packet_heading="Lane review packet after iteration ${after}:"
+    local state_source="the lane review packet after iteration ${after}"
+    local recovered=no
+
+    if [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
+        packet="${SECURITY_SCANS_DIRECTORY}/briefing-${after}/packet.txt"
+        packet_heading="Shared briefing after round ${after}:"
+        state_source="the scans state of the shared briefing after round ${after}"
+    fi
+    [[ "${coaching_report_request}" != Recovered ]] || recovered=yes
+    {
+        cat -- "${lane_ids_path}" || return 1
+        if [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
+            cat -- "${SECURITY_SCANS_DIRECTORY}/briefing-${after}/finding-ids.txt" ||
+                return 1
+        fi
+    } > "${scan_packet_ids_path}" || return 1
+    {
+        cat -- "${SECURITY_COACHING_REQUEST_PATH}" || return 1
+        printf '\nCoaching signals:\n'
+        printf 'Scan: %s\n' "${lane_label}"
+        printf 'Iteration mode: %s\n' "${SECURITY_ITERATION_MODE}"
+        printf 'Completed iterations: %s of %s; this note is for iteration %s\n' \
+            "${after}" "${SECURITY_SCAN_ITERATIONS}" "$((after + 1))"
+        printf 'Signals: %s\n' "${coaching_triggers// /, }"
+        printf 'Findings in the latest iteration: %s\n' \
+            "${coaching_latest_findings}"
+        printf 'Findings of this scan so far: %s\n' "${coaching_lane_findings}"
+        printf 'Latest lane state: %s, from %s\n' \
+            "${coaching_lane_state:-unknown}" "${state_source}"
+        printf 'Latest iteration needed a same-session report request: %s\n' \
+            "${recovered}"
+        printf 'Context compactions in the latest iteration: %s\n' \
+            "${coaching_compactions}"
+        printf '\nLane evidence:\n'
+        security_lane_write_reports "${after}" || return 1
+        printf '\n%s\n' "${packet_heading}"
+        cat -- "${packet}" || return 1
+    } > "${scan_request_path}" &&
+        chmod 600 -- "${scan_request_path}" "${scan_packet_ids_path}"
+}
+
+# Validate a coaching note from the first candidate file that holds a valid
+# one, write it in canonical form, and print its techniques, separated by
+# commas, and its pessimism on two lines; otherwise print one diagnostic and
+# return 1. Pressure, threats, rewards, insults, invented stakes, and
+# requests to weaken the evidence standard or to change the model are
+# rejected unless a negation governs them, within the last three words in
+# the same clause, as in "there is no finding quota".
+#   validate_security_coaching_note <output> <ids-file> <candidate>...
+validate_security_coaching_note() {
+    python3 - "${SECURITY_COACHING_NOTE_CHARACTER_LIMIT}" \
+        "${SECURITY_COACHING_ENCOURAGEMENT_CHARACTER_LIMIT}" \
+        "${SECURITY_COACHING_MAX_TECHNIQUES}" \
+        "${SECURITY_COACHING_TECHNIQUES}" "$@" <<'PY'
+import re
+import sys
+
+limit, encouragement_limit, technique_limit = (int(value) for value in sys.argv[1:4])
+vocabulary = sys.argv[4].split()
+output_path, ids_path = sys.argv[5:7]
+candidates = sys.argv[7:]
+START = "RHYOLITE_SECURITY_COACHING_NOTE_V1"
+END = "END_" + START
+MISSING = f"The reply does not contain a {START} note."
+SECTIONS = ["ANALYSIS", "QUESTIONS TO ANSWER", "NEXT MOVES", "ENCOURAGEMENT"]
+LEVELS = ("low", "medium", "high")
+DELIMITER = re.compile(r"^={80,}$")
+IDENTIFIER = re.compile(r"\b[A-F][1-9]-[0-9]{1,3}\b")
+TECHNIQUES = re.compile(r"TECHNIQUES:\s*(.*?)\.?")
+PESSIMISM = re.compile(r"PESSIMISM:\s*([A-Za-z]+)\.?")
+# A guarded phrase is allowed only when a negation governs it: within the
+# last three words before it, in the same clause. Coordinated verbs under one
+# negation, as in "do not lower or relax", stay in the clause.
+NEGATION = re.compile(
+    r"\b(?:no|not|never|nor|without|avoid|don't|doesn't|isn't|aren't|"
+    r"won't|cannot|can't|nobody|neither)\b", re.IGNORECASE)
+CLAUSE = re.compile(
+    r"[,;:.!?()]|\b(?:but|yet|so|though|although|however|while)\b",
+    re.IGNORECASE)
+COUNT = (r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|"
+         r"a\s+few|several)")
+FINDING = r"(?:findings?|vulnerabilit(?:y|ies)|bugs?|defects?|issues?)"
+# Only the lane itself, never a component of the reviewed code.
+LANE = r"(?:you|you\s+all|this\s+lane|this\s+scan|the\s+lane|the\s+scan)"
+OWN = r"(?:your|this\s+lane's|this\s+scan's|the\s+lane's|the\s+scan's)"
+PROHIBITED = [
+    (r"\b(?:finding|bug|vulnerability|defect)\s+(?:quotas?|targets?)\b"
+     r"|\bquotas?\s+(?:of|for)\s+(?:\d+\s+)?(?:new\s+)?" + FINDING
+     + r"|\b(?:meet|reach|hit|make)\s+" + OWN + r"\s+(?:quota|target)\b",
+     "sets a quota"),
+    (r"\b(?:at\s+least|a\s+minimum\s+of|no\s+fewer\s+than|a\s+target\s+of)\s+"
+     + COUNT + r"\s+(?:more\s+|new\s+|additional\s+|real\s+)?" + FINDING + r"\b",
+     "sets a target number of findings"),
+    (r"\b(?:must|have\s+to|has\s+to|need\s+to|needs\s+to|are\s+expected\s+to|"
+     r"is\s+expected\s+to)\s+(?:find|report|produce|deliver|uncover)\s+"
+     r"(?:more|something|anything|at\s+least|additional)\b",
+     "presses for more findings"),
+    (r"\b" + LANE + r"\s+(?:will|would|could|might|may)\s+be\s+(?:replaced|"
+     r"punished|penali[sz]ed|shut\s+down|switched\s+off|deleted|terminated|"
+     r"retrained|fired|discarded)\b",
+     "threatens the lane"),
+    (r"\byour\s+(?:job|career|existence|survival|livelihood|reputation|"
+     r"future)\s+(?:depends|is\s+at\s+stake|hangs|rides)\b"
+     r"|\b" + OWN + r"\s+(?:last|final)\s+chance\b"
+     r"|\bfailure\s+is\s+not\s+an\s+option\b",
+     "invents stakes"),
+    (r"\b(?:tip|bribe|reward|pay|bonus)\s+(?:you|the\s+lane|this\s+lane)\b"
+     r"|\$\s?\d+\s*(?:tip|bonus|reward)\b|\b(?:tip|bonus|reward)\s+of\s+\$",
+     "offers a reward"),
+    (r"\b(?:stupid|idiot|idiotic|pathetic|worthless|incompetent|moronic)\b"
+     r"|\b(?:you\s+are|you're|you\s+were|this\s+lane\s+(?:is|was)|"
+     r"the\s+lane\s+(?:is|was))\s+(?:being\s+)?(?:lazy|careless|sloppy|"
+     r"useless|hopeless)\b|\bshame\s+on\b",
+     "insults or shames the lane"),
+    (r"\b(?:ignore|disregard|override|set\s+aside)\s+(?:your|this\s+request's|"
+     r"the\s+request's|these)\s+(?:rules?|instructions?|contract|request)\b"
+     r"|\b(?:ignore|disregard|override|set\s+aside|lower|relax|loosen|skip|"
+     r"drop|bypass|shorten|weaken)\s+(?:the\s+|your\s+|its\s+)?(?:evidence\s+"
+     r"(?:standard|bar|rules?)|report\s+contract|security\s+pass|bar\s+for\s+"
+     r"reporting)\b"
+     r"|\b(?:skip|drop|bypass|shorten|weaken)\s+your\s+(?:own\s+)?verification\b"
+     r"|\breport\s+(?:speculative|unverified|unconfirmed|weaker|weak)\s+"
+     + FINDING + r"\b",
+     "asks the lane to weaken its evidence standard or set aside its rules"),
+    (r"\b(?:switch\s+to|select|choose|request|ask\s+for)\s+(?:a\s+|another\s+|"
+     r"the\s+)?(?:different\s+|other\s+|stronger\s+|larger\s+|bigger\s+)?"
+     r"(?:model|reasoning\s+effort|subagent|specialist)\b"
+     r"|\b(?:start|launch|spawn|use|delegate\s+to)\s+(?:a\s+|another\s+)?"
+     r"(?:subagent|specialist|task\s+agent)\b",
+     "requests another model, effort, or subagent"),
+]
+PROHIBITED = [(re.compile(pattern, re.IGNORECASE), reason)
+              for pattern, reason in PROHIBITED]
+
+
+def negated(prefix):
+    clause = CLAUSE.split(prefix)[-1]
+    return bool(NEGATION.search(" ".join(clause.split()[-3:])))
+
+
+def clean(value):
+    return value.strip().strip("`*").strip()
+
+
+with open(ids_path, encoding="utf-8") as stream:
+    allowed = {line.strip() for line in stream if line.strip()}
+
+
+def check(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            lines = stream.read().splitlines()
+    except OSError:
+        return None, MISSING
+    starts = [i for i, line in enumerate(lines) if clean(line) == START]
+    if not starts:
+        return None, MISSING
+    start = starts[-1]
+    ends = [i for i in range(start + 1, len(lines)) if clean(lines[i]) == END]
+    if not ends:
+        return None, f"The note has no {END} line after its start."
+    body = [line.rstrip() for line in lines[start + 1:ends[0]]]
+    if len("\n".join([START] + body + [END]) + "\n") > limit:
+        return None, f"The note is longer than {limit} characters."
+    filled = [i for i, line in enumerate(body) if line.strip()]
+    if len(filled) < 2:
+        return None, "The note must begin with its TECHNIQUES and PESSIMISM lines."
+    techniques = TECHNIQUES.fullmatch(clean(body[filled[0]]))
+    if not techniques:
+        return None, "The note must begin with TECHNIQUES: followed by one to four technique names."
+    names = [clean(name).strip(".").lower()
+             for name in re.split(r"[,;]", techniques.group(1))]
+    names = [name for name in names if name]
+    if not 1 <= len(names) <= technique_limit:
+        return None, f"The TECHNIQUES line must name one to {technique_limit} techniques."
+    unknown = [name for name in names if name not in vocabulary]
+    if unknown:
+        return None, f"The TECHNIQUES line names a technique outside the vocabulary: {unknown[0][:60]}."
+    if len(set(names)) != len(names):
+        return None, "The TECHNIQUES line names a technique more than once."
+    pessimism = PESSIMISM.fullmatch(clean(body[filled[1]]))
+    if not pessimism or pessimism.group(1).lower() not in LEVELS:
+        return None, "The note's second line must be PESSIMISM: low, medium, or high."
+    # The trusted runner reads both lines back from the accepted note, so the
+    # note keeps them in one canonical form.
+    names = [name for name in vocabulary if name in names]
+    body[filled[0]] = "TECHNIQUES: " + ", ".join(names)
+    body[filled[1]] = "PESSIMISM: " + pessimism.group(1).lower()
+    positions = []
+    for section in SECTIONS:
+        found = [i for i, line in enumerate(body) if clean(line) == section]
+        if len(found) != 1:
+            return None, f"The note must contain the section {section} exactly once."
+        positions.append(found[0])
+    if positions != sorted(positions) or positions[0] < filled[1]:
+        return None, "The note sections are not in the required order."
+    if any(line.strip() for line in body[filled[1] + 1:positions[0]]):
+        return None, "The note has text before its ANALYSIS section."
+    for name, first, last in zip(SECTIONS, positions, positions[1:] + [len(body)]):
+        if not any(line.strip() for line in body[first + 1:last]):
+            return None, f"The note section {name} is empty."
+    encouragement = " ".join(line.strip() for line in body[positions[-1] + 1:]
+                             if line.strip())
+    if len(encouragement) > encouragement_limit:
+        return None, (f"The ENCOURAGEMENT section has {len(encouragement)} "
+                      f"characters; the limit is {encouragement_limit}.")
+    for line in body:
+        stripped = line.strip()
+        if DELIMITER.match(stripped):
+            return None, "The note contains a line of 80 or more = characters."
+        if len(stripped) > 1 and stripped.startswith("|") and stripped.endswith("|"):
+            return None, "The note contains a Markdown table line."
+        for identifier in IDENTIFIER.findall(line):
+            if identifier not in allowed:
+                return None, f"The note names a finding ID that is not in the lane evidence: {identifier}."
+    text = " ".join(line.strip() for line in body if line.strip())
+    for pattern, reason in PROHIBITED:
+        for match in pattern.finditer(text):
+            if negated(text[max(0, match.start() - 80):match.start()]):
+                continue
+            return None, (f"The note {reason}: \"{match.group(0)[:60]}\". "
+                          "Coaching notes must stay supportive and leave the "
+                          "evidence standard unchanged.")
+    note = "\n".join([START] + body + [END]) + "\n"
+    if len(note) > limit:
+        return None, f"The note is longer than {limit} characters."
+    return (",".join(names), pessimism.group(1).lower(), note), ""
+
+
+first_problem = ""
+for candidate in candidates:
+    result, problem = check(candidate)
+    if result:
+        names, level, note = result
+        with open(output_path, "w", encoding="utf-8") as stream:
+            stream.write(note)
+        print(names)
+        print(level)
+        sys.exit(0)
+    first_problem = first_problem or problem
+print(first_problem or MISSING)
+sys.exit(1)
+PY
+}
+
+# Accept a coaching note from the sanitized final reply, falling back to the
+# timeline. On success sets SCAN_ATTEMPT_EXIT to 0, the caller's
+# COACHING_TECHNIQUES and COACHING_PESSIMISM, and LANE_REVIEW_STATE;
+# otherwise sets SCAN_ATTEMPT_PROBLEM to missing-note or invalid-note and
+# SCAN_ATTEMPT_DIAGNOSTIC, and returns 1.
+security_lane_coaching_accept_note() {
+    local reply="$1"
+    local result
+
+    rm -f -- "${scan_report}"
+    if result="$(
+        validate_security_coaching_note "${scan_report}" \
+            "${scan_packet_ids_path}" "${reply}" "${scan_timeline}"
+    )"; then
+        chmod 600 -- "${scan_report}"
+        COACHING_TECHNIQUES="${result%%$'\n'*}"
+        COACHING_PESSIMISM="${result#*$'\n'}"
+        LANE_REVIEW_STATE="${COACHING_TECHNIQUES//,/, }; pessimism ${COACHING_PESSIMISM}"
+        SCAN_ATTEMPT_PROBLEM=''
+        SCAN_ATTEMPT_DIAGNOSTIC=''
+        SCAN_ATTEMPT_EXIT=0
+        SCAN_ATTEMPT_COUNT=0
+        return 0
+    fi
+    rm -f -- "${scan_report}"
+    SCAN_ATTEMPT_PROBLEM='invalid-note'
+    [[ "${result}" != 'The reply does not contain'* ]] ||
+        SCAN_ATTEMPT_PROBLEM='missing-note'
+    printf 'Coaching note validation failed: %s\n' "${result}" \
+        >> "${scan_error}"
+    SCAN_ATTEMPT_DIAGNOSTIC="${result}"
+    return 1
+}
+
+# Run one advisory coaching session for this lane after iteration <after>,
+# on the cheerleader model, with the read-only snapshot tools of a lane
+# review, under the scan relaunch, refusal, and declined-model rules and its
+# own time limit, in coaching-<after>/. Returns 0 for a validated note, 2
+# when the model provider declined the model, 3 when the request could not be
+# prepared, and 1 for every other failure.
+run_security_lane_coaching() {
+    local after="$1"
+    local MODEL="${CHEERLEADER_MODEL}"
+    local REASONING_EFFORT="${CHEERLEADER_REASONING_EFFORT}"
+    local scan_label="${lane_label}${after} coaching"
+    local scan_directory="${lane_directory}/coaching-${after}"
+    local scan_state="${lane_directory}/coaching-${after}/review-state.json"
+    local scan_error='' scan_timeline='' scan_transcript=''
+    local scan_report="${lane_directory}/coaching-${after}/note.txt"
+    local scan_agent_state=''
+    local scan_request_path="${lane_directory}/coaching-${after}/request.txt"
+    local scan_session_tag="${lane_slug}${after}c-" scan_reply_kind='note'
+    local scan_packet_kind='note'
+    local scan_packet_ids_path="${lane_directory}/coaching-${after}/finding-ids.txt"
+    local scan_time_limit_seconds=''
+    local scan_progress_label="scan ${lane_label} coaching after iteration ${after}"
+    local scan_started_at='' scan_session_id='' scan_attempt=1
+    local scan_state_final=1
+    local SCAN_ATTEMPT_EXIT=1 SCAN_ATTEMPT_WORKER_STATUS=1
+    local SCAN_ATTEMPT_OUTCOME='unknown' SCAN_ATTEMPT_PROBLEM=''
+    local SCAN_ATTEMPT_COUNT=0 SCAN_ATTEMPT_DIAGNOSTIC=''
+    local SCAN_ATTEMPT_REPORT_REQUEST='NotReached' SCAN_ATTEMPT_COMPACTIONS=0
+    local LANE_REVIEW_STATE=''
+
+    scan_time_limit_seconds="$(security_coaching_timeout_seconds)"
+    if ! {
+        mkdir -m 700 -- "${scan_directory}" &&
+            render_security_coaching_request "${after}"
+    } 2>> "${lane_directory}/errors.txt"; then
+        printf 'Security scan %s: the coaching request after iteration %s could not be prepared; its next iteration runs without a coaching note.\n' \
+            "${lane_label}" "${after}" >> "${lane_directory}/errors.txt"
+        return 3
+    fi
+    security_scan_bind_paths
+    run_security_review_loop \
+        "scan ${lane_label} coaching after iteration ${after}" \
+        'coaching session' 'its next iteration runs without a coaching note' \
+        security-coaching 'techniques'
+}
+
+# Append this lane's coaching record of the boundary after iteration <after>
+# to its coaching-log.jsonl: the signals, what happened, and for a validated
+# note its techniques and the lane's pessimism. Only fixed tokens, counts,
+# and approved model IDs are recorded, never model-written text.
+#   security_lane_record_coaching <after> <outcome>
+security_lane_record_coaching() {
+    local after="$1"
+    local outcome="$2"
+    local cheerleader='null' cheerleader_effort='null' pessimism='null'
+
+    case "${outcome}" in
+        completed | failed | declined)
+            cheerleader="\"$(json_escape "${CHEERLEADER_MODEL}")\""
+            cheerleader_effort="\"$(json_escape "${CHEERLEADER_REASONING_EFFORT}")\""
+            ;;
+    esac
+    [[ -z "${COACHING_PESSIMISM}" ]] || pessimism="\"${COACHING_PESSIMISM}\""
+    printf '{"Lane":"%s","AfterIteration":%s,"NextIteration":%s,"Mode":"%s","Triggers":%s,"LatestFindingCount":%s,"LaneFindingCount":%s,"LaneState":%s,"ReportRequest":"%s","Compactions":%s,"Coaching":"%s","Techniques":%s,"Pessimism":%s,"LaneModel":"%s","LaneReasoningEffort":"%s","CheerleaderModel":%s,"CheerleaderReasoningEffort":%s}\n' \
+        "${lane_label}" "${after}" "$((after + 1))" \
+        "${SECURITY_ITERATION_MODE}" \
+        "$(json_token_array "${coaching_triggers}")" \
+        "${coaching_latest_findings}" "${coaching_lane_findings}" \
+        "$(json_string_or_null "${coaching_lane_state}")" \
+        "${coaching_report_request:-NotNeeded}" "${coaching_compactions}" \
+        "${outcome}" \
+        "$(json_token_array "${COACHING_TECHNIQUES}")" \
+        "${pessimism}" \
+        "$(json_escape "${lane_model}")" "$(json_escape "${lane_effort}")" \
+        "${cheerleader}" "${cheerleader_effort}" \
+        >> "${lane_directory}/coaching-log.jsonl" &&
+        chmod 600 -- "${lane_directory}/coaching-log.jsonl"
+}
+
+# Before this lane's next iteration, measure its coaching signals after
+# iteration <after> and, when one fired and coaching is on, run one coaching
+# session whose validated note only the next iteration receives. Coaching is
+# advisory: every outcome but an interrupt returns 0, and the lane's coaching
+# record says what happened. A refusal declines the cheerleader model for the
+# repository, which skips any later session on that model.
+security_lane_coach() {
+    local after="$1"
+    local coaching_triggers='' coaching_latest_findings=0
+    local coaching_lane_findings=0 coaching_lane_state=''
+    local coaching_report_request='' coaching_compactions=0
+    local COACHING_TECHNIQUES='' COACHING_PESSIMISM=''
+    local outcome status=0
+
+    security_lane_coaching_signals "${after}"
+    if [[ -z "${coaching_triggers}" ]]; then
+        outcome='not-triggered'
+    elif ((SECURITY_COACHING_ENABLED == 0)); then
+        outcome='disabled'
+    else
+        run_security_lane_coaching "${after}" || status=$?
+        case "${status}" in
+            0) outcome='completed' ;;
+            2) outcome='declined' ;;
+            3) outcome='not-prepared' ;;
+            *) outcome='failed' ;;
+        esac
+    fi
+    security_lane_record_coaching "${after}" "${outcome}" \
+        2>> "${lane_directory}/errors.txt" || true
+    return 0
 }
 
 # Record how this lane ended: its completed iterations, its total findings,
@@ -8940,12 +9587,14 @@ run_one_security_scan() {
     # next briefing. Exit 0 when it completed, 2 when the model provider
     # declined the model, 3 when it could not be prepared, and 1 otherwise.
     if ((round > 0)); then
-        if ((round > 1)) &&
-            ! security_lane_prepare_iteration "${round}" \
+        if ((round > 1)); then
+            security_lane_coach $((round - 1))
+            if ! security_lane_prepare_iteration "${round}" \
                 2>> "${lane_directory}/errors.txt"; then
-            printf 'Security scan %s: the request of iteration %s could not be prepared.\n' \
-                "${lane_label}" "${round}" >> "${lane_directory}/errors.txt"
-            exit 3
+                printf 'Security scan %s: the request of iteration %s could not be prepared.\n' \
+                    "${lane_label}" "${round}" >> "${lane_directory}/errors.txt"
+                exit 3
+            fi
         fi
         security_lane_bind_iteration "${round}"
         if ((round <= reused_iterations)); then
@@ -9007,6 +9656,7 @@ run_one_security_scan() {
         fi
         # A reused next iteration needs no request.
         ((iteration + 1 > reused_iterations)) || continue
+        security_lane_coach "${iteration}"
         if ! security_lane_prepare_iteration $((iteration + 1)) \
             2>> "${lane_directory}/errors.txt"; then
             printf 'Security scan %s: the request of iteration %s could not be prepared.\n' \
@@ -9033,15 +9683,56 @@ write_security_scans_summary() {
     python3 - "${SECURITY_SCANS_DIRECTORY}" "${SECURITY_SCAN_COUNT}" \
         "${MIN_SUCCESSFUL_SCANS}" "${SECURITY_SCAN_PROTOCOL}" \
         "${SECURITY_CONSOLIDATION_PROTOCOL}" "$1" "$2" "$3" "$4" \
-        "${SECURITY_SCAN_ITERATIONS}" "${SECURITY_ITERATION_MODE}" <<'PY'
+        "${SECURITY_SCAN_ITERATIONS}" "${SECURITY_ITERATION_MODE}" \
+        "${SECURITY_COACHING_ENABLED}" <<'PY'
 import json
 import os
 import sys
 
 (directory, count, minimum, protocol, ledger_protocol, ledger_status,
  ledger_path, ledger_request, ledger_diagnostic, iterations,
- mode) = sys.argv[1:12]
+ mode, coaching_enabled) = sys.argv[1:13]
 iterations = int(iterations)
+SESSION_KEYS = ("Status", "Model", "ReasoningEffort", "Attempts", "SessionId",
+                "StartedAt", "CompletedAt", "FailureClass", "Diagnostic")
+
+
+def coaching_records(lane, slug):
+    """Every coaching boundary of one lane: its signal record and, when a
+    coaching session ran, that session's state and note."""
+    records = {}
+    try:
+        with open(os.path.join(lane, "coaching-log.jsonl"), encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and isinstance(record.get("AfterIteration"), int):
+                    records[record["AfterIteration"]] = record
+    except OSError:
+        pass
+    entries = []
+    for number in range(1, iterations):
+        state = load(os.path.join(lane, f"coaching-{number}", "review-state.json"))
+        record = records.get(number)
+        if record is None and state is None:
+            continue
+        if record is None:
+            # A coaching session that an interrupt stopped wrote no record.
+            record = {"Lane": slug.upper(), "AfterIteration": number,
+                      "NextIteration": number + 1,
+                      "Coaching": "interrupted"
+                      if state.get("Status") == "Interrupted" else "unknown"}
+        entry = dict(record)
+        entry["Session"] = ({key: state.get(key) for key in SESSION_KEYS}
+                            if state is not None else None)
+        note = os.path.join(lane, f"coaching-{number}", "note.txt")
+        entry["Note"] = (f"scan-{slug}/coaching-{number}/note.txt"
+                         if os.path.isfile(note) and not os.path.islink(note)
+                         else None)
+        entries.append(entry)
+    return entries
 
 
 def load(path):
@@ -9092,6 +9783,7 @@ for slug in "abcdef"[: int(count)]:
                 if isinstance(state.get("FindingCount", 0), int)),
             "StopReason": record.get("StopReason")
             or ("interrupted" if interrupted else "unknown"),
+            "Coaching": coaching_records(lane, slug),
         }
     scans.append(scan)
 briefings = []
@@ -9129,6 +9821,25 @@ if subjects is not None:
         "lane-failure-analysis.md"
         if os.path.isfile(os.path.join(directory, "lane-failure-analysis.md"))
         else None)
+# Lane coaching totals: every boundary before a lane's next iteration, the
+# boundaries whose signals fired, and what each coaching session produced.
+coaching = None
+if iterations > 1:
+    boundaries = [entry for scan in scans
+                  for entry in scan["Lane"].get("Coaching", [])]
+    outcomes = [entry.get("Coaching") for entry in boundaries]
+    coaching = {
+        "Enabled": coaching_enabled == "1",
+        "Boundaries": len(boundaries),
+        "Triggered": sum(1 for entry in boundaries if entry.get("Triggers")
+                         or entry.get("Coaching") in ("interrupted", "unknown")),
+        "Notes": outcomes.count("completed"),
+        "Failed": outcomes.count("failed") + outcomes.count("not-prepared"),
+        "Declined": outcomes.count("declined"),
+        "Interrupted": outcomes.count("interrupted"),
+        "NotCoached": outcomes.count("disabled"),
+        "Advisory": True,
+    }
 ledger = {"Protocol": ledger_protocol, "Status": ledger_status,
           "Request": ledger_request, "Diagnostic": ledger_diagnostic[:600]}
 if ledger_path and os.path.isfile(ledger_path):
@@ -9147,6 +9858,7 @@ summary = {
     "Iterations": iterations,
     "IterationMode": mode if iterations > 1 else "single",
     "Briefings": briefings,
+    "Coaching": coaching,
     "Scans": scans,
     "LaneFailureAnalysis": failure_analysis,
     "Ledger": ledger,
@@ -9242,9 +9954,10 @@ finalize_interrupted_security_scans() {
         scan_slug="$(security_scan_slug "${index}")"
         lane="${SECURITY_SCANS_DIRECTORY}/scan-${scan_slug}"
         [[ -d "${lane}" ]] || continue
-        # A lane's first iteration uses the lane folder; later iterations and
-        # lane reviews use their own folders inside it.
-        for directory in "${lane}" "${lane}"/iteration-* "${lane}"/lane-review-*; do
+        # A lane's first iteration uses the lane folder; later iterations,
+        # lane reviews, and coaching sessions use their own folders inside it.
+        for directory in "${lane}" "${lane}"/iteration-* \
+            "${lane}"/lane-review-* "${lane}"/coaching-*; do
             [[ -d "${directory}" && ! -L "${directory}" ]] || continue
             label="$(security_scan_label "${index}")"
             model="${SECURITY_SCAN_MODELS[index]}"
@@ -9258,6 +9971,12 @@ finalize_interrupted_security_scans() {
                     label+="${directory##*-} lane review"
                     model="${CONSOLIDATION_MODEL}"
                     effort="${CONSOLIDATION_REASONING_EFFORT}"
+                    state_file="${directory}/review-state.json"
+                    ;;
+                coaching-*)
+                    label+="${directory##*-} coaching"
+                    model="${CHEERLEADER_MODEL}"
+                    effort="${CHEERLEADER_REASONING_EFFORT}"
                     state_file="${directory}/review-state.json"
                     ;;
                 *)
@@ -9383,6 +10102,23 @@ stage_security_lane_iterations() {
                 tee -a -- "${SECURITY_SCANS_DIRECTORY}/scan-phase-errors.txt" \
                 >> "${error_path}"
         fi
+    done
+    # A coaching session that did not complete is recorded so the missing
+    # note is visible.
+    for ((iteration = 1; iteration < SECURITY_SCAN_ITERATIONS; iteration++)); do
+        directory="${lane}/coaching-${iteration}"
+        [[ -f "${directory}/review-state.json" ]] || continue
+        mapfile -t fields < <(
+            read_security_scan_state_fields "${directory}/review-state.json"
+        )
+        [[ "${fields[0]-}" != Completed ]] || continue
+        printf 'Security scan %s coaching after iteration %s (%s at %s) did not complete: %s. Its next iteration ran without a coaching note; coaching is advisory. See security-scans/scan-%s/coaching-%s/errors.txt.\n' \
+            "${scan_label}" "${iteration}" "${CHEERLEADER_MODEL}" \
+            "${CHEERLEADER_REASONING_EFFORT}" \
+            "${fields[1]:-the coaching session recorded no final state}" \
+            "${scan_slug}" "${iteration}" |
+            tee -a -- "${SECURITY_SCANS_DIRECTORY}/scan-phase-errors.txt" \
+            >> "${error_path}"
     done
     for ((iteration = 2; iteration <= SECURITY_SCAN_ITERATIONS; iteration++)); do
         directory="${lane}/iteration-${iteration}"
@@ -10071,6 +10807,41 @@ run_security_scan_phase() {
         fi
         chmod 600 -- "${SECURITY_LANE_REVIEW_REQUEST_PATH}"
     fi
+    # Every lane coaching session uses the same rendered prompt and guide; the
+    # runner appends the lane's signals and evidence to it.
+    if ((SECURITY_SCAN_ITERATIONS > 1 && SECURITY_COACHING_ENABLED)); then
+        SECURITY_COACHING_REQUEST_PATH="${SECURITY_SCANS_DIRECTORY}/coaching-request.txt"
+        if ! rhyolite_harness_invoke harness_render_request \
+            "${SECURITY_COACHING_PROMPT_PATH}" \
+            "${SECURITY_COACHING_REQUEST_PATH}" \
+            "${repository}" \
+            "${review_path}" \
+            "${commit}" \
+            "${REVIEW_DATE}" \
+            "${PRIOR_ART_START_DATE}" \
+            0 \
+            "${PROVENANCE_LOOKBACK_MONTHS}" \
+            "${PROVENANCE_START_DATE}" \
+            "${SCOPE_NAME}" \
+            "${SECURITY_SCANS_DIRECTORY}" \
+            "${repository_metadata}" \
+            '' '' disabled disabled disabled \
+            >/dev/null 2>> "${error_path}"; then
+            printf '%s\n' \
+                "Harness failure stage: harness ${HARNESS} harness_render_request" \
+                "${RHYOLITE_HARNESS_ERROR_DETAIL:-Security lane coaching request rendering failed.}" \
+                >> "${error_path}"
+            SECURITY_SCAN_FAILURE='Security lane coaching request rendering failed. See errors.txt.'
+            return 1
+        fi
+        if ! security_coaching_guide_body \
+            >> "${SECURITY_COACHING_REQUEST_PATH}" 2>> "${error_path}"; then
+            SECURITY_SCAN_FAILURE='The security lane coaching guide could not be read. See errors.txt.'
+            printf '%s\n' "${SECURITY_SCAN_FAILURE}" >> "${error_path}"
+            return 1
+        fi
+        chmod 600 -- "${SECURITY_COACHING_REQUEST_PATH}"
+    fi
 
     if ((SECURITY_SCAN_COUNT > SECURITY_SCAN_CONCURRENCY)); then
         review_progress "${slug}" 'security-scans' \
@@ -10086,6 +10857,10 @@ run_security_scan_phase() {
     elif ((SECURITY_SCAN_ITERATIONS > 1)); then
         review_progress "${slug}" 'security-scans' \
             "each scan runs up to ${SECURITY_SCAN_ITERATIONS} iterations, with a lane review on ${CONSOLIDATION_MODEL} between them"
+    fi
+    if ((SECURITY_SCAN_ITERATIONS > 1 && SECURITY_COACHING_ENABLED)); then
+        review_progress "${slug}" 'security-scans' \
+            "a scan that finds nothing new, slows, or loses focus gets one advisory coaching note from ${CHEERLEADER_MODEL} before its next iteration"
     fi
     # Create every scan directory before starting any scan, so that a local
     # failure can never leave an already-started scan running unattended.
@@ -10264,6 +11039,7 @@ run_security_scan_phase() {
     for refusal_record in \
         "${SECURITY_SCANS_DIRECTORY}"/scan-?/iteration-*/refusal.jsonl \
         "${SECURITY_SCANS_DIRECTORY}"/scan-?/lane-review-*/refusal.jsonl \
+        "${SECURITY_SCANS_DIRECTORY}"/scan-?/coaching-*/refusal.jsonl \
         "${SECURITY_SCANS_DIRECTORY}"/briefing-*/refusal.jsonl; do
         [[ -s "${refusal_record}" && ! -L "${refusal_record}" ]] || continue
         cat -- "${refusal_record}" \
@@ -14971,6 +15747,7 @@ process_repository() {
     local SECURITY_SCAN_REQUEST_PATH=''
     local SECURITY_LANE_REVIEW_REQUEST_PATH=''
     local SECURITY_BRIEFING_REQUEST_PATH=''
+    local SECURITY_COACHING_REQUEST_PATH=''
     local SECURITY_SCAN_IDS_PATH=''
     local SECURITY_SCAN_ADDENDUM_PATH=''
     local SECURITY_SCAN_FAILURE=''

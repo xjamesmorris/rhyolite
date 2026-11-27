@@ -458,6 +458,30 @@ appended scan sessions failed, open snapshot files only to check a record,
 and return only the exact `RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1` report
 that the request defines. The analysis never changes the review's outcome.
 
+Lane coaching: with iterative scans, before a lane's next iteration the
+trusted runner measures that lane's coaching signals: its latest iteration
+added no finding (`no-new-findings`), its lane review or the shared briefing
+judged the work slowing or exhausted (`lane-slowing`, `lane-exhausted`), or
+its session needed a same-session report request or was compacted
+(`report-request`, `context-compaction`). When one fires, one advisory
+session on the approval-bound cheerleader model (`--cheerleader-model`,
+default: the review model; `none` turns coaching off), with the read-only
+tools of a lane review, receives `RHYOLITE_SECURITY_COACHING_V1` from
+`security-coaching-prompt.txt`, the private `security-lane-cheerleader`
+coaching guide, the signals, and only that lane's validated reports and its
+latest packet or shared briefing. In this lane coaching mode, when the
+trusted request begins with the exact line `RHYOLITE_SECURITY_COACHING_V1`,
+follow the appended coaching guide, perform no security pass, and return
+only the exact `RHYOLITE_SECURITY_COACHING_NOTE_V1` note that the request
+defines. The runner validates the note's techniques, length, finding IDs,
+and supportive language, and appends it under `Coaching note for this
+iteration:` to only that lane's next iteration request. Coaching is
+advisory: a failed or rejected note never stops a lane, and a declined
+coaching request follows the refusal policy like any other. Every later
+iteration's request also says that getting stuck is normal, invites
+reasonable risks with hypotheses under an unchanged evidence standard, and
+asks the lane to say under LIMITATIONS where it got stuck.
+
 Consolidation method, in the review worker's own words and evidence:
 
 1. Run the complete dedicated security pass first; scan evidence never
@@ -833,7 +857,9 @@ Before invoking the runner:
     `IterationMode=cross-lane` or the user chose cross-lane briefings in
     `Edit setup`, `--commit <sha>` only when it supplied `Commit=`,
     `--mechanical-model <model>:<effort>` only when it supplied
-    `MechanicalModel=`, and
+    `MechanicalModel=`, `--cheerleader-model <model>:<effort>` or
+    `--cheerleader-model none` only when it supplied `CheerleaderModel=` and
+    the scan iterations are two or three, and
     `--reuse-scans '<folder>'`, as one single-quoted word, only when it
     supplied `ReuseScans=` for a remote source. For an affirmed local
     source, instead of `--repo`, pass exactly
@@ -882,7 +908,19 @@ Before invoking the runner:
     effort, the early-stop rule, that every scan's next iteration receives
     the same briefing with only its own earlier reports, so the scans are
     less independent after their first iteration, and `MaxScanSessions`
-    and `MaxBriefingSessions`. When `SecurityScans.LaneFailureAnalysis` is
+    and `MaxBriefingSessions`.
+    When `Iterations.Coaching.Enabled` is `true`, state that before a scan's
+    next iteration, when its latest iteration added no finding, its lane
+    state is slowing or exhausted, or its session needed a report request or
+    was compacted, one advisory coaching session on
+    `Iterations.Coaching.Model` at its reasoning effort, with read-only
+    snapshot tools and within its `TimeoutSeconds`, writes a validated,
+    supportive coaching note that only that scan's next iteration receives,
+    that a failed or rejected note never stops a scan, that a declined
+    coaching request, like any provider refusal, removes the cheerleader
+    model from the rest of the repository's review, and its `MaxSessions`; when it is
+    `false`, state that coaching is off and that the runner still records
+    each scan's coaching signals. When `SecurityScans.LaneFailureAnalysis` is
     present, state that a failed scan, iteration, lane review, or briefing
     gets one advisory analysis of the runner's sanitized failure records on
     its model, effort, and `TimeoutSeconds`, written with

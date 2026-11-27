@@ -7655,6 +7655,67 @@ run_scan_launcher launcher-iteration-mode-single "${launcher_scan_state}" \
     --security-scans 2 --iteration-mode cross-lane
 assert_scan_launcher_rejected launcher-iteration-mode-single \
     'Cross-lane iteration mode requires iterative security scans.'
+# The cheerleader model is command-line only and needs iterative scans. The
+# launcher checks a model that it has not already checked before Copilot
+# starts and passes the approved MODEL:EFFORT, or none, in the trusted setup
+# block; default leaves the runner's default, the review model.
+run_scan_launcher launcher-cheerleader "${launcher_scan_state}" \
+    --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 2 \
+    --cheerleader-model claude-fable-5.1:high
+assert_scan_launcher_block launcher-cheerleader \
+    'gpt-5.6-sol:max claude-opus-5.5:max claude-fable-5.1:high ' \
+    SecurityScans=2 \
+    ScanModel=claude-opus-5.5:max \
+    ConsolidationModel=gpt-5.6-sol:max \
+    ScanIterations=2 \
+    CheerleaderModel=claude-fable-5.1:high
+assert_contains "${launcher_scan_stderr}" \
+    'Lane coaching: claude-fable-5.1:high between scan iterations.' \
+    'Launcher cheerleader summary'
+run_scan_launcher launcher-cheerleader-checked "${launcher_scan_state}" \
+    --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 2 \
+    --cheerleader-model claude-opus-5.5
+assert_scan_launcher_block launcher-cheerleader-checked \
+    'gpt-5.6-sol:max claude-opus-5.5:max ' \
+    SecurityScans=2 \
+    ScanModel=claude-opus-5.5:max \
+    ConsolidationModel=gpt-5.6-sol:max \
+    ScanIterations=2 \
+    CheerleaderModel=claude-opus-5.5:max
+run_scan_launcher launcher-cheerleader-off "${launcher_scan_state}" \
+    --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 2 \
+    --cheerleader-model none
+assert_scan_launcher_block launcher-cheerleader-off \
+    'gpt-5.6-sol:max claude-opus-5.5:max ' \
+    SecurityScans=2 \
+    ScanModel=claude-opus-5.5:max \
+    ConsolidationModel=gpt-5.6-sol:max \
+    ScanIterations=2 \
+    CheerleaderModel=none
+assert_contains "${launcher_scan_stderr}" 'Lane coaching: off.' \
+    'Launcher coaching-off summary'
+run_scan_launcher launcher-cheerleader-default "${launcher_scan_state}" \
+    --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 2 \
+    --cheerleader-model default
+assert_scan_launcher_block launcher-cheerleader-default \
+    'gpt-5.6-sol:max claude-opus-5.5:max ' \
+    SecurityScans=2 \
+    ScanModel=claude-opus-5.5:max \
+    ConsolidationModel=gpt-5.6-sol:max \
+    ScanIterations=2
+run_scan_launcher launcher-cheerleader-single "${launcher_scan_state}" \
+    --security-scans 2 --cheerleader-model claude-fable-5.1
+assert_scan_launcher_rejected launcher-cheerleader-single \
+    'A cheerleader model requires iterative security scans.'
+run_scan_launcher launcher-cheerleader-invalid "${launcher_scan_state}" \
+    --cheerleader-model claude-opus-5.5:low
+assert_scan_launcher_rejected launcher-cheerleader-invalid \
+    'The requested cheerleader model is invalid.'
+run_scan_launcher launcher-cheerleader-unlisted "${launcher_scan_state}" \
+    --security-scans 2 --scan-iterations 2 \
+    --cheerleader-model example-unlisted-model:high
+assert_scan_launcher_rejected launcher-cheerleader-unlisted \
+    'The cheerleader model is not available.'
 run_scan_launcher launcher-scan-single-consolidation "${launcher_scan_state}" \
     --security-scans 1 --consolidation-model claude-opus-5.5
 assert_scan_launcher_rejected launcher-scan-single-consolidation \

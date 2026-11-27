@@ -686,6 +686,9 @@ build_launcher_setup_block() {
         if [[ -n "${LAUNCHER_ITERATION_MODE}" ]]; then
             printf 'IterationMode=%s\n' "${LAUNCHER_ITERATION_MODE}"
         fi
+        if [[ -n "${LAUNCHER_CHEERLEADER_SPEC}" ]]; then
+            printf 'CheerleaderModel=%s\n' "${LAUNCHER_CHEERLEADER_SPEC}"
+        fi
         if [[ -n "${LAUNCHER_REUSE_SCANS}" ]]; then
             printf 'ReuseScans=%s\n' "${LAUNCHER_REUSE_SCANS}"
         fi
@@ -1054,6 +1057,9 @@ LAUNCHER_MIN_SUCCESSFUL_SCANS=''
 LAUNCHER_REUSE_SCANS=''
 LAUNCHER_COMMIT=''
 LAUNCHER_MECHANICAL_SPEC=''
+# With iterative scans: a cheerleader MODEL:EFFORT, none, or empty for the
+# default, the review model.
+LAUNCHER_CHEERLEADER_SPEC=''
 LAUNCHER_LOCAL_PATH=''
 LAUNCHER_LOCAL_CONSENT_PROVIDER=''
 LAUNCHER_LOCAL_CONSENT_RECORD=''
@@ -1348,6 +1354,7 @@ Usage:
            [--iteration-mode per-lane|cross-lane|default]
            [--consolidation-model MODEL[:EFFORT]|default]
            [--mechanical-model MODEL[:EFFORT]|default]
+           [--cheerleader-model MODEL[:EFFORT]|default|none]
            [--min-successful-scans 1-6|default]
            [--reuse-scans RUN_FOLDER] [--commit SHA]
            [--auto-defaults] [--yolo]
@@ -1424,6 +1431,12 @@ Options:
                       edit that repairs a report's confidence formatting,
                       as MODEL or MODEL:EFFORT (high at least); default
                       uses the model writing the report. Not remembered.
+  --cheerleader-model SPEC
+                      With --scan-iterations 2 or 3, the model that coaches
+                      a scan between its iterations when it finds nothing
+                      new, slows, or loses focus, as MODEL or MODEL:EFFORT
+                      (high at least); default uses the review model, and
+                      none turns coaching off. Not remembered.
   --min-successful-scans N
                       Scans that must succeed before consolidation; default
                       requires half the scans, rounded up, with three or
@@ -1435,7 +1448,8 @@ Options:
                       effort match; only the other scans run again. With
                       per-lane iterations, a scan also reuses its lane's
                       later iterations and lane reviews when the earlier
-                      lane reviews ran on this consolidation model.
+                      lane reviews ran on this consolidation model and its
+                      lane coaching matches.
   --commit SHA        Review this exact 40-character commit of the one
                       repository.
   --auto-defaults     Use the remembered or default value for every setting
@@ -1490,6 +1504,7 @@ main() {
     local iteration_mode_input=''
     local consolidation_model_input=''
     local mechanical_model_input=''
+    local cheerleader_model_input='' cheerleader_access_spec=''
     local min_successful_scans_input=''
     local commit_input=''
     local reuse_scans_input=''
@@ -1869,6 +1884,19 @@ main() {
                         'Use a safe model ID, optionally followed by :high, :xhigh, or :max, or default.' \
                         2
                 mechanical_model_input="$2"
+                shift 2
+                ;;
+            --cheerleader-model)
+                [ "$#" -ge 2 ] &&
+                    { [[ "$2" == default || "$2" == none ]] ||
+                        rhyolite_valid_security_scan_model_spec "$2"; } ||
+                    fail \
+                        'launcher argument validation' \
+                        'The requested cheerleader model is invalid.' \
+                        '--cheerleader-model requires MODEL, MODEL:EFFORT, default, or none.' \
+                        'Use a safe model ID, optionally followed by :high, :xhigh, or :max, default, or none.' \
+                        2
+                cheerleader_model_input="$2"
                 shift 2
                 ;;
             --min-successful-scans)
@@ -2473,12 +2501,14 @@ main() {
             -n "${reuse_scans_input}" ]] ||
             ((${#scan_model_inputs[@]} > 0)) ||
             [[ -n "${consolidation_model_input}" &&
-                "${consolidation_model_input}" != default ]]; then
+                "${consolidation_model_input}" != default ]] ||
+            [[ -n "${cheerleader_model_input}" &&
+                "${cheerleader_model_input}" != default ]]; then
             fail \
                 'launcher argument validation' \
                 'Independent security scans are unavailable for this harness.' \
                 "${LAUNCHER_HARNESS_DISPLAY} reads the snapshot only through the offline snapshot transport, whose grants do not cover security scan reports." \
-                'Remove --security-scans 2 through 6, --scan-model, --scan-concurrency, --scan-iterations, --iteration-mode, --consolidation-model, --min-successful-scans, and --reuse-scans; the integrated security pass is identical in every scope.' \
+                'Remove --security-scans 2 through 6, --scan-model, --scan-concurrency, --scan-iterations, --iteration-mode, --consolidation-model, --cheerleader-model, --min-successful-scans, and --reuse-scans; the integrated security pass is identical in every scope.' \
                 2
         fi
         LAUNCHER_SECURITY_SCAN_COUNT=1
@@ -2486,7 +2516,7 @@ main() {
         [[ -n "${security_scans_input}" || -n "${consolidation_model_input}" ||
             -n "${min_successful_scans_input}" || -n "${reuse_scans_input}" ||
             -n "${scan_concurrency_input}" || -n "${scan_iterations_input}" ||
-            -n "${iteration_mode_input}" ]] ||
+            -n "${iteration_mode_input}" || -n "${cheerleader_model_input}" ]] ||
         ((${#scan_model_inputs[@]} > 0)); then
         if [[ "${security_scans_input}" =~ ^[1-6]$ ]]; then
             LAUNCHER_SECURITY_SCAN_COUNT="${security_scans_input}"
@@ -2559,6 +2589,20 @@ main() {
                     'Pass --scan-iterations 2 or 3 with --iteration-mode cross-lane, or remove --iteration-mode.' \
                     2
             LAUNCHER_ITERATION_MODE=cross-lane
+        fi
+        # Coaching runs only between a scan's iterations; default leaves the
+        # runner's default, the review model.
+        LAUNCHER_CHEERLEADER_SPEC=''
+        if [[ -n "${cheerleader_model_input}" &&
+            "${cheerleader_model_input}" != default ]]; then
+            [[ -n "${LAUNCHER_SCAN_ITERATIONS}" ]] ||
+                fail \
+                    'launcher argument validation' \
+                    'A cheerleader model requires iterative security scans.' \
+                    'Coaching runs only between the iterations of a security scan lane.' \
+                    'Pass --scan-iterations 2 or 3 with --cheerleader-model, or remove --cheerleader-model.' \
+                    2
+            LAUNCHER_CHEERLEADER_SPEC="${cheerleader_model_input}"
         fi
         if [[ -n "${LAUNCHER_REUSE_SCANS}" ]] &&
             ((LAUNCHER_SECURITY_SCAN_COUNT == 1)); then
@@ -2710,12 +2754,31 @@ main() {
             )"
         fi
 
+        cheerleader_access_spec=''
+        if [[ -n "${LAUNCHER_CHEERLEADER_SPEC}" &&
+            "${LAUNCHER_CHEERLEADER_SPEC}" != none ]]; then
+            launcher_scan_spec_accepted \
+                "${LAUNCHER_CHEERLEADER_SPEC}" "${allow_unlisted_model}" ||
+                fail \
+                    'launcher model validation' \
+                    'The cheerleader model is not available.' \
+                    "${RHYOLITE_HARNESS_ERROR_DETAIL:-The selected model was not present in the ${LAUNCHER_HARNESS_DISPLAY} model catalog.}" \
+                    "Pass --cheerleader-model with one of the IDs shown by ${LAUNCHER_MODEL_IDS_HINT}, default, or none." \
+                    2
+            LAUNCHER_CHEERLEADER_SPEC="$(
+                launcher_scan_spec_with_effort \
+                    "${LAUNCHER_CHEERLEADER_SPEC}" "${reasoning_effort}"
+            )"
+            cheerleader_access_spec="${LAUNCHER_CHEERLEADER_SPEC}"
+        fi
+
         if [[ "${harness}" == copilot ]]; then
-            # Check each distinct scan or consolidation specification once;
-            # the review model at its effort was already checked.
+            # Check each distinct scan, consolidation, or cheerleader
+            # specification once; the review model at its effort was already
+            # checked.
             access_specs=()
             for scan_spec in "${LAUNCHER_SCAN_SPECS[@]}" \
-                "${LAUNCHER_CONSOLIDATION_SPEC}"; do
+                "${LAUNCHER_CONSOLIDATION_SPEC}" "${cheerleader_access_spec}"; do
                 [[ -n "${scan_spec}" && "${scan_spec}" != "${review_spec}" &&
                     " ${access_specs[*]} " != *" ${scan_spec} "* ]] ||
                     continue
@@ -2746,6 +2809,9 @@ main() {
                     if [[ "${LAUNCHER_CONSOLIDATION_SPEC}" == "${scan_spec}" ]]; then
                         LAUNCHER_CONSOLIDATION_SPEC="${access_specs[scan_index]}"
                     fi
+                    if [[ "${LAUNCHER_CHEERLEADER_SPEC}" == "${scan_spec}" ]]; then
+                        LAUNCHER_CHEERLEADER_SPEC="${access_specs[scan_index]}"
+                    fi
                 fi
             done
         fi
@@ -2767,6 +2833,12 @@ main() {
                 )" \
                 "${LAUNCHER_SCAN_ITERATIONS:+; ${LAUNCHER_SCAN_ITERATIONS} iterations per scan}" \
                 "${LAUNCHER_ITERATION_MODE:+ with one shared briefing per round}" >&2
+            if [[ "${LAUNCHER_CHEERLEADER_SPEC}" == none ]]; then
+                printf '%s\n' 'Lane coaching: off.' >&2
+            elif [[ -n "${LAUNCHER_CHEERLEADER_SPEC}" ]]; then
+                printf 'Lane coaching: %s between scan iterations.\n' \
+                    "${LAUNCHER_CHEERLEADER_SPEC}" >&2
+            fi
         fi
     fi
 

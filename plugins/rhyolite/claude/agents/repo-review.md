@@ -107,7 +107,8 @@ optional single `SecurityScans=`, zero to five `ScanModel=` lines, optional
 single `ConsolidationModel=`, optional single `MinimumSuccessfulScans=`,
 optional single `ScanConcurrency=`, optional single `ScanIterations=`,
 optional single `IterationMode=`, optional single `ReuseScans=`,
-optional single `MechanicalModel=`, single
+optional single `MechanicalModel=`, optional single
+`CheerleaderModel=`, single
 `RememberPreferences=`, and optional
 single `AutoDefaults=true`
 fields through the exact `END_RHYOLITE_LAUNCHER_SETUP_V1` line. Treat the
@@ -161,6 +162,12 @@ When `MechanicalModel=` is present, accept it only as
 `<model>:<high|xhigh|max>`; it names the approved model for mechanical
 worker phases, the report-repair confidence edit, which the launcher
 already validated. Never ask for a mechanical model during setup.
+When `CheerleaderModel=` is present, accept it only with `ScanIterations=`,
+and only as `<model>:<high|xhigh|max>` or exactly `none`; it names the
+approved model that coaches a scan between its iterations when the scan
+finds nothing new, slows, or loses focus, or turns that coaching off, and
+the launcher already validated it. Without it, coaching uses the review
+model. Never ask for a cheerleader model during setup.
 When the valid block also contains
 `AutoDefaults=true`, the user asked for default answers to every question
 that the command line left open. Ask no setup question: skip the
@@ -607,7 +614,9 @@ After the answers are collected, do not start the review yet:
    `IterationMode=cross-lane` or the user chose cross-lane briefings in
    `Edit setup`, `--commit <sha>` only when it supplied `Commit=`,
    `--mechanical-model <model>:<effort>` only when it supplied
-   `MechanicalModel=`, and
+   `MechanicalModel=`, `--cheerleader-model <model>:<effort>` or
+   `--cheerleader-model none` only when it supplied `CheerleaderModel=` and
+   the scan iterations are two or three, and
    `--reuse-scans '<folder>'`, as one single-quoted word, only when it
    supplied `ReuseScans=` for a remote source. A local source always
    passes its exact launcher `--commit <sha>` and scope `1`; keep its
@@ -672,7 +681,19 @@ After the answers are collected, do not start the review yet:
    first iteration, that a failed briefing stops every scan's iterations
    while their completed iterations stay evidence, that every scan stops
    early when a briefing finds the scans exhausted and the round added no
-   finding, and `MaxScanSessions` and `MaxBriefingSessions`. When
+   finding, and `MaxScanSessions` and `MaxBriefingSessions`.
+   When `Iterations.Coaching.Enabled` is `true`, state that before a scan's
+   next iteration, when its latest iteration added no finding, its lane
+   state is slowing or exhausted, or its session needed a report request or
+   was compacted, one advisory coaching session on
+   `Iterations.Coaching.Model` at its reasoning effort, with read-only
+   snapshot tools and within its `TimeoutSeconds`, writes a validated,
+   supportive coaching note that only that scan's next iteration receives,
+   that a failed or rejected note never stops a scan, that a declined
+   coaching request, like any provider refusal, removes the cheerleader
+   model from the rest of the repository's review, and its `MaxSessions`; when it is
+   `false`, state that coaching is off and that the runner still records
+   each scan's coaching signals. When
    `SecurityScans.LaneFailureAnalysis` is present, state that when a scan,
    iteration, lane review, or briefing fails, one advisory session with
    read-only snapshot tools, on its model and reasoning effort and within
