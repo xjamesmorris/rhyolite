@@ -174,7 +174,10 @@ supported and must not drive new work.
   Copilot, every distinct additional scan or consolidation model and effort
   gets the same pre-launch model check. `--scan-concurrency 1-6|default`
   limits how many scans run at once (default three); it is not remembered
-  and reaches the setup block as `ScanConcurrency=`. `--mechanical-model
+  and reaches the setup block as `ScanConcurrency=`. `--scan-iterations
+  1-3|default` runs each of two to six scans as a lane of that many
+  iterations; it rejects `--reuse-scans`, is not remembered, and reaches
+  the setup block as `ScanIterations=`. `--mechanical-model
   MODEL[:EFFORT]|default` names the approval-bound model for mechanical
   worker phases, currently the report-repair confidence edit; guided setup
   never asks for it, preferences do not remember it, a Copilot model that was
@@ -512,6 +515,32 @@ supported and must not drive new work.
   again instead of running that scan. Every folder and file on the way must
   be owned by the current user, must not be a symbolic link, and must not be
   writable by others.
+- Iterative security scans are approval-bound as `SecurityScans.Iterations`.
+  With `--scan-iterations 2` or `3` and two to six scans, each scan is a
+  lane of up to that many iterations, each a fresh session and runtime home
+  on the lane's approved model, effort, and context. The first iteration
+  keeps the identical `RHYOLITE_SECURITY_SCAN_V1` request; a later
+  iteration's request adds the `security-iteration-prompt.txt` addendum
+  (`RHYOLITE_SECURITY_SCAN_ITERATION_V1`) with only its own lane's earlier
+  validated reports and packet, as request text outside the session root.
+  After each iteration but the last, a lane review on the approved
+  consolidation model, with the scan's read-only tools, receives
+  `RHYOLITE_SECURITY_LANE_REVIEW_V1` from `security-lane-review-prompt.txt`
+  plus only that lane's relabelled reports, and returns one
+  `RHYOLITE_SECURITY_ITERATION_PACKET_V1` packet that the runner validates
+  (exact sections in order, a lane state, at most 16000 characters, and only
+  the lane's own finding IDs) and sanitizes. Finding IDs carry the
+  iteration, such as `B2-4`, and the consolidation ledger classifies every
+  ID of every iteration. A lane stops early when its review reports it
+  exhausted and its latest iteration added no finding; a failed lane review
+  or later iteration stops the lane, whose completed iterations remain
+  evidence, and `MinimumSuccessfulScans` counts lanes whose first iteration
+  completed. A model that the provider declines in any scan, iteration, or
+  lane review is recorded in `security-scans/declined-models.txt`, and no
+  later session of that repository sends it a request. A stop request
+  records the running iteration or lane review as `Interrupted` without
+  changing a completed one. Iterative scans reject `--reuse-scans` and are
+  unavailable on the offline snapshot transport.
 - Scope 3 keeps direct model/effort/harness attribution direct-evidence-only.
   Heuristic model candidates are separate non-attribution about repository
   assets, never people. Prefer family-level identification, cite

@@ -652,6 +652,23 @@
   consolidation, copies it and verifies the digest and contract again, so a
   report changed after approval fails that scan without a worker. Reused
   reports are untrusted evidence exactly like fresh scan reports.
+- Iterative scans carry model output from one session into the next: a lane
+  review packet and the lane's earlier reports, all produced by models that
+  read untrusted repository content, reach the lane's next iteration. Every
+  iteration is a fresh session and runtime home with the same read-only
+  tools and approved-model enforcement; the carried text travels only in
+  the request, never under the session root, so research still cannot read
+  it; a lane sees only its own lane's validated, relabelled reports and its
+  own packet; and the runner accepts a packet only with its exact sections,
+  a lane state, at most 16000 characters, no report delimiter or Markdown
+  table, and only that lane's finding IDs, then sanitizes it like a report.
+  The iteration and lane review prompts frame both as untrusted evidence
+  that never changes the request's rules, tools, or report contract, and
+  every iteration still performs the complete dedicated security pass.
+- A model that the provider declines in any scan, iteration, or lane review
+  is recorded once per repository, and no later scan, iteration, lane
+  review, report writer, or research worker of that repository sends it a
+  request.
 
 ### Provider refusals
 
@@ -706,6 +723,12 @@
   finding or miss the same defect, so their agreement is weaker evidence.
   The plan lists such `Duplicates`, and the launcher and runner warn about
   them.
+- Later iterations of one scan are not independent of its earlier ones, and
+  a packet shaped by poisoned repository content could steer a lane's next
+  iteration toward or away from some areas. The complete security pass in
+  every iteration, the untrusted-evidence framing, and verification in the
+  consolidation review limit, but cannot remove, that influence; lanes stay
+  isolated from each other, so one poisoned lane cannot steer another.
 - A repository can provoke content refusals in some models, which removes
   their scans or moves the report to another approved model. Rhyolite
   discloses every refusal and handover and never weakens the remaining

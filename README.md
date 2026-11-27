@@ -975,9 +975,47 @@ and consolidate them into the one canonical report.
   options.
 
 The scan count, every scan model and effort, the scans that run at once,
-the consolidation model, the minimum successful scans, the same-session
-scan report request, and any reused scan reports are part of the approved
-`EFFECTIVE REVIEW PLAN`, so changing any of them requires a new approval.
+the iterations per scan, the consolidation model, the minimum successful
+scans, the same-session scan report request, and any reused scan reports
+are part of the approved `EFFECTIVE REVIEW PLAN`, so changing any of them
+requires a new approval.
+
+### Iterative scans
+
+With two to six scans, `--scan-iterations 2` or `3` turns each scan into a
+lane that keeps looking for what its earlier iterations missed:
+
+- Every iteration is a fresh session and runtime home on the scan's own
+  approved model, effort, and context. The first iteration gets the
+  identical scan request; a later iteration's request adds only its own
+  lane's earlier validated reports and one lane review packet, so lanes
+  never see each other's work.
+- After each iteration but the last, a lane review on the consolidation
+  model, with the same read-only snapshot tools, verifies that lane's
+  findings at their cited `path:line` and writes the packet: the lane
+  state (productive, slowing, or exhausted), verified and rejected
+  findings, unexplored areas, testable hypotheses, and constructive
+  guidance for the next iteration. Rhyolite validates the packet's exact
+  sections and size, sanitizes it, and rejects one that names another
+  lane's finding.
+- A later iteration reports only new findings or refinements of earlier
+  ones. Finding IDs carry the iteration number, such as `B2-4`, and the
+  consolidation review classifies every finding of every iteration.
+- A lane stops early when its review finds it exhausted and its latest
+  iteration added no finding. A failed or invalid lane review stops that
+  lane's iterations, a failed later iteration ends the lane, and in both
+  cases the lane's completed iterations remain evidence. A lane counts
+  toward the required scans when its first iteration completed.
+- Each lane holds one of the concurrent scan slots for all its iterations,
+  so `--scan-concurrency` still bounds the sessions that run at once. A run
+  plans `scans x iterations` scan iterations and `scans x (iterations - 1)`
+  lane reviews, plus the consolidation review. Each iteration and lane
+  review may get one fresh relaunch after a transient failure, so the
+  plan's `MaxScanSessions` and `MaxLaneReviewSessions` are twice those
+  counts. Iterative scans cannot reuse scan reports yet, are not
+  remembered, and are unavailable with OpenAI Codex CLI.
+- Guided setup does not ask for iterations; choose them on the command
+  line, or at plan approval under `Edit setup`, `Security scans`.
 
 ### Provider refusals
 
@@ -991,6 +1029,9 @@ declined model for the same repository. The approval-bound `RefusalPolicy`
 in the effective plan lists what happens next:
 
 - A declined security scan is skipped and excluded from the required scans.
+  Once a model is declined in any scan, iteration, or lane review, no later
+  scan, iteration, or lane review of that repository sends it another
+  request.
 - A declined report writer hands the same request over, in a fresh session,
   to the next approved model that has not been declined: the consolidation
   model, the review model, then the models of scans B through F. A declined
@@ -1022,6 +1063,8 @@ family. Every choice can also be given on the command line:
                                        C through F, in order.
 --scan-concurrency 1-6|default         Scans that run at the same time
                                        (default: up to 3).
+--scan-iterations 1-3|default          Iterations per scan (default: 1);
+                                       see Iterative scans.
 --consolidation-model MODEL[:EFFORT]|default
 --min-successful-scans N|default       Scans that must succeed (default:
                                        2 of 3 or 4, 3 of 5 or 6,
@@ -1054,9 +1097,10 @@ launcher leaves the scan questions to guided setup. `--commit` and
 `--reuse-scans` apply to exactly one repository. When you edit the security
 scans at plan approval, guided setup also asks how many must succeed. The
 direct runner accepts the same `--security-scans`, `--scan-model`,
-`--scan-concurrency`, `--consolidation-model`, `--min-successful-scans`,
-`--reuse-scans`, and `--commit` options and defaults to one scan plus one
-per `--scan-model`. `--scan-concurrency` is not remembered.
+`--scan-concurrency`, `--scan-iterations`, `--consolidation-model`,
+`--min-successful-scans`, `--reuse-scans`, and `--commit` options and
+defaults to one scan plus one per `--scan-model`. `--scan-concurrency` and
+`--scan-iterations` are not remembered.
 `run-parallel-reviews.sh --harness copilot --suggest-scan-models --model
 <review model>` prints up to three suggested `MODEL VENDOR` lines, or the
 least-used suggested model once no model adds diversity.
@@ -1250,13 +1294,23 @@ Each repository output directory creates:
   - `scan-a/` through `scan-f/`, one per scan: the scan report, sanitized
     timeline, transcript, errors, `scan-state.json`, agent state, any
     same-session report request with its reply, and any relaunched attempt
-    under `attempts/1/`.
+    under `attempts/1/`. With [iterative scans](#iterative-scans), these
+    files belong to the first iteration; each later iteration has the same
+    files plus its `request.txt` and `earlier-reports.txt` under
+    `iteration-<n>/`, each lane review has its request, `packet.txt`, and
+    `review-state.json` under `lane-review-<n>/`, `lane-evidence/` holds the
+    relabelled reports that the lane's later sessions read, and
+    `lane-state.json` records the completed iterations and why the lane
+    stopped. `security-scans.json` then adds a `Lane` object per scan.
   - `evidence/`: each completed scan report with its findings relabelled
-    `A-1`, `B-2`, and so on, exactly as the consolidation review read it.
-  - `request.txt`, the identical scan request; `finding-ids.txt`; the
-    rendered `consolidation-addendum.txt`; `consolidation-ledger.json`; and,
-    when the ledger failed, the non-canonical
-    `consolidation-report-unverified.txt`.
+    `A-1`, `B-2`, and so on (`A1-1`, `A2-1`, and so on with iterations),
+    exactly as the consolidation review read it.
+  - `request.txt`, the identical scan request; `lane-review-request.txt`,
+    the rendered lane review prompt, with iterations;
+    `declined-models.txt`, when the provider declined a model;
+    `finding-ids.txt`; the rendered `consolidation-addendum.txt`;
+    `consolidation-ledger.json`; and, when the ledger failed, the
+    non-canonical `consolidation-report-unverified.txt`.
 - `review-plan.json` and companion review-plan artifacts, when produced
   by the installed runner's plan-only mode, containing the authoritative
   pre-run plan shown as `EFFECTIVE REVIEW PLAN`.

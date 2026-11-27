@@ -105,7 +105,8 @@ repeated `Source=` or one `LocalSource=` plus one
 `ReasoningEffort=`, single `ContextTier=`, optional single `Commit=`,
 optional single `SecurityScans=`, zero to five `ScanModel=` lines, optional
 single `ConsolidationModel=`, optional single `MinimumSuccessfulScans=`,
-optional single `ScanConcurrency=`, optional single `ReuseScans=`,
+optional single `ScanConcurrency=`, optional single `ScanIterations=`,
+optional single `ReuseScans=`,
 optional single `MechanicalModel=`, single
 `RememberPreferences=`, and optional
 single `AutoDefaults=true`
@@ -141,6 +142,10 @@ above `1` and only as a whole number from `1` through that count. When
 `ScanConcurrency=` is present, accept it only with `SecurityScans=` above
 `1` and only as a whole number from `1` through `6`; it limits how many
 scans run at the same time. Never ask for a scan concurrency during setup.
+When `ScanIterations=` is present, accept it only with `SecurityScans=`
+above `1` and only as `2` or `3`; it runs each scan as a lane of that many
+iterations. Guided setup does not ask for iterations; `Edit setup` can
+change them.
 When
 `ReuseScans=` is present, accept it only with exactly one `Source=` line and
 `SecurityScans=` above `1`, and only as an absolute path made of letters,
@@ -355,8 +360,11 @@ run in separate isolated sessions and runtime homes with the identical
 scan prompt, at most three at a time unless the launcher supplied
 `ScanConcurrency=`, and never see each other's output. A consolidation
 pass then verifies, de-duplicates, and merges their findings into the
-single report. One scan keeps the integrated security pass. Rhyolite does
-not compare against external tools here.
+single report. With `ScanIterations=` or an `Edit setup` choice of two or
+three iterations, each scan becomes a lane of fresh iterations, and a lane
+review on the consolidation model guides each lane's next iteration with
+only that lane's evidence. One scan keeps the integrated security pass.
+Rhyolite does not compare against external tools here.
 
 If `SecurityScans=` was not supplied by a valid launcher block, ask
 `Security scans`, noting in the question that a free-text answer of `4`,
@@ -583,7 +591,9 @@ After the answers are collected, do not start the review yet:
    `--min-successful-scans <n>` only when the valid launcher block supplied
    `MinimumSuccessfulScans=` or the user chose required scans in
    `Edit setup`, `--scan-concurrency <n>` only when it supplied
-   `ScanConcurrency=`, `--commit <sha>` only when it supplied `Commit=`,
+   `ScanConcurrency=`, `--scan-iterations <n>` only when it supplied
+   `ScanIterations=` or the user chose two or three iterations in
+   `Edit setup`, `--commit <sha>` only when it supplied `Commit=`,
    `--mechanical-model <model>:<effort>` only when it supplied
    `MechanicalModel=`, and
    `--reuse-scans '<folder>'`, as one single-quoted word, only when it
@@ -628,7 +638,16 @@ After the answers are collected, do not start the review yet:
    provider declined, that a scan session that ends without a valid scan
    report is asked once in the same session for only its report
    (`ScanReportRecovery`), and that a reused scan does not run again because
-   the runner copies its report and verifies the approved digest. For
+   the runner copies its report and verifies the approved digest.
+   When `SecurityScans.Iterations.Count` is above `1`, show the iterations
+   per scan, that each later iteration is a fresh session that sees only
+   its own scan's earlier validated reports and the packet of a lane
+   review on `Iterations.LaneReview.Model` at its reasoning effort, that a
+   failed lane review stops that scan's iterations while its completed
+   iterations stay evidence, that a scan stops early when its lane review
+   finds it exhausted and its latest iteration added no finding, that
+   finding IDs carry the iteration number, such as `B2-4`, and
+   `MaxScanSessions` and `MaxLaneReviewSessions`. For
    `RefusalPolicy`, state that a provider refusal is reported, that the
    refusing model is never retried for the repository, that no model outside
    the plan ever answers, that a declined scan is skipped and excluded from
@@ -689,8 +708,13 @@ and for four to six scans
 `<N> of <N> scans - every scan must succeed` and `1 of <N> scans`, with a
 free-text whole number from `1` through the count selecting any other
 value. Pass the chosen number with
-`--min-successful-scans`; a count of `1` clears the required scans, any
-`ScanConcurrency=` value, and any `ReuseScans=` value, and a review-model
+`--min-successful-scans`. When the count is above `1`, also ask
+`Scan iterations` with `1 iteration per scan (Recommended)`,
+`2 iterations per scan`, and `3 iterations per scan`, offering a known
+answer first as `Keep current - <value> (Recommended)`, and pass two or
+three with `--scan-iterations`; iterations clear any `ReuseScans=` value.
+A count of `1` clears the required scans, any `ScanConcurrency=` value,
+any iterations, and any `ReuseScans=` value, and a review-model
 change re-asks any scan model that now equals it, where keeping it is
 allowed with the duplicate warning. A `Source` edit clears any `Commit=` and
 `ReuseScans=` value, because both apply only to the original single

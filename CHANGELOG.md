@@ -4,6 +4,27 @@
 
 ### Added
 
+- Iterative security scans: with two to six scans, `--scan-iterations 2`
+  or `3` runs each scan as a lane of up to that many iterations. Every
+  iteration is a fresh session on the scan's own model; a later iteration
+  starts from only its own lane's earlier validated reports and a packet
+  from a lane review that runs on the consolidation model between
+  iterations, verifies the lane's findings in the snapshot, and lists
+  verified and rejected findings, unexplored areas, testable hypotheses, and
+  guidance. Lanes never see each other's work, a lane stops early when its
+  review finds it exhausted and its latest iteration added no finding, a
+  failed lane review or later iteration stops only that lane while its
+  completed iterations remain evidence, and the consolidation ledger
+  classifies every finding of every iteration (IDs such as `B2-4`). The
+  effective plan shows the approval-bound `SecurityScans.Iterations` with
+  the lane review model and the most scan and lane review sessions;
+  `security-scans.json` adds a `Lane` object per scan. The launcher, the
+  direct runner, and both in-session agents accept the option, and plan
+  approval's `Edit setup` can change it. Iterative scans cannot reuse scan
+  reports yet and are unavailable with OpenAI Codex CLI. A model that the
+  provider declines in any scan, iteration, or lane review is now never
+  sent another request for that repository, including by a scan that
+  shares the model and starts later.
 - `--mechanical-model MODEL[:EFFORT]` names the model for mechanical work,
   the tool-less confidence edit that repairs a report's confidence
   formatting, for example a faster model than the one writing the report.

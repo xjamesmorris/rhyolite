@@ -7583,6 +7583,40 @@ run_scan_launcher launcher-scan-concurrency-invalid "${launcher_scan_state}" \
     --scan-concurrency 7
 assert_scan_launcher_rejected launcher-scan-concurrency-invalid \
     'The requested security scan concurrency is invalid.'
+# Iterations reach the setup block only with multiple scans and above one.
+run_scan_launcher launcher-scan-iterations "${launcher_scan_state}" \
+    --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 3
+assert_scan_launcher_block launcher-scan-iterations \
+    'gpt-5.6-sol:max claude-opus-5.5:max ' \
+    SecurityScans=2 \
+    ScanModel=claude-opus-5.5:max \
+    ConsolidationModel=gpt-5.6-sol:max \
+    ScanIterations=3
+assert_contains "${launcher_scan_stderr}" \
+    'Security scans: 2 (scan A gpt-5.6-sol:max; claude-opus-5.5:max); consolidation gpt-5.6-sol:max; 3 iterations per scan.' \
+    'Launcher iterative scan summary'
+run_scan_launcher launcher-scan-iterations-one "${launcher_scan_state}" \
+    --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 1
+assert_scan_launcher_block launcher-scan-iterations-one \
+    'gpt-5.6-sol:max claude-opus-5.5:max ' \
+    SecurityScans=2 \
+    ScanModel=claude-opus-5.5:max \
+    ConsolidationModel=gpt-5.6-sol:max
+run_scan_launcher launcher-scan-iterations-invalid "${launcher_scan_state}" \
+    --scan-iterations 4
+assert_scan_launcher_rejected launcher-scan-iterations-invalid \
+    'The requested security scan iteration count is invalid.'
+run_scan_launcher launcher-scan-iterations-single "${launcher_scan_state}" \
+    --security-scans 1 --scan-iterations 2
+assert_scan_launcher_rejected launcher-scan-iterations-single \
+    'Iterative security scans require multiple security scans.'
+launcher_iteration_reuse_folder="${fixture_root}/launcher iteration reuse/20261026-170519-4448ff3f62cd4db9"
+mkdir -p -- "${launcher_iteration_reuse_folder}"
+run_scan_launcher launcher-scan-iterations-reuse "${launcher_scan_state}" \
+    --security-scans 2 --scan-iterations 2 \
+    --reuse-scans "${launcher_iteration_reuse_folder}"
+assert_scan_launcher_rejected launcher-scan-iterations-reuse \
+    'Reusing security scans is not available with iterative scans.'
 run_scan_launcher launcher-scan-single-consolidation "${launcher_scan_state}" \
     --security-scans 1 --consolidation-model claude-opus-5.5
 assert_scan_launcher_rejected launcher-scan-single-consolidation \

@@ -1168,6 +1168,26 @@ grep -Fq 'block; this copy keeps it in force after earlier conversation, includi
 grep -Fq "write at most $(sed -n 's/^SECURITY_SCAN_FINDING_LIMIT=//p' "${RUNNER}") findings, ordered by" \
     <<< "${scan_report_contract}" ||
     fail 'The scan report contract finding limit does not match SECURITY_SCAN_FINDING_LIMIT.'
+# The lane review prompt defines the iteration packet that the runner
+# validates: the same sections in the same order and the same size limit.
+lane_review_prompt="${SKILL_ROOT}/security-lane-review-prompt.txt"
+[[ "$(
+    sed -n '/^RHYOLITE_SECURITY_ITERATION_PACKET_V1$/,/^END_RHYOLITE_SECURITY_ITERATION_PACKET_V1$/p' \
+        "${lane_review_prompt}" | grep -E '^[A-Z][A-Z ]+$' | paste -sd '|'
+)" == 'VERIFIED FINDINGS|REJECTED FINDINGS|UNEXPLORED AREAS|HYPOTHESES TO TEST|GUIDANCE FOR THE NEXT ITERATION' ]] &&
+    grep -Fq 'SECTIONS = ["VERIFIED FINDINGS", "REJECTED FINDINGS", "UNEXPLORED AREAS",' "${RUNNER}" &&
+    grep -Fq '"HYPOTHESES TO TEST", "GUIDANCE FOR THE NEXT ITERATION"]' "${RUNNER}" &&
+    grep -Fxq 'LANE STATE: <productive, slowing, or exhausted>' "${lane_review_prompt}" &&
+    tr '\n' ' ' < "${lane_review_prompt}" | sed -E 's/[[:space:]]+/ /g' |
+        grep -Fq "rejects a packet longer than $(sed -n 's/^SECURITY_ITERATION_PACKET_CHARACTER_LIMIT=//p' "${RUNNER}") characters." ||
+    fail 'The lane review packet contract drifted from the runner packet validator.'
+for iteration_mode_file in "${SKILL}" "${WORKER_AGENT}" \
+    "${PLUGIN_ROOT}/claude/agents/repo-review-worker.md"; do
+    grep -Fq 'RHYOLITE_SECURITY_SCAN_ITERATION_V1' "${iteration_mode_file}" &&
+        grep -Fq 'RHYOLITE_SECURITY_LANE_REVIEW_V1' "${iteration_mode_file}" &&
+        grep -Fq 'RHYOLITE_SECURITY_ITERATION_PACKET_V1' "${iteration_mode_file}" ||
+        fail "The iterative scan and lane review modes are not described: ${iteration_mode_file}"
+done
 grep -Fq 'SECTIONS = ["SCAN CONTEXT", "SECURITY FINDINGS", "COVERAGE", "LIMITATIONS"]' "${RUNNER}" &&
     [[ "${scan_report_contract}" == *$'\nSCAN CONTEXT\nSECURITY FINDINGS\nCOVERAGE\nLIMITATIONS\n'* ]] ||
     fail 'The scan report contract sections do not match the runner scan report validator.'
@@ -9209,7 +9229,27 @@ emit_mock_invalid_scan_report() {
 }
 # A parallel security-only scan answers with one scan report and exits.
 if grep -Fxq 'RHYOLITE_SECURITY_SCAN_V1' "${mock_worker_request}"; then
-    cp -- "${mock_worker_request}" "${MOCK_LOG}.scan-request.${model}"
+    # A later iteration of one scan carries the iteration addendum; its
+    # request is logged per scan and iteration, and the first iterations'
+    # identical requests per model.
+    if grep -Fxq 'RHYOLITE_SECURITY_SCAN_ITERATION_V1' "${mock_worker_request}"; then
+        mock_iteration_key="$(
+            sed -n 's/^This is iteration \([0-9]\) of [0-9] of security scan \([A-F]\)\. .*/\2.\1/p' \
+                "${mock_worker_request}" | head -n 1
+        )"
+        cp -- "${mock_worker_request}" \
+            "${MOCK_LOG}.iteration-request.${mock_iteration_key:-unknown}"
+        if [[ -n "${MOCK_ITERATION_BLOCK_PID_DIRECTORY-}" ]]; then
+            rm -f -- "${mock_worker_request}"
+            printf '%s\n' "$$" \
+                > "${MOCK_ITERATION_BLOCK_PID_DIRECTORY}/${mock_iteration_key:-unknown}"
+            sleep 300 &
+            wait "$!"
+            exit 96
+        fi
+    else
+        cp -- "${mock_worker_request}" "${MOCK_LOG}.scan-request.${model}"
+    fi
     rm -f -- "${mock_worker_request}"
     # Scans finish before research starts, so no scan can see its evidence.
     [[ ! -e "${working_directory}/research-evidence" ]] || exit 98
@@ -9222,6 +9262,24 @@ if grep -Fxq 'RHYOLITE_SECURITY_SCAN_V1' "${mock_worker_request}"; then
     if [[ ",${MOCK_REFUSE_SCAN_MODELS-}," == *",${model},"* ]]; then
         printf '%s\n' "${COPILOT_HOME}" >> "${MOCK_LOG}.refused-scan.${model}"
         mock_emit_transient=refused
+        exit 1
+    fi
+    # MOCK_SCAN_REFUSE_THEN_TRANSIENT_MODEL: the first scan on this model is
+    # declined; every other scan on it waits until the runner records the
+    # declined model (MOCK_DECLINED_MODELS_GLOB) and then fails transiently.
+    if [[ "${MOCK_SCAN_REFUSE_THEN_TRANSIENT_MODEL-}" == "${model}" ]]; then
+        printf '%s\n' "${COPILOT_HOME}" >> "${MOCK_LOG}.declined-relaunch.${model}"
+        if mkdir -- "${MOCK_SCAN_REFUSE_THEN_TRANSIENT_MARKER}" 2>/dev/null; then
+            mock_emit_transient=refused
+            exit 1
+        fi
+        for mock_scan_wait in $(seq 1 300); do
+            if compgen -G "${MOCK_DECLINED_MODELS_GLOB}" >/dev/null; then
+                break
+            fi
+            sleep 0.1
+        done
+        mock_emit_transient=1
         exit 1
     fi
     # The first attempt of this scan model ends with a transient
@@ -9312,6 +9370,49 @@ EVENTS
     emit_mock_scan_report
     exit 0
 fi
+# A lane review between scan iterations answers with one packet that names
+# the first finding ID of its own lane. MOCK_LANE_EXHAUSTED_LABELS lists lanes
+# whose review finds them exhausted; MOCK_LANE_REVIEW_MODE=foreign names a
+# finding ID from another lane, which the runner rejects.
+if grep -Fxq 'RHYOLITE_SECURITY_LANE_REVIEW_V1' "${mock_worker_request}"; then
+    mock_lane="$(
+        sed -n 's/^Scan \([A-F]\) iteration [0-9] report:$/\1/p' \
+            "${mock_worker_request}" | head -n 1
+    )"
+    mock_lane_iteration="$(
+        sed -n 's/^Scan [A-F] iteration \([0-9]\) report:$/\1/p' \
+            "${mock_worker_request}" | tail -n 1
+    )"
+    cp -- "${mock_worker_request}" \
+        "${MOCK_LOG}.lane-review-request.${mock_lane:-unknown}.${mock_lane_iteration:-0}"
+    mock_lane_id="$(
+        { grep -oE 'Finding [A-F][1-9]-[0-9]+' "${mock_worker_request}" || true; } |
+            head -n 1 | cut -d ' ' -f 2
+    )"
+    rm -f -- "${mock_worker_request}"
+    mock_lane_state=productive
+    if [[ ",${MOCK_LANE_EXHAUSTED_LABELS-}," == *",${mock_lane},"* ]]; then
+        mock_lane_state=exhausted
+    fi
+    if [[ "${MOCK_LANE_REVIEW_MODE-valid}" == foreign ]]; then
+        mock_lane_id='F1-9'
+    fi
+    printf '%s\n' \
+        'RHYOLITE_SECURITY_ITERATION_PACKET_V1' \
+        "LANE STATE: ${mock_lane_state}" \
+        'VERIFIED FINDINGS' \
+        "${mock_lane_id:-None.}${mock_lane_id:+ | The cited length check is reachable from a crafted record.}" \
+        'REJECTED FINDINGS' \
+        'None.' \
+        'UNEXPLORED AREAS' \
+        'src/table.c lookups.' \
+        'HYPOTHESES TO TEST' \
+        'src/table.c:41 may index the table without a bounds check.' \
+        'GUIDANCE FOR THE NEXT ITERATION' \
+        "Mock lane ${mock_lane:-unknown} guidance: examine the table lookups next." \
+        'END_RHYOLITE_SECURITY_ITERATION_PACKET_V1'
+    exit 0
+fi
 # A same-session request for only the scan report. MOCK_SCAN_REPORT_REQUEST_MODE
 # `never` answers in the invalid layout again; `fail` ends the continuation
 # with an error before any reply.
@@ -9337,7 +9438,7 @@ if grep -Fxq 'RHYOLITE SECURITY CONSOLIDATION LEDGER REQUEST' \
     else
         printf '%s\n' 'RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1'
         awk '
-            found && /^[A-F]-[0-9]+$/ { print $0 " | confirmed | Finding 1 in FINDINGS" }
+            found && /^[A-F][1-9]?-[0-9]+$/ { print $0 " | confirmed | Finding 1 in FINDINGS" }
             $0 == "Scan finding IDs to classify:" { found = 1 }
         ' "${mock_worker_request}"
         printf '%s\n' 'END_RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1'
@@ -9358,7 +9459,7 @@ if grep -Fxq 'RHYOLITE_SECURITY_CONSOLIDATION_V1' "${mock_worker_request}" &&
     [[ "${MOCK_LEDGER_MODE-valid}" == valid ]]; then
     printf '%s\n' 'RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1'
     awk '
-        found && /^[A-F]-[0-9]+$/ { print $0 " | merged | Finding 1 in FINDINGS" }
+        found && /^[A-F][1-9]?-[0-9]+$/ { print $0 " | merged | Finding 1 in FINDINGS" }
         $0 == "Scan finding IDs to classify:" { found = 1 }
     ' "${mock_worker_request}"
     printf '%s\n' 'END_RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1'
@@ -17673,6 +17774,16 @@ expect_security_scan_rejection count \
 expect_security_scan_rejection concurrency \
     'The security scan concurrency is invalid.' \
     --security-scans 2 --scan-concurrency 7
+expect_security_scan_rejection iterations \
+    'The security scan iteration count is invalid.' \
+    --security-scans 2 --scan-iterations 4
+expect_security_scan_rejection iterations-single \
+    'Iterative security scans require multiple security scans.' \
+    --security-scans 1 --scan-iterations 2
+expect_security_scan_rejection iterations-reuse \
+    'Reusing security scans is not available with iterative scans.' \
+    --security-scans 2 --scan-iterations 2 \
+    --reuse-scans "${security_scan_root}"
 expect_security_scan_rejection single-consolidation \
     'A consolidation model requires multiple security scans.' \
     --security-scans 1 --consolidation-model claude-opus-5.5
@@ -17856,6 +17967,42 @@ if (scans.Count !== 6 ||
   throw new Error(`unexpected six-scan plan: ${JSON.stringify(scans)}`);
 }
 JS
+# Iterations are approval-bound plan data: each lane runs up to three fresh
+# sessions, with a lane review on the consolidation model between them.
+for security_scan_iterations in 3 1; do
+    PATH="${mock_bin}:${PATH}" "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World --scope 1 \
+        --security-scans 2 --scan-iterations "${security_scan_iterations}" \
+        --consolidation-model claude-fable-5.1 \
+        --plan-only --non-interactive \
+        --output-root "${security_scan_root}/output" \
+        >"${security_scan_root}/iterations-${security_scan_iterations}-plan.json" ||
+        fail "Plan-only resolution failed for ${security_scan_iterations} scan iterations."
+done
+node - "${security_scan_root}/iterations-3-plan.json" \
+    "${security_scan_root}/iterations-1-plan.json" <<'JS'
+const fs = require("fs");
+const [iterative, single] = process.argv.slice(2).map(
+  (file) => JSON.parse(fs.readFileSync(file, "utf8")));
+const policy = iterative.SecurityScans.Iterations;
+if (policy.Count !== 3 || policy.Mode !== "per-lane" ||
+    policy.SessionPolicy !== "fresh-session-per-iteration" ||
+    policy.Protocol !== "RHYOLITE_SECURITY_SCAN_ITERATION_V1" ||
+    policy.CarriedEvidence !== "own-lane-validated-reports-and-packet" ||
+    policy.EarlyStop !== "lane-review-exhausted-and-no-new-finding" ||
+    policy.LaneReview?.Protocol !== "RHYOLITE_SECURITY_LANE_REVIEW_V1" ||
+    policy.LaneReview.PacketProtocol !== "RHYOLITE_SECURITY_ITERATION_PACKET_V1" ||
+    policy.LaneReview.Model !== "claude-fable-5.1" ||
+    policy.LaneReview.ReasoningEffort !== iterative.ReasoningEffort ||
+    policy.LaneReview.PacketCharacterLimit !== 16000 ||
+    policy.LaneReview.OnFailure !== "lane-stops-iterating" ||
+    policy.MaxScanSessions !== 12 || policy.MaxLaneReviewSessions !== 8 ||
+    JSON.stringify(single.SecurityScans.Iterations) !==
+      JSON.stringify({ Count: 1, Mode: "single" }) ||
+    iterative.ApprovalHash === single.ApprovalHash) {
+  throw new Error(`unexpected iteration plan: ${JSON.stringify(policy)}`);
+}
+JS
 
 SECURITY_SCAN_CASE_SCOPE=1
 SECURITY_SCAN_CASE_DEFAULT_SCANS=(
@@ -17879,7 +18026,9 @@ run_security_scan_case() {
     : > "${mock_log}"
     rm -f -- "${mock_log}".scan-request.* "${mock_log}.review-request" \
         "${mock_log}.ledger-request" "${mock_log}".refused-* \
-        "${mock_log}".scan-report-request.*
+        "${mock_log}".scan-report-request.* \
+        "${mock_log}".iteration-request.* "${mock_log}".lane-review-request.* \
+        "${mock_log}".declined-relaunch.*
     set +e
     env "${case_environment[@]}" \
         RHYOLITE_WORKER_RETRY_DELAY_SECONDS=0 \
@@ -18015,6 +18164,119 @@ if (state.Status !== "Completed" || summary.Count !== 6 ||
   throw new Error(`unexpected six-scan result: ${JSON.stringify(summary)}`);
 }
 JS
+
+# Iterative scans: each lane runs up to three iterations, each a fresh
+# session whose request adds only its own lane's earlier validated reports
+# and its lane review packet. Scan B finds nothing and its lane review finds
+# it exhausted, so it stops after one iteration; scans A and C run all three,
+# and consolidation classifies every finding of every iteration.
+SECURITY_SCAN_CASE_SCANS=(--security-scans 3 --scan-iterations 3)
+run_security_scan_case iterations \
+    MOCK_SCAN_EMPTY_MODEL=claude-opus-5.5 \
+    MOCK_LANE_EXHAUSTED_LABELS=B
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/iterations/stdout" >&2
+    fail "Iterative scan run failed with exit ${SECURITY_SCAN_CASE_EXIT}."
+fi
+security_scan_requests=("${mock_log}".scan-request.*)
+((${#security_scan_requests[@]} == 3)) ||
+    fail 'The iterative run did not start three first iterations.'
+for security_scan_request in "${security_scan_requests[@]}"; do
+    cmp -s -- "${security_scan_requests[0]}" "${security_scan_request}" &&
+        ! grep -Fq 'RHYOLITE_SECURITY_SCAN_ITERATION_V1' "${security_scan_request}" ||
+        fail 'First scan iterations did not receive the identical scan request.'
+done
+for security_scan_iteration_file in A.2 A.3 C.2 C.3; do
+    [[ -f "${mock_log}.iteration-request.${security_scan_iteration_file}" ]] ||
+        fail "Iteration request ${security_scan_iteration_file} was not sent."
+done
+[[ ! -e "${mock_log}.iteration-request.B.2" ]] ||
+    fail 'An exhausted scan without a new finding was iterated again.'
+grep -Fq 'This is iteration 2 of 3 of security scan A.' \
+    "${mock_log}.iteration-request.A.2" &&
+    grep -Fxq 'RHYOLITE_SECURITY_SCAN_V1' "${mock_log}.iteration-request.A.2" &&
+    grep -Fq 'Finding A1-1: Length arithmetic' "${mock_log}.iteration-request.A.2" &&
+    grep -Fq 'Mock lane A guidance' "${mock_log}.iteration-request.A.2" &&
+    grep -Fq 'Finding A2-1: Length arithmetic' "${mock_log}.iteration-request.A.3" &&
+    ! grep -Eq 'Finding [BC][1-9]-|Mock lane [BC] guidance' \
+        "${mock_log}.iteration-request.A.2" "${mock_log}.iteration-request.A.3" &&
+    ! grep -Eq 'Finding [AB][1-9]-|Mock lane [AB] guidance' \
+        "${mock_log}.iteration-request.C.2" "${mock_log}.iteration-request.C.3" ||
+    fail 'An iteration request lost its own lane evidence or saw another lane.'
+for security_scan_review_file in A.1 A.2 B.1 C.1 C.2; do
+    [[ -f "${mock_log}.lane-review-request.${security_scan_review_file}" ]] ||
+        fail "Lane review ${security_scan_review_file} did not run."
+done
+grep -Fxq 'RHYOLITE_SECURITY_LANE_REVIEW_V1' "${mock_log}.lane-review-request.A.1" &&
+    grep -Fxq 'Lane reports to review:' "${mock_log}.lane-review-request.A.1" &&
+    grep -Fq 'Finding A1-1: Length arithmetic' "${mock_log}.lane-review-request.A.1" &&
+    ! grep -Eq 'Finding [BC][1-9]-' "${mock_log}.lane-review-request.A.1" &&
+    ! grep -Eq 'claude-|gpt-' "${mock_log}.lane-review-request.A.1" ||
+    fail 'A lane review request lost its lane evidence, saw another lane, or named a model.'
+for security_scan_id in A1-1 A2-1 A3-1 C1-1 C2-1 C3-1; do
+    grep -Fxq "${security_scan_id}" "${mock_log}.review-request" ||
+        fail "The iterative consolidation request lost finding ${security_scan_id}."
+done
+grep -Eq 'Scan A iteration 3: .*/security-scan-evidence/scan-a-3\.txt$' \
+    "${mock_log}.review-request" &&
+    grep -Fxq 'Scan A: completed 3 of 3 iterations' "${mock_log}.review-request" &&
+    grep -Fxq 'Scan B: completed 1 of 3 iterations; it stopped early because its lane review found it exhausted and its latest iteration added no finding' \
+        "${mock_log}.review-request" &&
+    ! grep -Eq '^B[1-9]-' "${mock_log}.review-request" ||
+    fail 'The iterative consolidation request lost its iteration evidence or status.'
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const repository = process.argv[2];
+const scans = path.join(repository, "security-scans");
+const state = JSON.parse(fs.readFileSync(path.join(repository, "state.json"), "utf8"));
+const summary = JSON.parse(fs.readFileSync(path.join(scans, "security-scans.json"), "utf8"));
+const [a, b, c] = summary.Scans;
+const sessions = new Set([a, c].flatMap((scan) =>
+  scan.Lane.Iterations.concat(scan.Lane.LaneReviews).map((item) => item.SessionId)));
+const packet = fs.readFileSync(path.join(scans, "scan-a", "lane-review-1", "packet.txt"), "utf8");
+if (state.Status !== "Completed" || summary.Iterations !== 3 ||
+    summary.SuccessfulScans !== 3 ||
+    a.Label !== "A" || a.Lane.CompletedIterations !== 3 ||
+    a.Lane.StopReason !== "completed" || a.Lane.TotalFindingCount !== 3 ||
+    a.Lane.Iterations.map((item) => item.Label).join() !== "A1,A2,A3" ||
+    a.Lane.LaneReviews.length !== 2 ||
+    a.Lane.LaneReviews.some((item) => item.Status !== "Completed") ||
+    b.Lane.CompletedIterations !== 1 || b.Lane.StopReason !== "early-stop" ||
+    b.Lane.LaneReviews.length !== 1 ||
+    c.Lane.CompletedIterations !== 3 || sessions.size !== 10 ||
+    summary.Ledger.Status !== "Validated" || summary.Ledger.Counts.merged !== 6 ||
+    !packet.startsWith("RHYOLITE_SECURITY_ITERATION_PACKET_V1\nLANE STATE: productive\n") ||
+    !fs.existsSync(path.join(scans, "evidence", "scan-c-3.txt")) ||
+    fs.existsSync(path.join(scans, "scan-b", "iteration-2"))) {
+  throw new Error(`unexpected iterative result: ${JSON.stringify(summary)}`);
+}
+JS
+
+# A lane review packet that names another scan's finding fails validation, so
+# both scans stop iterating, and the review still consolidates their first
+# iterations.
+SECURITY_SCAN_CASE_SCANS=(--security-scans 2 --scan-iterations 2)
+run_security_scan_case iteration-review-invalid MOCK_LANE_REVIEW_MODE=foreign
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/iteration-review-invalid/stdout" >&2
+    fail "A failed lane review failed the repository (exit ${SECURITY_SCAN_CASE_EXIT})."
+fi
+if compgen -G "${mock_log}.iteration-request.*" >/dev/null; then
+    fail 'A scan iterated again after its lane review failed.'
+fi
+grep -Fq 'Security scan A lane review after iteration 1 (gpt-5.6-sol at max) did not complete: the lane review packet did not satisfy the packet contract.' \
+    "${SECURITY_SCAN_CASE_REPOSITORY}/errors.txt" &&
+    grep -Fq 'The packet names a finding ID that is not from this scan: F1-9.' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/scan-a/lane-review-1/errors.txt" &&
+    grep -Fxq 'Scan A: completed 1 of 2 iterations; its lane review after iteration 1 did not complete, so it stopped iterating' \
+        "${mock_log}.review-request" &&
+    grep -Fxq 'A1-1' "${mock_log}.review-request" ||
+    fail 'A failed lane review was not recorded or its scan evidence was lost.'
+[[ ! -e "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/scan-a/lane-review-1/packet.txt" ]] ||
+    fail 'A rejected lane review packet was kept as a packet.'
 
 # In scope 2 every scan finishes before research starts, so no scan session
 # can see research evidence (the mock fails a scan that can), and research
@@ -18482,6 +18744,45 @@ if (state.Status !== "Completed" || state.Model !== "gpt-6-sol" ||
 }
 JS
 
+# Two scans share a model. One is declined; the other then ends with a
+# transient failure and is never relaunched on the declined model, and,
+# like the declined scan, it is excluded from the required scans.
+SECURITY_SCAN_CASE_SCANS=(
+    --security-scans 2
+    --scan-model gpt-5.6-sol
+    --consolidation-model claude-opus-5.5
+)
+run_security_scan_case declined-relaunch \
+    MOCK_SCAN_REFUSE_THEN_TRANSIENT_MODEL=gpt-5.6-sol \
+    "MOCK_SCAN_REFUSE_THEN_TRANSIENT_MARKER=${security_scan_root}/declined-relaunch-marker" \
+    "MOCK_DECLINED_MODELS_GLOB=${security_scan_root}/declined-relaunch/output/*/github--octocat--hello-world/security-scans/declined-models.txt" \
+    -- --model gpt-5.6-sol
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/declined-relaunch/stdout" >&2
+    fail "A scan on a declined model failed the review (exit ${SECURITY_SCAN_CASE_EXIT})."
+fi
+[[ "$(wc -l < "${mock_log}.declined-relaunch.gpt-5.6-sol")" -eq 2 ]] ||
+    fail 'A scan was relaunched on a model that the provider declined for another scan.'
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const repository = process.argv[2];
+const read = (name) => JSON.parse(fs.readFileSync(path.join(repository, name), "utf8"));
+const state = read("state.json");
+const summary = read("security-scans/security-scans.json");
+const diagnostics = summary.Scans.map((scan) => scan.Diagnostic).sort();
+if (state.Status !== "Completed" || state.Model !== "claude-opus-5.5" ||
+    summary.Scans.some((scan) => scan.Status !== "Refused" || scan.Attempts !== 1) ||
+    !diagnostics.some((text) => text.includes("was not relaunched, because the model provider declined this model")) ||
+    summary.RefusedScans !== 2 || summary.EffectiveMinimumSuccessfulScans !== 0 ||
+    state.ProviderRefusals.Count !== 1 ||
+    ["a", "b"].some((slug) => fs.existsSync(
+      path.join(repository, "security-scans", `scan-${slug}`, "attempts")))) {
+  throw new Error(`a scan on a declined model was not excluded truthfully: ${JSON.stringify(summary)}`);
+}
+JS
+
 # A declined report writer hands the same request over, in a fresh session,
 # to the next approved candidate (the scan B model); the refused attempt is
 # archived and never reaches the canonical report.
@@ -18684,6 +18985,88 @@ if (waitingState.Status !== "Interrupted" || waitingState.FailureClass !== "inte
 JS
 [[ ! -e "${security_scan_interrupt_pids}/claude-fable-5.1" ]] ||
     fail 'A security scan that was waiting for a free slot started after the stop request.'
+
+# Stopping the runner during the scans' second iterations records those
+# iterations as Interrupted, keeps each completed first iteration and its lane
+# review unchanged, and records why each lane stopped.
+security_iteration_interrupt_root="${security_scan_root}/iteration-interrupt"
+security_iteration_interrupt_pids="${security_iteration_interrupt_root}/pids"
+mkdir -p -- "${security_iteration_interrupt_pids}" \
+    "${security_iteration_interrupt_root}/tmp"
+MOCK_ITERATION_BLOCK_PID_DIRECTORY="${security_iteration_interrupt_pids}" \
+    MOCK_LOG="${mock_log}" \
+    MOCK_GIT_LOG="${mock_git_log}" \
+    COPILOT_GITHUB_TOKEN=mock-token \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${security_iteration_interrupt_root}/tmp" \
+    GIT_CEILING_DIRECTORIES="${fixture_root}:/poisoned/ceiling" \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=/poisoned/objects \
+    PATH="${mock_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World \
+        --scope 1 \
+        --security-scans 2 \
+        --scan-iterations 2 \
+        --output-root "${security_iteration_interrupt_root}/output" \
+        --workspace-root "${security_iteration_interrupt_root}/workspace" \
+        --non-interactive \
+        --no-open-html >"${security_iteration_interrupt_root}/stdout" 2>&1 &
+security_iteration_interrupt_runner=$!
+for attempt in $(seq 1 120); do
+    [[ "$(find "${security_iteration_interrupt_pids}" -type f | wc -l)" -ge 2 ]] && break
+    kill -0 "${security_iteration_interrupt_runner}" 2>/dev/null || break
+    sleep 0.5
+done
+[[ "$(find "${security_iteration_interrupt_pids}" -type f | wc -l)" -ge 2 ]] || {
+    kill "${security_iteration_interrupt_runner}" 2>/dev/null || true
+    cat -- "${security_iteration_interrupt_root}/stdout" >&2
+    fail 'The iteration interrupt fixture did not reach two blocked second iterations.'
+}
+kill -TERM "${security_iteration_interrupt_runner}"
+set +e
+wait "${security_iteration_interrupt_runner}"
+security_iteration_interrupt_exit=$?
+set -e
+for security_scan_pid_file in "${security_iteration_interrupt_pids}"/*; do
+    if kill -0 "$(cat -- "${security_scan_pid_file}")" 2>/dev/null; then
+        kill -KILL "$(cat -- "${security_scan_pid_file}")" 2>/dev/null || true
+        fail 'Stopping the runner left a scan iteration worker running.'
+    fi
+done
+[[ "${security_iteration_interrupt_exit}" -eq 143 ]] ||
+    fail "Interrupted iterative runner exited ${security_iteration_interrupt_exit}, expected 143."
+if find "${security_iteration_interrupt_root}/tmp" -mindepth 1 -maxdepth 1 \
+    -name 'rhyolite-*' -print -quit | grep -q .; then
+    fail 'Stopping the runner left a scan iteration runtime home behind.'
+fi
+node - "$(
+    find "${security_iteration_interrupt_root}/output" -mindepth 1 -maxdepth 1 -type d | head -n 1
+)" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const repository = path.join(process.argv[2], "github--octocat--hello-world");
+const scans = path.join(repository, "security-scans");
+const read = (...parts) => JSON.parse(fs.readFileSync(path.join(scans, ...parts), "utf8"));
+const summary = read("security-scans.json");
+for (const slug of ["a", "b"]) {
+  const label = slug.toUpperCase();
+  const first = read(`scan-${slug}`, "scan-state.json");
+  const review = read(`scan-${slug}`, "lane-review-1", "review-state.json");
+  const second = read(`scan-${slug}`, "iteration-2", "scan-state.json");
+  const lane = read(`scan-${slug}`, "lane-state.json");
+  if (first.Status !== "Completed" || first.Label !== `${label}1` ||
+      review.Status !== "Completed" || second.Status !== "Interrupted" ||
+      second.Label !== `${label}2` || second.FailureClass !== "interrupted" ||
+      lane.StopReason !== "interrupted" || lane.CompletedIterations !== 1 ||
+      fs.existsSync(path.join(scans, `scan-${slug}`, "iteration-2", ".runtime-home"))) {
+    throw new Error(`lane ${label} did not record its interrupted iteration truthfully`);
+  }
+}
+if (summary.Ledger.Status !== "NotReached" ||
+    summary.Scans.some((scan) => scan.Lane?.StopReason !== "interrupted")) {
+  throw new Error(`unexpected interrupted iterative summary: ${JSON.stringify(summary)}`);
+}
+JS
 
 while IFS= read -r -d '' path; do
     if head -c 3 "${path}" | grep -q $'^\xEF\xBB\xBF'; then
