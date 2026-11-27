@@ -952,7 +952,8 @@ and consolidate them into the one canonical report.
   the required scans. The review fails before consolidation when fewer than
   the approved minimum of the remaining scans succeed; by default every
   scan of one or two, two of three or four, and three of five or six must
-  succeed. When every scan is
+  succeed, and with iterative scans half of the scans, rounded up, so one of
+  two. When every scan is
   declined, the consolidation review still runs its own complete security
   pass.
 - To avoid repeating completed scans after a failed run, approve a new plan
@@ -975,10 +976,10 @@ and consolidate them into the one canonical report.
   options.
 
 The scan count, every scan model and effort, the scans that run at once,
-the iterations per scan, the consolidation model, the minimum successful
-scans, the same-session scan report request, and any reused scan reports
-are part of the approved `EFFECTIVE REVIEW PLAN`, so changing any of them
-requires a new approval.
+the iterations per scan and iteration mode, the consolidation model, the
+minimum successful scans, the same-session scan report request, and any
+reused scan reports are part of the approved `EFFECTIVE REVIEW PLAN`, so
+changing any of them requires a new approval.
 
 ### Iterative scans
 
@@ -1005,7 +1006,9 @@ lane that keeps looking for what its earlier iterations missed:
   iteration added no finding. A failed or invalid lane review stops that
   lane's iterations, a failed later iteration ends the lane, and in both
   cases the lane's completed iterations remain evidence. A lane counts
-  toward the required scans when its first iteration completed.
+  toward the required scans when its first iteration completed, and with
+  iterations the default minimum is half of the scans, rounded up, so up to
+  half of the lanes may fail while the review consolidates the others.
 - Each lane holds one of the concurrent scan slots for all its iterations,
   so `--scan-concurrency` still bounds the sessions that run at once. A run
   plans `scans x iterations` scan iterations and `scans x (iterations - 1)`
@@ -1016,6 +1019,27 @@ lane that keeps looking for what its earlier iterations missed:
   remembered, and are unavailable with OpenAI Codex CLI.
 - Guided setup does not ask for iterations; choose them on the command
   line, or at plan approval under `Edit setup`, `Security scans`.
+
+With `--iteration-mode cross-lane`, the lanes share what they learn
+instead, in rounds:
+
+- Every lane runs its first iteration. Then one briefing on the
+  consolidation model reviews every lane's validated reports so far,
+  verifies their findings, and writes one packet: the scans state, verified
+  and rejected findings of any lane, unexplored areas, hypotheses, and
+  guidance for every scan.
+- Every lane's next iteration receives that identical briefing with only
+  its own earlier reports, and still runs as an isolated session. Because
+  every lane then follows the same guidance, the lanes are less independent
+  after their first iteration, and the consolidation review is told that
+  their later agreement is not independent corroboration; the default,
+  `per-lane`, keeps them independent.
+- Every lane stops early when a briefing finds the scans exhausted and the
+  round added no finding. A failed or invalid briefing stops every lane's
+  iterations, and their completed iterations remain evidence.
+- A run plans `iterations - 1` briefings instead of the lane reviews, and
+  the plan's `MaxBriefingSessions` is twice that count. A round waits for
+  every lane, so a slow lane delays the next round.
 
 ### Provider refusals
 
@@ -1065,9 +1089,13 @@ family. Every choice can also be given on the command line:
                                        (default: up to 3).
 --scan-iterations 1-3|default          Iterations per scan (default: 1);
                                        see Iterative scans.
+--iteration-mode per-lane|cross-lane|default
+                                       Lane reviews (default) or one
+                                       shared briefing per round.
 --consolidation-model MODEL[:EFFORT]|default
 --min-successful-scans N|default       Scans that must succeed (default:
-                                       2 of 3 or 4, 3 of 5 or 6,
+                                       half, rounded up, with three or
+                                       more scans or with iterations,
                                        otherwise every scan).
 --reuse-scans RUN_FOLDER               Reuse the completed scans of an
                                        earlier run of the same commit.
@@ -1097,10 +1125,11 @@ launcher leaves the scan questions to guided setup. `--commit` and
 `--reuse-scans` apply to exactly one repository. When you edit the security
 scans at plan approval, guided setup also asks how many must succeed. The
 direct runner accepts the same `--security-scans`, `--scan-model`,
-`--scan-concurrency`, `--scan-iterations`, `--consolidation-model`,
-`--min-successful-scans`, `--reuse-scans`, and `--commit` options and
-defaults to one scan plus one per `--scan-model`. `--scan-concurrency` and
-`--scan-iterations` are not remembered.
+`--scan-concurrency`, `--scan-iterations`, `--iteration-mode`,
+`--consolidation-model`, `--min-successful-scans`, `--reuse-scans`, and
+`--commit` options and defaults to one scan plus one per `--scan-model`.
+`--scan-concurrency`, `--scan-iterations`, and `--iteration-mode` are not
+remembered.
 `run-parallel-reviews.sh --harness copilot --suggest-scan-models --model
 <review model>` prints up to three suggested `MODEL VENDOR` lines, or the
 least-used suggested model once no model adds diversity.
@@ -1301,12 +1330,17 @@ Each repository output directory creates:
     `review-state.json` under `lane-review-<n>/`, `lane-evidence/` holds the
     relabelled reports that the lane's later sessions read, and
     `lane-state.json` records the completed iterations and why the lane
-    stopped. `security-scans.json` then adds a `Lane` object per scan.
+    stopped. `security-scans.json` then adds a `Lane` object per scan and
+    the `IterationMode`, and in cross-lane mode its `Briefings`.
+  - `briefing-<n>/`, in cross-lane mode, one per round but the last: the
+    briefing's request, `packet.txt`, `finding-ids.txt`, sanitized
+    timeline, transcript, errors, and `review-state.json`.
   - `evidence/`: each completed scan report with its findings relabelled
     `A-1`, `B-2`, and so on (`A1-1`, `A2-1`, and so on with iterations),
     exactly as the consolidation review read it.
   - `request.txt`, the identical scan request; `lane-review-request.txt`,
-    the rendered lane review prompt, with iterations;
+    or `briefing-request.txt` in cross-lane mode, the rendered review
+    prompt, with iterations;
     `declined-models.txt`, when the provider declined a model;
     `finding-ids.txt`; the rendered `consolidation-addendum.txt`;
     `consolidation-ledger.json`; and, when the ledger failed, the

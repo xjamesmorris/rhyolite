@@ -177,7 +177,10 @@ supported and must not drive new work.
   and reaches the setup block as `ScanConcurrency=`. `--scan-iterations
   1-3|default` runs each of two to six scans as a lane of that many
   iterations; it rejects `--reuse-scans`, is not remembered, and reaches
-  the setup block as `ScanIterations=`. `--mechanical-model
+  the setup block as `ScanIterations=`. `--iteration-mode
+  per-lane|cross-lane|default` accepts `cross-lane` only with
+  `--scan-iterations 2` or `3`, is not remembered, and reaches the setup
+  block as `IterationMode=cross-lane`. `--mechanical-model
   MODEL[:EFFORT]|default` names the approval-bound model for mechanical
   worker phases, currently the report-repair confidence edit; guided setup
   never asks for it, preferences do not remember it, a Copilot model that was
@@ -535,12 +538,27 @@ supported and must not drive new work.
   exhausted and its latest iteration added no finding; a failed lane review
   or later iteration stops the lane, whose completed iterations remain
   evidence, and `MinimumSuccessfulScans` counts lanes whose first iteration
-  completed. A model that the provider declines in any scan, iteration, or
-  lane review is recorded in `security-scans/declined-models.txt`, and no
-  later session of that repository sends it a request. A stop request
-  records the running iteration or lane review as `Interrupted` without
-  changing a completed one. Iterative scans reject `--reuse-scans` and are
-  unavailable on the offline snapshot transport.
+  completed, by default half of the lanes, rounded up. With
+  `--iteration-mode cross-lane` (`Iterations.Mode`), the lanes run in
+  rounds instead: after each round but the last, one briefing on the
+  consolidation model receives `RHYOLITE_SECURITY_BRIEFING_V1` from
+  `security-briefing-prompt.txt` plus every lane's relabelled reports so
+  far and returns one `RHYOLITE_SECURITY_BRIEFING_PACKET_V1` packet (exact
+  sections in order, a scans state, at most 24000 characters, and only
+  finding IDs that some lane reported), which every lane's next iteration
+  receives identically through `security-cross-lane-iteration-prompt.txt`
+  with only its own earlier reports. A failed briefing stops every lane's
+  iterations, every lane stops early when a briefing reports the scans
+  exhausted and the round added no finding, the consolidation request's
+  scan status says that agreement after a shared briefing is not
+  independent corroboration, and briefings live under
+  `security-scans/briefing-<n>/`. A model that the provider declines in any
+  scan, iteration, lane review, or briefing is recorded in
+  `security-scans/declined-models.txt`, and no later session of that
+  repository sends it a request. A stop request
+  records the running iteration, lane review, or briefing as `Interrupted`
+  without changing a completed one. Iterative scans reject `--reuse-scans`
+  and are unavailable on the offline snapshot transport.
 - Scope 3 keeps direct model/effort/harness attribution direct-evidence-only.
   Heuristic model candidates are separate non-attribution about repository
   assets, never people. Prefer family-level identification, cite

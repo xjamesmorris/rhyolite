@@ -1168,24 +1168,36 @@ grep -Fq 'block; this copy keeps it in force after earlier conversation, includi
 grep -Fq "write at most $(sed -n 's/^SECURITY_SCAN_FINDING_LIMIT=//p' "${RUNNER}") findings, ordered by" \
     <<< "${scan_report_contract}" ||
     fail 'The scan report contract finding limit does not match SECURITY_SCAN_FINDING_LIMIT.'
-# The lane review prompt defines the iteration packet that the runner
-# validates: the same sections in the same order and the same size limit.
+# The lane review and briefing prompts define the packets that the runner
+# validates: the same sections in the same order and the same size limits.
 lane_review_prompt="${SKILL_ROOT}/security-lane-review-prompt.txt"
-[[ "$(
-    sed -n '/^RHYOLITE_SECURITY_ITERATION_PACKET_V1$/,/^END_RHYOLITE_SECURITY_ITERATION_PACKET_V1$/p' \
-        "${lane_review_prompt}" | grep -E '^[A-Z][A-Z ]+$' | paste -sd '|'
-)" == 'VERIFIED FINDINGS|REJECTED FINDINGS|UNEXPLORED AREAS|HYPOTHESES TO TEST|GUIDANCE FOR THE NEXT ITERATION' ]] &&
-    grep -Fq 'SECTIONS = ["VERIFIED FINDINGS", "REJECTED FINDINGS", "UNEXPLORED AREAS",' "${RUNNER}" &&
-    grep -Fq '"HYPOTHESES TO TEST", "GUIDANCE FOR THE NEXT ITERATION"]' "${RUNNER}" &&
-    grep -Fxq 'LANE STATE: <productive, slowing, or exhausted>' "${lane_review_prompt}" &&
-    tr '\n' ' ' < "${lane_review_prompt}" | sed -E 's/[[:space:]]+/ /g' |
-        grep -Fq "rejects a packet longer than $(sed -n 's/^SECURITY_ITERATION_PACKET_CHARACTER_LIMIT=//p' "${RUNNER}") characters." ||
-    fail 'The lane review packet contract drifted from the runner packet validator.'
+briefing_prompt="${SKILL_ROOT}/security-briefing-prompt.txt"
+grep -Fq 'COMMON = ["VERIFIED FINDINGS", "REJECTED FINDINGS", "UNEXPLORED AREAS",' "${RUNNER}" &&
+    grep -Fq '          "HYPOTHESES TO TEST"]' "${RUNNER}" &&
+    grep -Fq 'SECTIONS = COMMON + ["GUIDANCE FOR THE NEXT ITERATION"]' "${RUNNER}" &&
+    grep -Fq 'SECTIONS = COMMON + ["GUIDANCE FOR EVERY SCAN"]' "${RUNNER}" ||
+    fail 'The runner packet validator sections changed.'
+for packet_contract in \
+    "${lane_review_prompt}|RHYOLITE_SECURITY_ITERATION_PACKET_V1|LANE STATE|GUIDANCE FOR THE NEXT ITERATION|SECURITY_ITERATION_PACKET_CHARACTER_LIMIT" \
+    "${briefing_prompt}|RHYOLITE_SECURITY_BRIEFING_PACKET_V1|SCANS STATE|GUIDANCE FOR EVERY SCAN|SECURITY_BRIEFING_PACKET_CHARACTER_LIMIT"; do
+    IFS='|' read -r packet_prompt packet_marker packet_state packet_guidance \
+        packet_limit <<< "${packet_contract}"
+    [[ "$(
+        sed -n "/^${packet_marker}\$/,/^END_${packet_marker}\$/p" \
+            "${packet_prompt}" | grep -E '^[A-Z][A-Z ]+$' | paste -sd '|'
+    )" == "VERIFIED FINDINGS|REJECTED FINDINGS|UNEXPLORED AREAS|HYPOTHESES TO TEST|${packet_guidance}" ]] &&
+        grep -Fxq "${packet_state}: <productive, slowing, or exhausted>" "${packet_prompt}" &&
+        tr '\n' ' ' < "${packet_prompt}" | sed -E 's/[[:space:]]+/ /g' |
+            grep -Fq "rejects a packet longer than $(sed -n "s/^${packet_limit}=//p" "${RUNNER}") characters." ||
+        fail "The ${packet_marker} contract drifted from the runner packet validator."
+done
 for iteration_mode_file in "${SKILL}" "${WORKER_AGENT}" \
     "${PLUGIN_ROOT}/claude/agents/repo-review-worker.md"; do
     grep -Fq 'RHYOLITE_SECURITY_SCAN_ITERATION_V1' "${iteration_mode_file}" &&
         grep -Fq 'RHYOLITE_SECURITY_LANE_REVIEW_V1' "${iteration_mode_file}" &&
-        grep -Fq 'RHYOLITE_SECURITY_ITERATION_PACKET_V1' "${iteration_mode_file}" ||
+        grep -Fq 'RHYOLITE_SECURITY_ITERATION_PACKET_V1' "${iteration_mode_file}" &&
+        grep -Fq 'RHYOLITE_SECURITY_BRIEFING_V1' "${iteration_mode_file}" &&
+        grep -Fq 'RHYOLITE_SECURITY_BRIEFING_PACKET_V1' "${iteration_mode_file}" ||
         fail "The iterative scan and lane review modes are not described: ${iteration_mode_file}"
 done
 grep -Fq 'SECTIONS = ["SCAN CONTEXT", "SECURITY FINDINGS", "COVERAGE", "LIMITATIONS"]' "${RUNNER}" &&
@@ -9248,7 +9260,11 @@ if grep -Fxq 'RHYOLITE_SECURITY_SCAN_V1' "${mock_worker_request}"; then
             exit 96
         fi
     else
-        cp -- "${mock_worker_request}" "${MOCK_LOG}.scan-request.${model}"
+        # Scans that share a model run at the same time, so the request is
+        # copied under a private name and renamed into place.
+        cp -- "${mock_worker_request}" "${MOCK_LOG}.scan-request.${model}.$$"
+        mv -f -- "${MOCK_LOG}.scan-request.${model}.$$" \
+            "${MOCK_LOG}.scan-request.${model}"
     fi
     rm -f -- "${mock_worker_request}"
     # Scans finish before research starts, so no scan can see its evidence.
@@ -9370,6 +9386,45 @@ EVENTS
     emit_mock_scan_report
     exit 0
 fi
+# A cross-lane briefing between rounds answers with one packet that every
+# scan receives. MOCK_BRIEFING_STATE sets its scans state,
+# MOCK_BRIEFING_MODE=foreign names a finding ID that no scan reported, and
+# MOCK_BRIEFING_MODE=decorated indents the state line and sets it in bold.
+if grep -Fxq 'RHYOLITE_SECURITY_BRIEFING_V1' "${mock_worker_request}"; then
+    mock_briefing_round="$(
+        sed -n 's/^Scan [A-F] iteration \([0-9]\) report:$/\1/p' \
+            "${mock_worker_request}" | sort -n | tail -n 1
+    )"
+    cp -- "${mock_worker_request}" \
+        "${MOCK_LOG}.briefing-request.${mock_briefing_round:-0}"
+    mock_briefing_id="$(
+        { grep -oE 'Finding [A-F][1-9]-[0-9]+' "${mock_worker_request}" || true; } |
+            head -n 1 | cut -d ' ' -f 2
+    )"
+    rm -f -- "${mock_worker_request}"
+    if [[ "${MOCK_BRIEFING_MODE-valid}" == foreign ]]; then
+        mock_briefing_id='F1-9'
+    fi
+    mock_briefing_state_line="SCANS STATE: ${MOCK_BRIEFING_STATE:-productive}"
+    if [[ "${MOCK_BRIEFING_MODE-valid}" == decorated ]]; then
+        mock_briefing_state_line="  **${mock_briefing_state_line}**"
+    fi
+    printf '%s\n' \
+        'RHYOLITE_SECURITY_BRIEFING_PACKET_V1' \
+        "${mock_briefing_state_line}" \
+        'VERIFIED FINDINGS' \
+        "${mock_briefing_id:-None.}${mock_briefing_id:+ | The cited length check is reachable from a crafted record.}" \
+        'REJECTED FINDINGS' \
+        'None.' \
+        'UNEXPLORED AREAS' \
+        'src/table.c lookups.' \
+        'HYPOTHESES TO TEST' \
+        'src/table.c:41 may index the table without a bounds check.' \
+        'GUIDANCE FOR EVERY SCAN' \
+        "Mock briefing ${mock_briefing_round:-0} guidance for every scan: examine the table lookups next." \
+        'END_RHYOLITE_SECURITY_BRIEFING_PACKET_V1'
+    exit 0
+fi
 # A lane review between scan iterations answers with one packet that names
 # the first finding ID of its own lane. MOCK_LANE_EXHAUSTED_LABELS lists lanes
 # whose review finds them exhausted; MOCK_LANE_REVIEW_MODE=foreign names a
@@ -9417,7 +9472,9 @@ fi
 # `never` answers in the invalid layout again; `fail` ends the continuation
 # with an error before any reply.
 if grep -Fxq 'RHYOLITE SECURITY SCAN REPORT REQUEST' "${mock_worker_request}"; then
-    cp -- "${mock_worker_request}" "${MOCK_LOG}.scan-report-request.${model}"
+    cp -- "${mock_worker_request}" "${MOCK_LOG}.scan-report-request.${model}.$$"
+    mv -f -- "${MOCK_LOG}.scan-report-request.${model}.$$" \
+        "${MOCK_LOG}.scan-report-request.${model}"
     rm -f -- "${mock_worker_request}"
     if [[ "${MOCK_SCAN_REPORT_REQUEST_MODE-valid}" == fail ]]; then
         printf 'mock scan report request failure for %s\n' "${model}" >&2
@@ -17784,6 +17841,12 @@ expect_security_scan_rejection iterations-reuse \
     'Reusing security scans is not available with iterative scans.' \
     --security-scans 2 --scan-iterations 2 \
     --reuse-scans "${security_scan_root}"
+expect_security_scan_rejection iteration-mode \
+    'The security scan iteration mode is invalid.' \
+    --security-scans 2 --scan-iterations 2 --iteration-mode sideways
+expect_security_scan_rejection iteration-mode-single \
+    'Cross-lane iteration mode requires iterative security scans.' \
+    --security-scans 2 --iteration-mode cross-lane
 expect_security_scan_rejection single-consolidation \
     'A consolidation model requires multiple security scans.' \
     --security-scans 1 --consolidation-model claude-opus-5.5
@@ -17968,11 +18031,19 @@ if (scans.Count !== 6 ||
 }
 JS
 # Iterations are approval-bound plan data: each lane runs up to three fresh
-# sessions, with a lane review on the consolidation model between them.
-for security_scan_iterations in 3 1; do
+# sessions, with a lane review on the consolidation model between them, or
+# in cross-lane mode one briefing per round. Iterative lanes tolerate up to
+# half of the lanes failing, so two lanes need one.
+for security_scan_iterations in 3 1 cross-lane; do
+    security_scan_iteration_arguments=(--scan-iterations "${security_scan_iterations}")
+    if [[ "${security_scan_iterations}" == cross-lane ]]; then
+        security_scan_iteration_arguments=(
+            --scan-iterations 3 --iteration-mode cross-lane
+        )
+    fi
     PATH="${mock_bin}:${PATH}" "${RUNNER}" \
         --repo https://github.com/octocat/Hello-World --scope 1 \
-        --security-scans 2 --scan-iterations "${security_scan_iterations}" \
+        --security-scans 2 "${security_scan_iteration_arguments[@]}" \
         --consolidation-model claude-fable-5.1 \
         --plan-only --non-interactive \
         --output-root "${security_scan_root}/output" \
@@ -17980,10 +18051,31 @@ for security_scan_iterations in 3 1; do
         fail "Plan-only resolution failed for ${security_scan_iterations} scan iterations."
 done
 node - "${security_scan_root}/iterations-3-plan.json" \
-    "${security_scan_root}/iterations-1-plan.json" <<'JS'
+    "${security_scan_root}/iterations-1-plan.json" \
+    "${security_scan_root}/iterations-cross-lane-plan.json" <<'JS'
 const fs = require("fs");
-const [iterative, single] = process.argv.slice(2).map(
+const [iterative, single, crossLane] = process.argv.slice(2).map(
   (file) => JSON.parse(fs.readFileSync(file, "utf8")));
+const shared = crossLane.SecurityScans.Iterations;
+if (shared.Mode !== "cross-lane" || shared.Count !== 3 ||
+    shared.LaneReview !== null ||
+    shared.Briefing?.Protocol !== "RHYOLITE_SECURITY_BRIEFING_V1" ||
+    shared.Briefing.PacketProtocol !== "RHYOLITE_SECURITY_BRIEFING_PACKET_V1" ||
+    shared.Briefing.Model !== "claude-fable-5.1" ||
+    shared.Briefing.PacketCharacterLimit !== 24000 ||
+    shared.Briefing.OnFailure !== "every-scan-stops-iterating" ||
+    shared.CarriedEvidence !== "own-lane-validated-reports-and-shared-briefing" ||
+    shared.EarlyStop !== "briefing-exhausted-and-no-new-finding-in-the-round" ||
+    shared.MaxScanSessions !== 12 || shared.MaxLaneReviewSessions !== 0 ||
+    shared.MaxBriefingSessions !== 4 ||
+    iterative.SecurityScans.Iterations.Briefing !== null ||
+    iterative.SecurityScans.Iterations.MaxBriefingSessions !== 0 ||
+    iterative.SecurityScans.MinimumSuccessfulScans !== 1 ||
+    crossLane.SecurityScans.MinimumSuccessfulScans !== 1 ||
+    single.SecurityScans.MinimumSuccessfulScans !== 2 ||
+    crossLane.ApprovalHash === iterative.ApprovalHash) {
+  throw new Error(`unexpected cross-lane plan: ${JSON.stringify(shared)}`);
+}
 const policy = iterative.SecurityScans.Iterations;
 if (policy.Count !== 3 || policy.Mode !== "per-lane" ||
     policy.SessionPolicy !== "fresh-session-per-iteration" ||
@@ -18028,7 +18120,7 @@ run_security_scan_case() {
         "${mock_log}.ledger-request" "${mock_log}".refused-* \
         "${mock_log}".scan-report-request.* \
         "${mock_log}".iteration-request.* "${mock_log}".lane-review-request.* \
-        "${mock_log}".declined-relaunch.*
+        "${mock_log}".declined-relaunch.* "${mock_log}".briefing-request.*
     set +e
     env "${case_environment[@]}" \
         RHYOLITE_WORKER_RETRY_DELAY_SECONDS=0 \
@@ -18277,6 +18369,116 @@ grep -Fq 'Security scan A lane review after iteration 1 (gpt-5.6-sol at max) did
     fail 'A failed lane review was not recorded or its scan evidence was lost.'
 [[ ! -e "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/scan-a/lane-review-1/packet.txt" ]] ||
     fail 'A rejected lane review packet was kept as a packet.'
+
+# Cross-lane iterations run in rounds: after each round one briefing reviews
+# every scan's work, and every scan's next iteration receives the identical
+# briefing with only its own earlier reports. Scan B finds nothing, but the
+# briefing keeps the scans productive, so every scan runs three iterations.
+SECURITY_SCAN_CASE_SCANS=(
+    --security-scans 3 --scan-iterations 3 --iteration-mode cross-lane
+)
+run_security_scan_case cross-lane MOCK_SCAN_EMPTY_MODEL=claude-opus-5.5
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/cross-lane/stdout" >&2
+    fail "Cross-lane scan run failed with exit ${SECURITY_SCAN_CASE_EXIT}."
+fi
+for security_scan_iteration_file in A.2 B.2 C.2 A.3 B.3 C.3; do
+    [[ -f "${mock_log}.iteration-request.${security_scan_iteration_file}" ]] ||
+        fail "Cross-lane iteration request ${security_scan_iteration_file} was not sent."
+done
+if compgen -G "${mock_log}.lane-review-request.*" >/dev/null; then
+    fail 'Cross-lane iterations ran a per-lane review.'
+fi
+security_scan_briefing_section() {
+    sed -n '/^Shared briefing for this iteration:$/,$p' "$1"
+}
+for security_scan_iteration_file in B.2 C.2; do
+    [[ "$(security_scan_briefing_section "${mock_log}.iteration-request.A.2")" == \
+        "$(security_scan_briefing_section "${mock_log}.iteration-request.${security_scan_iteration_file}")" ]] ||
+        fail 'Cross-lane scans did not receive the identical briefing.'
+done
+grep -Fq 'Mock briefing 1 guidance for every scan' "${mock_log}.iteration-request.C.2" &&
+    grep -Fq 'Mock briefing 2 guidance for every scan' "${mock_log}.iteration-request.C.3" &&
+    grep -Fq 'Finding C2-1: Length arithmetic' "${mock_log}.iteration-request.C.3" &&
+    ! grep -Eq 'Finding [AB][1-9]-' "${mock_log}.iteration-request.C.2" \
+        "${mock_log}.iteration-request.C.3" &&
+    grep -Fxq 'RHYOLITE_SECURITY_BRIEFING_V1' "${mock_log}.briefing-request.1" &&
+    grep -Fxq 'Scan A iteration 1 report:' "${mock_log}.briefing-request.1" &&
+    grep -Fxq 'Scan C iteration 1 report:' "${mock_log}.briefing-request.1" &&
+    grep -Fxq 'Scan C iteration 2 report:' "${mock_log}.briefing-request.2" &&
+    ! grep -Eq 'claude-|gpt-' "${mock_log}.briefing-request.1" ||
+    fail 'A cross-lane request lost its own lane evidence, briefing, or model blinding.'
+grep -Fxq 'Scan B: completed 3 of 3 iterations' "${mock_log}.review-request" &&
+    grep -Fxq 'C3-1' "${mock_log}.review-request" &&
+    grep -Fq "Shared briefings: after each of the first 2 rounds, one briefing of every scan's findings so far went identically to every scan's next iteration, so agreement between scans' later iterations is not independent corroboration" \
+        "${mock_log}.review-request" ||
+    fail 'The cross-lane consolidation request lost its status, evidence, or shared-briefing note.'
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const repository = process.argv[2];
+const scans = path.join(repository, "security-scans");
+const summary = JSON.parse(fs.readFileSync(path.join(scans, "security-scans.json"), "utf8"));
+const packet = fs.readFileSync(path.join(scans, "briefing-1", "packet.txt"), "utf8");
+if (summary.IterationMode !== "cross-lane" || summary.Briefings.length !== 2 ||
+    summary.Briefings.some((item, index) =>
+      item.Status !== "Completed" || item.AfterRound !== index + 1) ||
+    summary.Scans.some((scan) => scan.Lane.CompletedIterations !== 3 ||
+      scan.Lane.StopReason !== "completed" || scan.Lane.LaneReviews.length !== 0) ||
+    summary.Ledger.Status !== "Validated" || summary.Ledger.Counts.merged !== 6 ||
+    !packet.startsWith("RHYOLITE_SECURITY_BRIEFING_PACKET_V1\nSCANS STATE: productive\n")) {
+  throw new Error(`unexpected cross-lane result: ${JSON.stringify(summary)}`);
+}
+JS
+
+# When a briefing finds the scans exhausted and the round added no finding,
+# every scan stops after that round, also when the briefing decorates its
+# state line; the accepted packet keeps the state line in canonical form.
+SECURITY_SCAN_CASE_SCANS=(
+    --security-scans 2 --scan-model gpt-5.6-sol
+    --scan-iterations 3 --iteration-mode cross-lane
+)
+run_security_scan_case cross-lane-early \
+    MOCK_SCAN_EMPTY_MODEL=gpt-5.6-sol MOCK_BRIEFING_STATE=exhausted \
+    MOCK_BRIEFING_MODE=decorated
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/cross-lane-early/stdout" >&2
+    fail "An exhausted cross-lane run failed with exit ${SECURITY_SCAN_CASE_EXIT}."
+fi
+if compgen -G "${mock_log}.iteration-request.*" >/dev/null; then
+    fail 'Scans iterated again after a briefing found them exhausted.'
+fi
+grep -Fxq 'Scan A: completed 1 of 3 iterations; every scan stopped early because a briefing found the scans exhausted and the round added no finding' \
+    "${mock_log}.review-request" &&
+    grep -Fxq 'SCANS STATE: exhausted' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/briefing-1/packet.txt" ||
+    fail 'An early cross-lane stop was not reported to consolidation.'
+
+# A briefing that names a finding no scan reported fails validation, so
+# every scan stops iterating, and the review still consolidates the scans'
+# completed iterations.
+SECURITY_SCAN_CASE_SCANS=(
+    --security-scans 2 --scan-iterations 2 --iteration-mode cross-lane
+)
+run_security_scan_case cross-lane-briefing-invalid MOCK_BRIEFING_MODE=foreign
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/cross-lane-briefing-invalid/stdout" >&2
+    fail "A failed briefing failed the repository (exit ${SECURITY_SCAN_CASE_EXIT})."
+fi
+if compgen -G "${mock_log}.iteration-request.*" >/dev/null; then
+    fail 'Scans iterated again after their briefing failed.'
+fi
+grep -Fq 'The cross-lane briefing after round 1 (gpt-5.6-sol at max) did not complete: the briefing packet did not satisfy the packet contract. Every scan stopped iterating' \
+    "${SECURITY_SCAN_CASE_REPOSITORY}/errors.txt" &&
+    grep -Fq 'The briefing names a finding ID that no scan reported: F1-9.' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/briefing-1/errors.txt" &&
+    grep -Fxq 'Scan B: completed 1 of 2 iterations; the cross-lane briefing after iteration 1 did not complete, so every scan stopped iterating' \
+        "${mock_log}.review-request" &&
+    ! grep -Fq 'Shared briefings:' "${mock_log}.review-request" ||
+    fail 'A failed briefing was not recorded or the scans kept iterating.'
 
 # In scope 2 every scan finishes before research starts, so no scan session
 # can see research evidence (the mock fails a scan that can), and research
@@ -18988,85 +19190,128 @@ JS
 
 # Stopping the runner during the scans' second iterations records those
 # iterations as Interrupted, keeps each completed first iteration and its lane
-# review unchanged, and records why each lane stopped.
-security_iteration_interrupt_root="${security_scan_root}/iteration-interrupt"
-security_iteration_interrupt_pids="${security_iteration_interrupt_root}/pids"
-mkdir -p -- "${security_iteration_interrupt_pids}" \
-    "${security_iteration_interrupt_root}/tmp"
-MOCK_ITERATION_BLOCK_PID_DIRECTORY="${security_iteration_interrupt_pids}" \
-    MOCK_LOG="${mock_log}" \
-    MOCK_GIT_LOG="${mock_git_log}" \
-    COPILOT_GITHUB_TOKEN=mock-token \
-    COPILOT_HOME="${metadata_copilot_home}" \
-    TMPDIR="${security_iteration_interrupt_root}/tmp" \
-    GIT_CEILING_DIRECTORIES="${fixture_root}:/poisoned/ceiling" \
-    GIT_ALTERNATE_OBJECT_DIRECTORIES=/poisoned/objects \
-    PATH="${mock_bin}:${PATH}" \
-    "${RUNNER}" \
-        --repo https://github.com/octocat/Hello-World \
-        --scope 1 \
-        --security-scans 2 \
-        --scan-iterations 2 \
-        --output-root "${security_iteration_interrupt_root}/output" \
-        --workspace-root "${security_iteration_interrupt_root}/workspace" \
-        --non-interactive \
-        --no-open-html >"${security_iteration_interrupt_root}/stdout" 2>&1 &
-security_iteration_interrupt_runner=$!
-for attempt in $(seq 1 120); do
-    [[ "$(find "${security_iteration_interrupt_pids}" -type f | wc -l)" -ge 2 ]] && break
-    kill -0 "${security_iteration_interrupt_runner}" 2>/dev/null || break
-    sleep 0.5
-done
-[[ "$(find "${security_iteration_interrupt_pids}" -type f | wc -l)" -ge 2 ]] || {
-    kill "${security_iteration_interrupt_runner}" 2>/dev/null || true
-    cat -- "${security_iteration_interrupt_root}/stdout" >&2
-    fail 'The iteration interrupt fixture did not reach two blocked second iterations.'
-}
-kill -TERM "${security_iteration_interrupt_runner}"
-set +e
-wait "${security_iteration_interrupt_runner}"
-security_iteration_interrupt_exit=$?
-set -e
-for security_scan_pid_file in "${security_iteration_interrupt_pids}"/*; do
-    if kill -0 "$(cat -- "${security_scan_pid_file}")" 2>/dev/null; then
-        kill -KILL "$(cat -- "${security_scan_pid_file}")" 2>/dev/null || true
-        fail 'Stopping the runner left a scan iteration worker running.'
+# review or briefing unchanged, and records why each lane stopped, in both
+# iteration modes. In the partial cross-lane case scan C fails in the first
+# round, and with one scan slot scan B is still waiting for it in the second
+# round, so the stop finds one lane stopped, one running, and one waiting.
+for security_iteration_interrupt_case in per-lane cross-lane cross-lane-partial; do
+    security_iteration_interrupt_root="${security_scan_root}/iteration-interrupt-${security_iteration_interrupt_case}"
+    security_iteration_interrupt_pids="${security_iteration_interrupt_root}/pids"
+    security_iteration_interrupt_mode="${security_iteration_interrupt_case%-partial}"
+    security_iteration_interrupt_blocked=2
+    security_iteration_interrupt_fail_model=''
+    security_iteration_interrupt_scans=(--security-scans 2)
+    if [[ "${security_iteration_interrupt_case}" == cross-lane-partial ]]; then
+        security_iteration_interrupt_blocked=1
+        security_iteration_interrupt_fail_model=claude-fable-5.1
+        security_iteration_interrupt_scans=(
+            --security-scans 3 --scan-concurrency 1
+        )
     fi
-done
-[[ "${security_iteration_interrupt_exit}" -eq 143 ]] ||
-    fail "Interrupted iterative runner exited ${security_iteration_interrupt_exit}, expected 143."
-if find "${security_iteration_interrupt_root}/tmp" -mindepth 1 -maxdepth 1 \
-    -name 'rhyolite-*' -print -quit | grep -q .; then
-    fail 'Stopping the runner left a scan iteration runtime home behind.'
-fi
-node - "$(
-    find "${security_iteration_interrupt_root}/output" -mindepth 1 -maxdepth 1 -type d | head -n 1
-)" <<'JS'
+    mkdir -p -- "${security_iteration_interrupt_pids}" \
+        "${security_iteration_interrupt_root}/tmp"
+    MOCK_ITERATION_BLOCK_PID_DIRECTORY="${security_iteration_interrupt_pids}" \
+        MOCK_SCAN_FAIL_MODEL="${security_iteration_interrupt_fail_model}" \
+        MOCK_LOG="${mock_log}" \
+        MOCK_GIT_LOG="${mock_git_log}" \
+        COPILOT_GITHUB_TOKEN=mock-token \
+        COPILOT_HOME="${metadata_copilot_home}" \
+        TMPDIR="${security_iteration_interrupt_root}/tmp" \
+        GIT_CEILING_DIRECTORIES="${fixture_root}:/poisoned/ceiling" \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES=/poisoned/objects \
+        PATH="${mock_bin}:${PATH}" \
+        "${RUNNER}" \
+            --repo https://github.com/octocat/Hello-World \
+            --scope 1 \
+            "${security_iteration_interrupt_scans[@]}" \
+            --scan-iterations 2 \
+            --iteration-mode "${security_iteration_interrupt_mode}" \
+            --output-root "${security_iteration_interrupt_root}/output" \
+            --workspace-root "${security_iteration_interrupt_root}/workspace" \
+            --non-interactive \
+            --no-open-html >"${security_iteration_interrupt_root}/stdout" 2>&1 &
+    security_iteration_interrupt_runner=$!
+    for attempt in $(seq 1 120); do
+        [[ "$(find "${security_iteration_interrupt_pids}" -type f | wc -l)" -ge "${security_iteration_interrupt_blocked}" ]] && break
+        kill -0 "${security_iteration_interrupt_runner}" 2>/dev/null || break
+        sleep 0.5
+    done
+    [[ "$(find "${security_iteration_interrupt_pids}" -type f | wc -l)" -ge "${security_iteration_interrupt_blocked}" ]] || {
+        kill "${security_iteration_interrupt_runner}" 2>/dev/null || true
+        cat -- "${security_iteration_interrupt_root}/stdout" >&2
+        fail "The ${security_iteration_interrupt_case} iteration interrupt fixture did not reach its blocked second iterations."
+    }
+    kill -TERM "${security_iteration_interrupt_runner}"
+    set +e
+    wait "${security_iteration_interrupt_runner}"
+    security_iteration_interrupt_exit=$?
+    set -e
+    for security_scan_pid_file in "${security_iteration_interrupt_pids}"/*; do
+        if kill -0 "$(cat -- "${security_scan_pid_file}")" 2>/dev/null; then
+            kill -KILL "$(cat -- "${security_scan_pid_file}")" 2>/dev/null || true
+            fail 'Stopping the runner left a scan iteration worker running.'
+        fi
+    done
+    [[ "${security_iteration_interrupt_exit}" -eq 143 ]] ||
+        fail "Interrupted ${security_iteration_interrupt_case} runner exited ${security_iteration_interrupt_exit}, expected 143."
+    if find "${security_iteration_interrupt_root}/tmp" -mindepth 1 -maxdepth 1 \
+        -name 'rhyolite-*' -print -quit | grep -q .; then
+        fail 'Stopping the runner left a scan iteration runtime home behind.'
+    fi
+    node - "$(
+        find "${security_iteration_interrupt_root}/output" -mindepth 1 -maxdepth 1 -type d | head -n 1
+    )" "${security_iteration_interrupt_case}" <<'JS'
 const fs = require("fs");
 const path = require("path");
-const repository = path.join(process.argv[2], "github--octocat--hello-world");
+const [run, testCase] = process.argv.slice(2);
+const repository = path.join(run, "github--octocat--hello-world");
 const scans = path.join(repository, "security-scans");
 const read = (...parts) => JSON.parse(fs.readFileSync(path.join(scans, ...parts), "utf8"));
 const summary = read("security-scans.json");
-for (const slug of ["a", "b"]) {
+if (testCase !== "per-lane" &&
+    read("briefing-1", "review-state.json").Status !== "Completed") {
+  throw new Error("the completed briefing was not kept");
+}
+// Each lane: [iteration 2 state, completed iterations, stop reason].
+const expected = testCase === "cross-lane-partial" ?
+  {a: ["Interrupted", 1, "interrupted"], b: [null, 1, "interrupted"],
+   c: [null, 0, "iteration-failed"]} :
+  {a: ["Interrupted", 1, "interrupted"], b: ["Interrupted", 1, "interrupted"]};
+for (const [slug, [second, completed, reason]] of Object.entries(expected)) {
   const label = slug.toUpperCase();
   const first = read(`scan-${slug}`, "scan-state.json");
-  const review = read(`scan-${slug}`, "lane-review-1", "review-state.json");
-  const second = read(`scan-${slug}`, "iteration-2", "scan-state.json");
   const lane = read(`scan-${slug}`, "lane-state.json");
-  if (first.Status !== "Completed" || first.Label !== `${label}1` ||
-      review.Status !== "Completed" || second.Status !== "Interrupted" ||
-      second.Label !== `${label}2` || second.FailureClass !== "interrupted" ||
-      lane.StopReason !== "interrupted" || lane.CompletedIterations !== 1 ||
-      fs.existsSync(path.join(scans, `scan-${slug}`, "iteration-2", ".runtime-home"))) {
-    throw new Error(`lane ${label} did not record its interrupted iteration truthfully`);
+  const secondPath = path.join(scans, `scan-${slug}`, "iteration-2");
+  const entry = summary.Scans.find((scan) => scan.Label === label);
+  if (first.Status !== (completed ? "Completed" : "Failed") ||
+      first.Label !== `${label}1` ||
+      lane.StopReason !== reason || lane.CompletedIterations !== completed ||
+      entry?.Lane?.StopReason !== reason ||
+      entry.Lane.CompletedIterations !== completed) {
+    throw new Error(`lane ${label} did not record how it stopped: ${JSON.stringify([lane, entry])}`);
+  }
+  if (second === null) {
+    if (fs.existsSync(secondPath)) {
+      throw new Error(`lane ${label} started an iteration that it should not have`);
+    }
+  } else {
+    const state = read(`scan-${slug}`, "iteration-2", "scan-state.json");
+    if (state.Status !== second || state.Label !== `${label}2` ||
+        state.FailureClass !== "interrupted" ||
+        fs.existsSync(path.join(secondPath, ".runtime-home"))) {
+      throw new Error(`lane ${label} did not record its interrupted iteration truthfully`);
+    }
+  }
+  if (testCase === "per-lane" &&
+      read(`scan-${slug}`, "lane-review-1", "review-state.json").Status !== "Completed") {
+    throw new Error(`lane ${label} lost its lane review`);
   }
 }
-if (summary.Ledger.Status !== "NotReached" ||
-    summary.Scans.some((scan) => scan.Lane?.StopReason !== "interrupted")) {
+if (summary.Ledger.Status !== "NotReached") {
   throw new Error(`unexpected interrupted iterative summary: ${JSON.stringify(summary)}`);
 }
 JS
+done
 
 while IFS= read -r -d '' path; do
     if head -c 3 "${path}" | grep -q $'^\xEF\xBB\xBF'; then

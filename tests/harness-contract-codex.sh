@@ -2345,6 +2345,29 @@ assert_contains "${fixture_root}/codex-launcher-scan-iterations.stderr" \
     'Staged Codex launcher scan iteration rejection'
 [[ ! -e "${codex_launcher_capture}" ]] ||
     fail 'Staged Codex launcher started its controller after rejecting scan iterations.'
+if (
+    cd -- "${codex_launcher_caller}"
+    env -u RHYOLITE_HARNESS -u RHYOLITE_LAUNCHER_HARNESS \
+        HOME="${fixture_root}/codex-launcher-home" \
+        CODEX_HOME="${codex_home}" \
+        FIXTURE_CODEX_KEY='fixture-secret-value' \
+        XDG_STATE_HOME="${codex_launcher_state}" \
+        RHYOLITE_CODEX_LAUNCHER_CAPTURE="${codex_launcher_capture}" \
+        RHYOLITE_CODEX_FAKE_CALLS="${codex_launcher_calls}" \
+        PATH="${codex_fake_bin}:/usr/bin:/bin" \
+        "${codex_launcher_plugin}/bin/rhyolite" \
+        --harness codex \
+        --repo https://github.com/octocat/Hello-World \
+        --iteration-mode cross-lane
+) > "${fixture_root}/codex-launcher-iteration-mode.stdout" \
+    2> "${fixture_root}/codex-launcher-iteration-mode.stderr"; then
+    fail 'Staged Codex launcher accepted cross-lane scan iterations.'
+fi
+assert_contains "${fixture_root}/codex-launcher-iteration-mode.stderr" \
+    'Independent security scans are unavailable for this harness.' \
+    'Staged Codex launcher iteration mode rejection'
+[[ ! -e "${codex_launcher_capture}" ]] ||
+    fail 'Staged Codex launcher started its controller after rejecting an iteration mode.'
 
 # Before any question or model request, the launcher stops when this
 # environment cannot run a Codex review: here another CLI release, then a

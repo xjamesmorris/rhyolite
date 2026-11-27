@@ -4,6 +4,23 @@
 
 ### Added
 
+- Cross-lane iterative scans: `--iteration-mode cross-lane`, with
+  `--scan-iterations 2` or `3`, runs the scan lanes in rounds. After each
+  round, one briefing on the consolidation model reviews every lane's
+  validated reports, verifies their findings in the snapshot, and writes
+  one packet of verified and rejected findings, unexplored areas,
+  hypotheses, and guidance that every lane's next iteration receives
+  identically, with only its own earlier reports. Lanes are therefore less
+  independent after their first round; the default `per-lane` mode keeps
+  each lane's own lane review. A failed briefing stops every lane's
+  iterations while their completed iterations remain evidence, and every
+  lane stops early when a briefing finds the scans exhausted and the round
+  added no finding. The effective plan shows `Iterations.Mode`, the
+  `Briefing` model, and `MaxBriefingSessions`; `security-scans.json` adds
+  `IterationMode` and `Briefings`, and each briefing is kept under
+  `security-scans/briefing-<n>/`. The launcher, the direct runner, and both
+  in-session agents accept the option, and plan approval's `Edit setup`
+  can change it. It is unavailable with OpenAI Codex CLI.
 - Iterative security scans: with two to six scans, `--scan-iterations 2`
   or `3` runs each scan as a lane of up to that many iterations. Every
   iteration is a fresh session on the scan's own model; a later iteration
@@ -24,7 +41,8 @@
   reports yet and are unavailable with OpenAI Codex CLI. A model that the
   provider declines in any scan, iteration, or lane review is now never
   sent another request for that repository, including by a scan that
-  shares the model and starts later.
+  shares the model and starts later. Iterative scans by default require
+  half of the scans, rounded up, so up to half of the lanes may fail.
 - `--mechanical-model MODEL[:EFFORT]` names the model for mechanical work,
   the tool-less confidence edit that repairs a report's confidence
   formatting, for example a faster model than the one writing the report.

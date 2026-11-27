@@ -665,10 +665,15 @@
   The iteration and lane review prompts frame both as untrusted evidence
   that never changes the request's rules, tools, or report contract, and
   every iteration still performs the complete dedicated security pass.
-- A model that the provider declines in any scan, iteration, or lane review
-  is recorded once per repository, and no later scan, iteration, lane
-  review, report writer, or research worker of that repository sends it a
-  request.
+  In cross-lane mode, one briefing reads every lane's validated reports and
+  its packet reaches every lane's next iteration; the runner accepts it
+  only with its exact sections, a scans state, at most 24000 characters,
+  and only finding IDs that some lane reported, and sanitizes it the same
+  way. A lane still never receives another lane's reports.
+- A model that the provider declines in any scan, iteration, lane review,
+  or briefing is recorded once per repository, and no later scan,
+  iteration, lane review, briefing, report writer, or research worker of
+  that repository sends it a request.
 
 ### Provider refusals
 
@@ -729,6 +734,12 @@
   every iteration, the untrusted-evidence framing, and verification in the
   consolidation review limit, but cannot remove, that influence; lanes stay
   isolated from each other, so one poisoned lane cannot steer another.
+  Cross-lane mode deliberately gives up that isolation after the first
+  round: the shared briefing carries what every lane found into every
+  lane's next iteration, so content that misled one lane or the briefing
+  can steer every lane, and agreement between lanes after the first round
+  is weaker evidence; the consolidation request says so. The default
+  per-lane mode keeps lanes independent.
 - A repository can provoke content refusals in some models, which removes
   their scans or moves the report to another approved model. Rhyolite
   discloses every refusal and handover and never weakens the remaining

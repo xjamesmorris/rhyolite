@@ -9,6 +9,8 @@ PROMPT_PATH="${SKILL_ROOT}/review-prompt.txt"
 RESEARCH_PROMPT_PATH="${SKILL_ROOT}/research-prompt.txt"
 SECURITY_SCAN_PROMPT_PATH="${SKILL_ROOT}/security-scan-prompt.txt"
 SECURITY_ITERATION_PROMPT_PATH="${SKILL_ROOT}/security-iteration-prompt.txt"
+SECURITY_CROSS_LANE_ITERATION_PROMPT_PATH="${SKILL_ROOT}/security-cross-lane-iteration-prompt.txt"
+SECURITY_BRIEFING_PROMPT_PATH="${SKILL_ROOT}/security-briefing-prompt.txt"
 SECURITY_LANE_REVIEW_PROMPT_PATH="${SKILL_ROOT}/security-lane-review-prompt.txt"
 CONSOLIDATION_PROMPT_PATH="${SKILL_ROOT}/consolidation-prompt.txt"
 RESEARCH_POLICY_DEFAULT="${SKILL_ROOT}/research-policy.json"
@@ -111,7 +113,14 @@ SECURITY_LEDGER_REQUEST_LIMIT=1
 SECURITY_SCAN_ITERATIONS_INPUT=""
 SECURITY_SCAN_ITERATIONS=1
 SECURITY_SCAN_ITERATION_LIMIT=3
+# per-lane: a lane review per lane between its iterations. cross-lane: after
+# each round of iterations, one briefing reviews every lane's work and gives
+# every lane the identical packet for its next iteration.
+SECURITY_ITERATION_MODE_INPUT=""
 SECURITY_ITERATION_MODE='per-lane'
+SECURITY_BRIEFING_PROTOCOL='RHYOLITE_SECURITY_BRIEFING_V1'
+SECURITY_BRIEFING_PACKET_PROTOCOL='RHYOLITE_SECURITY_BRIEFING_PACKET_V1'
+SECURITY_BRIEFING_PACKET_CHARACTER_LIMIT=24000
 SECURITY_ITERATION_PROTOCOL='RHYOLITE_SECURITY_SCAN_ITERATION_V1'
 SECURITY_LANE_REVIEW_PROTOCOL='RHYOLITE_SECURITY_LANE_REVIEW_V1'
 SECURITY_ITERATION_PACKET_PROTOCOL='RHYOLITE_SECURITY_ITERATION_PACKET_V1'
@@ -252,6 +261,10 @@ Options:
                                    later iteration is a fresh session that
                                    starts from its own scan's earlier
                                    reports and a lane review packet
+  --iteration-mode MODE|default    per-lane (default): a lane review per scan
+                                   between its iterations; cross-lane: one
+                                   briefing of every scan's work after each
+                                   round, given identically to every scan
   --consolidation-model MODEL[:EFFORT]|default
                                    Model that consolidates the scans and writes
                                    the canonical report (default: --model)
@@ -260,7 +273,8 @@ Options:
                                    tool-less report-repair confidence edit
                                    (default: the model writing the report)
   --min-successful-scans N|default Scans that must succeed before consolidation
-                                   (default: 2 of 3 or 4 scans, 3 of 5 or 6,
+                                   (default: half the scans, rounded up, with
+                                   three or more scans or with iterations;
                                    otherwise every scan)
   --reuse-scans RUN_FOLDER         Reuse the validated reports of completed
                                    scans from an earlier run output folder of
@@ -2070,25 +2084,59 @@ security_scans_json() {
 }
 
 # The approval-bound iteration policy. A lane is one scan and all of its
-# iterations; a lane review runs on the consolidation model between them.
+# iterations. Per-lane mode runs a lane review on the consolidation model
+# between a lane's iterations; cross-lane mode runs one briefing of every
+# lane's work after each round and gives every lane the identical packet.
 security_scan_iterations_json() {
+    local relaunches=$((1 + SECURITY_SCAN_RELAUNCH_LIMIT))
+    local reviewer lane_review='null' briefing='null'
+    local carried='own-lane-validated-reports-and-packet'
+    local early='lane-review-exhausted-and-no-new-finding'
+
     if ((SECURITY_SCAN_ITERATIONS == 1)); then
         printf '{"Count":1,"Mode":"single"}'
         return 0
     fi
-    printf '{"Count":%s,"Mode":"%s","SessionPolicy":"fresh-session-per-iteration","Protocol":"%s","CarriedEvidence":"own-lane-validated-reports-and-packet","FindingIds":"<scan><iteration>-<number>","EarlyStop":"lane-review-exhausted-and-no-new-finding","LaneReview":{"Protocol":"%s","PacketProtocol":"%s","Model":"%s","ReasoningEffort":"%s","ModelCatalogMembership":"%s","Tools":"read-only-snapshot","PacketCharacterLimit":%s,"RelaunchLimit":%s,"OnFailure":"lane-stops-iterating"},"MaxScanSessions":%s,"MaxLaneReviewSessions":%s}' \
+    reviewer="$(
+        printf '"Model":"%s","ReasoningEffort":"%s","ModelCatalogMembership":"%s","Tools":"read-only-snapshot"' \
+            "$(json_escape "${CONSOLIDATION_MODEL}")" \
+            "$(json_escape "${CONSOLIDATION_REASONING_EFFORT}")" \
+            "$(json_escape "${CONSOLIDATION_MODEL_CATALOG_MEMBERSHIP}")"
+    )"
+    if [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
+        carried='own-lane-validated-reports-and-shared-briefing'
+        early='briefing-exhausted-and-no-new-finding-in-the-round'
+        briefing="$(
+            printf '{"Protocol":"%s","PacketProtocol":"%s",%s,"PacketCharacterLimit":%s,"RelaunchLimit":%s,"OnFailure":"every-scan-stops-iterating"}' \
+                "${SECURITY_BRIEFING_PROTOCOL}" \
+                "${SECURITY_BRIEFING_PACKET_PROTOCOL}" "${reviewer}" \
+                "${SECURITY_BRIEFING_PACKET_CHARACTER_LIMIT}" \
+                "${SECURITY_SCAN_RELAUNCH_LIMIT}"
+        )"
+    else
+        lane_review="$(
+            printf '{"Protocol":"%s","PacketProtocol":"%s",%s,"PacketCharacterLimit":%s,"RelaunchLimit":%s,"OnFailure":"lane-stops-iterating"}' \
+                "${SECURITY_LANE_REVIEW_PROTOCOL}" \
+                "${SECURITY_ITERATION_PACKET_PROTOCOL}" "${reviewer}" \
+                "${SECURITY_ITERATION_PACKET_CHARACTER_LIMIT}" \
+                "${SECURITY_SCAN_RELAUNCH_LIMIT}"
+        )"
+    fi
+    printf '{"Count":%s,"Mode":"%s","SessionPolicy":"fresh-session-per-iteration","Protocol":"%s","CarriedEvidence":"%s","FindingIds":"<scan><iteration>-<number>","EarlyStop":"%s","LaneReview":%s,"Briefing":%s,"MaxScanSessions":%s,"MaxLaneReviewSessions":%s,"MaxBriefingSessions":%s}' \
         "${SECURITY_SCAN_ITERATIONS}" \
         "${SECURITY_ITERATION_MODE}" \
         "${SECURITY_ITERATION_PROTOCOL}" \
-        "${SECURITY_LANE_REVIEW_PROTOCOL}" \
-        "${SECURITY_ITERATION_PACKET_PROTOCOL}" \
-        "$(json_escape "${CONSOLIDATION_MODEL}")" \
-        "$(json_escape "${CONSOLIDATION_REASONING_EFFORT}")" \
-        "$(json_escape "${CONSOLIDATION_MODEL_CATALOG_MEMBERSHIP}")" \
-        "${SECURITY_ITERATION_PACKET_CHARACTER_LIMIT}" \
-        "${SECURITY_SCAN_RELAUNCH_LIMIT}" \
-        "$((SECURITY_SCAN_COUNT * SECURITY_SCAN_ITERATIONS * (1 + SECURITY_SCAN_RELAUNCH_LIMIT)))" \
-        "$((SECURITY_SCAN_COUNT * (SECURITY_SCAN_ITERATIONS - 1) * (1 + SECURITY_SCAN_RELAUNCH_LIMIT)))"
+        "${carried}" "${early}" "${lane_review}" "${briefing}" \
+        "$((SECURITY_SCAN_COUNT * SECURITY_SCAN_ITERATIONS * relaunches))" \
+        "$(
+            [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]] && printf 0 ||
+                printf '%s' "$((SECURITY_SCAN_COUNT * (SECURITY_SCAN_ITERATIONS - 1) * relaunches))"
+        )" \
+        "$(
+            [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]] &&
+                printf '%s' "$(((SECURITY_SCAN_ITERATIONS - 1) * relaunches))" ||
+                printf 0
+        )"
 }
 
 # Scans that may run at the same time for one repository.
@@ -2188,9 +2236,25 @@ security_scans_text() {
     fi
     printf '  %-18s %s (throttle x concurrent scans)\n' 'Max model workers:' \
         "$((THROTTLE_LIMIT * $(security_scan_max_concurrent)))"
-    if ((SECURITY_SCAN_ITERATIONS > 1)); then
-        printf '  %-18s %s per scan (%s); each iteration is a fresh session that sees only its own scan'"'"'s earlier validated reports and packet\n' \
-            'Iterations:' "${SECURITY_SCAN_ITERATIONS}" "${SECURITY_ITERATION_MODE}"
+    if ((SECURITY_SCAN_ITERATIONS > 1)) &&
+        [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
+        printf '  %-18s %s per scan (cross-lane); each iteration is a fresh session that sees its own scan'"'"'s earlier validated reports and the shared briefing\n' \
+            'Iterations:' "${SECURITY_SCAN_ITERATIONS}"
+        printf '  %-18s %s at %s after each round but the last reviews every scan'"'"'s work in the snapshot and writes one briefing that every scan receives identically, so scans stop being independent after their first iteration; a failed briefing stops every scan'"'"'s iterations\n' \
+            'Briefing:' "${CONSOLIDATION_MODEL}" \
+            "${CONSOLIDATION_REASONING_EFFORT}"
+        printf '  %-18s %s\n' 'Early stop:' \
+            "every scan stops iterating when a briefing finds the scans exhausted and the round added no finding"
+        printf '  %-18s %s scan iterations and %s briefings per repository, then 1 consolidation review; with at most %s fresh relaunch each, up to %s scan sessions and %s briefing sessions; AI credit use grows with each session\n' \
+            'Model sessions:' \
+            "$((SECURITY_SCAN_COUNT * SECURITY_SCAN_ITERATIONS))" \
+            "$((SECURITY_SCAN_ITERATIONS - 1))" \
+            "${SECURITY_SCAN_RELAUNCH_LIMIT}" \
+            "$((SECURITY_SCAN_COUNT * SECURITY_SCAN_ITERATIONS * (1 + SECURITY_SCAN_RELAUNCH_LIMIT)))" \
+            "$(((SECURITY_SCAN_ITERATIONS - 1) * (1 + SECURITY_SCAN_RELAUNCH_LIMIT)))"
+    elif ((SECURITY_SCAN_ITERATIONS > 1)); then
+        printf '  %-18s %s per scan (per-lane); each iteration is a fresh session that sees only its own scan'"'"'s earlier validated reports and packet\n' \
+            'Iterations:' "${SECURITY_SCAN_ITERATIONS}"
         printf '  %-18s %s at %s after each iteration but the last verifies that scan'"'"'s findings in the snapshot and writes its packet; a failed review stops that scan'"'"'s iterations\n' \
             'Lane review:' "${CONSOLIDATION_MODEL}" \
             "${CONSOLIDATION_REASONING_EFFORT}"
@@ -2934,6 +2998,11 @@ while (($# > 0)); do
         --scan-iterations)
             require_value "$1" "${2-}"
             SECURITY_SCAN_ITERATIONS_INPUT="$2"
+            shift 2
+            ;;
+        --iteration-mode)
+            require_value "$1" "${2-}"
+            SECURITY_ITERATION_MODE_INPUT="$2"
             shift 2
             ;;
         --reuse-scans)
@@ -4027,12 +4096,53 @@ if [[ -n "${MECHANICAL_MODEL_SPEC}" &&
     MECHANICAL_REASONING_EFFORT="${RESOLVED_SECURITY_EFFORT}"
     MECHANICAL_MODEL_CATALOG_MEMBERSHIP="${RESOLVED_SECURITY_MEMBERSHIP}"
 fi
+case "${SECURITY_SCAN_ITERATIONS_INPUT}" in
+    ''|default) SECURITY_SCAN_ITERATIONS=1 ;;
+    [1-3]) SECURITY_SCAN_ITERATIONS="${SECURITY_SCAN_ITERATIONS_INPUT}" ;;
+    *)
+        security_scan_usage_error \
+            'The security scan iteration count is invalid.' \
+            "--scan-iterations must be 1 through ${SECURITY_SCAN_ITERATION_LIMIT}, or default: ${SECURITY_SCAN_ITERATIONS_INPUT}" \
+            "Choose 1 through ${SECURITY_SCAN_ITERATION_LIMIT} iterations per security scan."
+        ;;
+esac
+if ((SECURITY_SCAN_ITERATIONS > 1 && SECURITY_SCAN_COUNT == 1)); then
+    security_scan_usage_error \
+        'Iterative security scans require multiple security scans.' \
+        'With one security scan the review worker performs the integrated security pass, so no scan can iterate.' \
+        'Pass --security-scans 2 through 6 with --scan-iterations, or remove --scan-iterations.'
+fi
+# Reused reports cannot yet seed or replace scan iterations.
+if ((SECURITY_SCAN_ITERATIONS > 1)) && [[ -n "${REUSE_SCANS_INPUT}" ]]; then
+    security_scan_usage_error \
+        'Reusing security scans is not available with iterative scans.' \
+        "An earlier run's scan reports cannot seed or replace scan iterations." \
+        'Remove --reuse-scans, or run one iteration per scan.'
+fi
+case "${SECURITY_ITERATION_MODE_INPUT}" in
+    ''|default|per-lane) SECURITY_ITERATION_MODE='per-lane' ;;
+    cross-lane) SECURITY_ITERATION_MODE='cross-lane' ;;
+    *)
+        security_scan_usage_error \
+            'The security scan iteration mode is invalid.' \
+            "--iteration-mode must be per-lane, cross-lane, or default: ${SECURITY_ITERATION_MODE_INPUT}" \
+            'Choose per-lane for a lane review per scan, or cross-lane for one shared briefing per round.'
+        ;;
+esac
+if [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]] &&
+    ((SECURITY_SCAN_ITERATIONS == 1)); then
+    security_scan_usage_error \
+        'Cross-lane iteration mode requires iterative security scans.' \
+        'With one iteration per scan there is no later round for a shared briefing to guide.' \
+        'Pass --scan-iterations 2 or 3 with --iteration-mode cross-lane, or remove --iteration-mode.'
+fi
 case "${MIN_SUCCESSFUL_SCANS_INPUT}" in
     ''|default)
         # One or two scans require every scan; three or more require half of
-        # the scans, rounded up: 2 of 3 or 4, 3 of 5 or 6.
+        # the scans, rounded up: 2 of 3 or 4, 3 of 5 or 6. Iterative lanes
+        # tolerate up to half of the lanes failing, so two lanes need one.
         MIN_SUCCESSFUL_SCANS="${SECURITY_SCAN_COUNT}"
-        if ((SECURITY_SCAN_COUNT >= 3)); then
+        if ((SECURITY_SCAN_COUNT >= 3 || SECURITY_SCAN_ITERATIONS > 1)); then
             MIN_SUCCESSFUL_SCANS=$(((SECURITY_SCAN_COUNT + 1) / 2))
         fi
         ;;
@@ -4062,29 +4172,6 @@ case "${SECURITY_SCAN_CONCURRENCY_INPUT}" in
             'Choose how many security scans may run at the same time, from 1 through 6.'
         ;;
 esac
-case "${SECURITY_SCAN_ITERATIONS_INPUT}" in
-    ''|default) SECURITY_SCAN_ITERATIONS=1 ;;
-    [1-3]) SECURITY_SCAN_ITERATIONS="${SECURITY_SCAN_ITERATIONS_INPUT}" ;;
-    *)
-        security_scan_usage_error \
-            'The security scan iteration count is invalid.' \
-            "--scan-iterations must be 1 through ${SECURITY_SCAN_ITERATION_LIMIT}, or default: ${SECURITY_SCAN_ITERATIONS_INPUT}" \
-            "Choose 1 through ${SECURITY_SCAN_ITERATION_LIMIT} iterations per security scan."
-        ;;
-esac
-if ((SECURITY_SCAN_ITERATIONS > 1 && SECURITY_SCAN_COUNT == 1)); then
-    security_scan_usage_error \
-        'Iterative security scans require multiple security scans.' \
-        'With one security scan the review worker performs the integrated security pass, so no scan can iterate.' \
-        'Pass --security-scans 2 through 6 with --scan-iterations, or remove --scan-iterations.'
-fi
-# Reused reports cannot yet seed or replace scan iterations.
-if ((SECURITY_SCAN_ITERATIONS > 1)) && [[ -n "${REUSE_SCANS_INPUT}" ]]; then
-    security_scan_usage_error \
-        'Reusing security scans is not available with iterative scans.' \
-        "An earlier run's scan reports cannot seed or replace scan iterations." \
-        'Remove --reuse-scans, or run one iteration per scan.'
-fi
 
 if [[ "${RESEARCH_PROVIDER}" != 'local-broker' ]]; then
     printf 'Research provider is not registered: %s\n' \
@@ -6916,7 +7003,10 @@ security_scan_interrupted() {
     security_scan_cleanup_home || true
     preserve_interrupted_scan_output "${scan_directory}" "${scan_label}" \
         2>/dev/null || true
-    if ((SECURITY_SCAN_ITERATIONS > 1)) && [[ -n "${lane_directory-}" ]]; then
+    # A per-lane lane owns its lane state; in cross-lane mode the repository
+    # process owns it, and the summary reads an interrupted lane from its
+    # iteration states.
+    if ((SECURITY_SCAN_ITERATIONS > 1 && ${lane_state_owner:-0})); then
         write_security_lane_state "${completed:-0}" interrupted \
             "${total_findings:-0}" 2>/dev/null || true
     fi
@@ -7062,6 +7152,12 @@ security_scan_failure_text() {
             ;;
         invalid-packet)
             printf 'the lane review packet did not satisfy the packet contract'
+            ;;
+        missing-briefing)
+            printf 'the briefing returned no complete RHYOLITE_SECURITY_BRIEFING_PACKET_V1 packet'
+            ;;
+        invalid-briefing)
+            printf 'the briefing packet did not satisfy the packet contract'
             ;;
         harness)
             printf 'the harness could not prepare, verify, or clean up the scan session'
@@ -7649,6 +7745,8 @@ security_lane_bind_review() {
     scan_state="${scan_directory}/review-state.json"
     scan_report="${scan_directory}/packet.txt"
     scan_reply_kind='packet'
+    scan_packet_kind='lane'
+    scan_packet_ids_path="${lane_ids_path}"
     security_scan_bind_paths
 }
 
@@ -7779,28 +7877,43 @@ run_security_scan_iteration() {
     done
 }
 
-# Validate the RHYOLITE_SECURITY_ITERATION_PACKET_V1 packet in the first
-# candidate file that holds a valid one, write the packet to <output>, and
-# print the lane state; otherwise print the first candidate's diagnostic and
-# return 1. A packet may name only this lane's finding IDs.
-#   validate_security_iteration_packet <output> <lane-ids> <candidate>...
+# Validate the packet of one kind in the first candidate file that holds a
+# valid one, write the packet to <output>, and print its state; otherwise
+# print the first candidate's diagnostic and return 1. A lane packet
+# (RHYOLITE_SECURITY_ITERATION_PACKET_V1) may name only its own lane's
+# finding IDs; a briefing packet (RHYOLITE_SECURITY_BRIEFING_PACKET_V1) may
+# name any scan's finding IDs so far.
+#   validate_security_iteration_packet <lane|briefing> <output> <ids>
+#       <candidate>...
 validate_security_iteration_packet() {
-    python3 - "${SECURITY_ITERATION_PACKET_CHARACTER_LIMIT}" "$@" <<'PY'
+    python3 - "${SECURITY_ITERATION_PACKET_CHARACTER_LIMIT}" \
+        "${SECURITY_BRIEFING_PACKET_CHARACTER_LIMIT}" "$@" <<'PY'
 import re
 import sys
 
-limit = int(sys.argv[1])
-output_path, ids_path = sys.argv[2:4]
-candidates = sys.argv[4:]
-START = "RHYOLITE_SECURITY_ITERATION_PACKET_V1"
-END = "END_RHYOLITE_SECURITY_ITERATION_PACKET_V1"
-MISSING = "The reply does not contain a RHYOLITE_SECURITY_ITERATION_PACKET_V1 packet."
-SECTIONS = ["VERIFIED FINDINGS", "REJECTED FINDINGS", "UNEXPLORED AREAS",
-            "HYPOTHESES TO TEST", "GUIDANCE FOR THE NEXT ITERATION"]
+lane_limit, briefing_limit, kind, output_path, ids_path = sys.argv[1:6]
+candidates = sys.argv[6:]
+COMMON = ["VERIFIED FINDINGS", "REJECTED FINDINGS", "UNEXPLORED AREAS",
+          "HYPOTHESES TO TEST"]
+if kind == "briefing":
+    MARKER = "RHYOLITE_SECURITY_BRIEFING_PACKET_V1"
+    STATE_LABEL = "SCANS STATE"
+    SECTIONS = COMMON + ["GUIDANCE FOR EVERY SCAN"]
+    limit = int(briefing_limit)
+    FOREIGN = "The briefing names a finding ID that no scan reported: {}."
+else:
+    MARKER = "RHYOLITE_SECURITY_ITERATION_PACKET_V1"
+    STATE_LABEL = "LANE STATE"
+    SECTIONS = COMMON + ["GUIDANCE FOR THE NEXT ITERATION"]
+    limit = int(lane_limit)
+    FOREIGN = "The packet names a finding ID that is not from this scan: {}."
+START = MARKER
+END = "END_" + MARKER
+MISSING = f"The reply does not contain a {MARKER} packet."
 STATES = ("productive", "slowing", "exhausted")
 DELIMITER = re.compile(r"^={80,}$")
 IDENTIFIER = re.compile(r"\b[A-F][1-9]-[0-9]{1,3}\b")
-STATE = re.compile(r"LANE STATE:\s*([A-Za-z]+)\.?")
+STATE = re.compile(STATE_LABEL + r":\s*([A-Za-z]+)\.?")
 
 
 def clean(value):
@@ -7823,7 +7936,7 @@ def check(path):
     start = starts[-1]
     ends = [i for i in range(start + 1, len(lines)) if clean(lines[i]) == END]
     if not ends:
-        return None, "The packet has no END_RHYOLITE_SECURITY_ITERATION_PACKET_V1 line after its start."
+        return None, f"The packet has no {END} line after its start."
     body = [line.rstrip() for line in lines[start + 1:ends[0]]]
     packet = "\n".join([START] + body + [END]) + "\n"
     if len(packet) > limit:
@@ -7833,7 +7946,10 @@ def check(path):
         return None, "The packet is empty."
     state = STATE.fullmatch(clean(body[filled[0]]))
     if not state or state.group(1).lower() not in STATES:
-        return None, "The packet must begin with LANE STATE: productive, slowing, or exhausted."
+        return None, f"The packet must begin with {STATE_LABEL}: productive, slowing, or exhausted."
+    # The trusted runner reads the state back from the accepted packet, so
+    # the packet keeps its state line in one canonical form.
+    body[filled[0]] = f"{STATE_LABEL}: {state.group(1).lower()}"
     positions = []
     for section in SECTIONS:
         found = [i for i, line in enumerate(body) if clean(line) == section]
@@ -7853,7 +7969,10 @@ def check(path):
             return None, "The packet contains a Markdown table line."
         for identifier in IDENTIFIER.findall(line):
             if identifier not in allowed:
-                return None, f"The packet names a finding ID that is not from this scan: {identifier}."
+                return None, FOREIGN.format(identifier)
+    packet = "\n".join([START] + body + [END]) + "\n"
+    if len(packet) > limit:
+        return None, f"The packet has {len(packet)} characters; the limit is {limit}."
     return (state.group(1).lower(), packet), ""
 
 
@@ -7882,7 +8001,8 @@ security_lane_review_accept_packet() {
 
     rm -f -- "${scan_report}"
     if result="$(
-        validate_security_iteration_packet "${scan_report}" "${lane_ids_path}" \
+        validate_security_iteration_packet "${scan_packet_kind:-lane}" \
+            "${scan_report}" "${scan_packet_ids_path}" \
             "${reply}" "${scan_timeline}"
     )"; then
         chmod 600 -- "${scan_report}"
@@ -7897,9 +8017,15 @@ security_lane_review_accept_packet() {
     SCAN_ATTEMPT_PROBLEM='invalid-packet'
     [[ "${result}" != 'The reply does not contain'* ]] ||
         SCAN_ATTEMPT_PROBLEM='missing-packet'
+    if [[ "${scan_packet_kind:-lane}" == briefing ]]; then
+        SCAN_ATTEMPT_PROBLEM="${SCAN_ATTEMPT_PROBLEM/packet/briefing}"
+        printf 'Briefing packet validation failed: %s\n' "${result}" \
+            >> "${scan_error}"
+    else
+        printf 'Lane review packet validation failed: %s\n' "${result}" \
+            >> "${scan_error}"
+    fi
     SCAN_ATTEMPT_DIAGNOSTIC="${result}"
-    printf 'Lane review packet validation failed: %s\n' "${result}" \
-        >> "${scan_error}"
     return 1
 }
 
@@ -7947,20 +8073,26 @@ render_security_lane_review_request() {
 
 # Prepare iteration <n> of this lane: its folder and its request, which is
 # the identical scan request plus the iteration addendum with only this
-# lane's earlier validated reports and its latest lane review packet.
+# lane's earlier validated reports and the packet for this iteration: its
+# own latest lane review packet, or in cross-lane mode the shared briefing.
 security_lane_prepare_iteration() {
     local iteration="$1"
     local directory="${lane_directory}/iteration-${iteration}"
     local reports="${directory}/earlier-reports.txt"
+    local template="${SECURITY_ITERATION_PROMPT_PATH}"
+    local packet="${lane_directory}/lane-review-$((iteration - 1))/packet.txt"
 
+    if [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
+        template="${SECURITY_CROSS_LANE_ITERATION_PROMPT_PATH}"
+        packet="${SECURITY_SCANS_DIRECTORY}/briefing-$((iteration - 1))/packet.txt"
+    fi
     mkdir -m 700 -- "${directory}" || return 1
     security_lane_write_reports $((iteration - 1)) > "${reports}" || return 1
     chmod 600 -- "${reports}" || return 1
-    python3 - "${SECURITY_ITERATION_PROMPT_PATH}" \
+    python3 - "${template}" \
         "${SECURITY_SCAN_REQUEST_PATH}" "${directory}/request.txt" \
         "${iteration}" "${SECURITY_SCAN_ITERATIONS}" "${lane_label}" \
-        "${reports}" \
-        "${lane_directory}/lane-review-$((iteration - 1))/packet.txt" <<'PY' ||
+        "${reports}" "${packet}" <<'PY' ||
 import re
 import sys
 
@@ -7993,14 +8125,117 @@ PY
     chmod 600 -- "${directory}/request.txt"
 }
 
-# Run the lane review after one completed iteration with the scan relaunch
-# policy. Returns 0 with LANE_REVIEW_STATE set and the validated packet in the
-# bound packet file, 2 when the model provider declined the model, and 1 for
-# every other failure. A lane review never fails the lane: its scan only
-# stops iterating.
+# The shared attempt loop of a lane review or a cross-lane briefing, bound
+# like a scan iteration, with the scan relaunch policy. Returns 0 with
+# LANE_REVIEW_STATE set and the validated packet in the bound packet file, 2
+# when the model provider declined the model, and 1 for every other failure.
+#   run_security_review_loop <progress-noun> <what> <consequence>
+#       <refusal-phase> <state-noun>
+run_security_review_loop() {
+    local noun="$1"
+    local what="$2"
+    local consequence="$3"
+    local phase="$4"
+    local state_noun="$5"
+    local failure_class diagnostic
+
+    if security_scan_model_declined "${MODEL}"; then
+        diagnostic="the model provider declined this model for another security scan session of this repository, so the ${what} was skipped without sending a request"
+        printf '%s was skipped: %s.\n' "${noun^}" "${diagnostic}" \
+            >> "${scan_error}"
+        write_security_scan_state "${scan_state}" "${scan_label}" \
+            "${MODEL}" "${REASONING_EFFORT}" Refused 0 0 '' \
+            "${scan_started_at}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            provider-refusal "${diagnostic}"
+        scan_state_final=1
+        review_progress "${scan_subject}" 'security-scan' \
+            "${noun} skipped; the model provider declined ${MODEL} for another scan session, so ${consequence}"
+        return 2
+    fi
+    while :; do
+        run_security_scan_attempt
+        if ((SCAN_ATTEMPT_EXIT == 0)); then
+            write_security_scan_state "${scan_state}" "${scan_label}" \
+                "${MODEL}" "${REASONING_EFFORT}" Completed 0 \
+                "${scan_attempt}" "${scan_session_id}" "${scan_started_at}" \
+                "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '' '' NotNeeded \
+                "${SCAN_ATTEMPT_COMPACTIONS}"
+            scan_state_final=1
+            review_progress "${scan_subject}" 'security-scan' \
+                "${noun} completed; ${state_noun} ${LANE_REVIEW_STATE}"
+            return 0
+        fi
+        failure_class="$(
+            security_scan_failure_class "${scan_error}" \
+                "${SCAN_ATTEMPT_WORKER_STATUS}" "${SCAN_ATTEMPT_OUTCOME}" \
+                "${SCAN_ATTEMPT_PROBLEM}"
+        )"
+        if [[ "${failure_class}" == provider-refusal ]]; then
+            diagnostic="the model provider declined the ${what} request (content refusal), so ${consequence}, and that model is not used again for this repository"
+            printf '%s was declined: %s.\n' "${noun^}" "${diagnostic}" \
+                >> "${scan_error}"
+            record_provider_refusal "${scan_directory}/refusal.jsonl" \
+                "${phase}" "${scan_label}" "${MODEL}" \
+                "${REASONING_EFFORT}" "${scan_session_id}" \
+                "${scan_directory}/outcome.json" 2>> "${scan_error}" || true
+            security_scan_record_declined_model "${MODEL}" \
+                2>> "${scan_error}" || true
+            write_security_scan_state "${scan_state}" "${scan_label}" \
+                "${MODEL}" "${REASONING_EFFORT}" Refused 0 "${scan_attempt}" \
+                "${scan_session_id}" "${scan_started_at}" \
+                "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${failure_class}" \
+                "${diagnostic}" NotNeeded "${SCAN_ATTEMPT_COMPACTIONS}"
+            scan_state_final=1
+            review_progress "${scan_subject}" 'security-scan' \
+                "${noun} declined by the model provider on ${MODEL}; ${consequence}"
+            return 2
+        fi
+        if [[ "${failure_class}" == model-service ||
+            "${failure_class}" == fallback-blocked ]] &&
+            ((scan_attempt <= SECURITY_SCAN_RELAUNCH_LIMIT)); then
+            # A model that the provider declined for another session of this
+            # repository meanwhile is never relaunched.
+            if security_scan_model_declined "${MODEL}"; then
+                diagnostic="the ${what} ended with a transient failure (${failure_class}) and was not relaunched, because the model provider declined this model for another security scan session of this repository"
+                printf '%s was not relaunched: %s.\n' "${noun^}" \
+                    "${diagnostic}" >> "${scan_error}"
+                write_security_scan_state "${scan_state}" "${scan_label}" \
+                    "${MODEL}" "${REASONING_EFFORT}" Refused 0 \
+                    "${scan_attempt}" "${scan_session_id}" \
+                    "${scan_started_at}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                    provider-refusal "${diagnostic}" NotNeeded \
+                    "${SCAN_ATTEMPT_COMPACTIONS}"
+                scan_state_final=1
+                review_progress "${scan_subject}" 'security-scan' \
+                    "${noun} not relaunched; the model provider declined ${MODEL} for another scan session, so ${consequence}"
+                return 2
+            fi
+            if security_scan_archive_attempt; then
+                review_progress "${scan_subject}" 'security-scan' \
+                    "${noun} attempt ${scan_attempt} ended with ${failure_class}; relaunching with a fresh session"
+                sleep "${WORKER_RECOVERY_RETRY_DELAY_SECONDS}"
+                scan_attempt=$((scan_attempt + 1))
+                continue
+            fi
+        fi
+        diagnostic="$(security_scan_failure_text "${failure_class}")"
+        printf '%s failed: %s.\n' "${noun^}" "${diagnostic}" >> "${scan_error}"
+        write_security_scan_state "${scan_state}" "${scan_label}" \
+            "${MODEL}" "${REASONING_EFFORT}" Failed 0 "${scan_attempt}" \
+            "${scan_session_id}" "${scan_started_at}" \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${failure_class}" \
+            "${diagnostic}" NotNeeded "${SCAN_ATTEMPT_COMPACTIONS}"
+        scan_state_final=1
+        review_progress "${scan_subject}" 'security-scan' \
+            "${noun} failed; ${diagnostic}; ${consequence}"
+        return 1
+    done
+}
+
+# Run the lane review after one completed iteration. A lane review never
+# fails the lane: its scan only stops iterating.
 run_security_lane_review() {
     local iteration="$1"
-    local failure_class diagnostic refusal_outcome
 
     security_lane_bind_review "${iteration}"
     LANE_REVIEW_STATE=''
@@ -8014,104 +8249,105 @@ run_security_lane_review() {
         scan_state_final=1
         return 1
     fi
-    if security_scan_model_declined "${MODEL}"; then
-        diagnostic='the model provider declined this model for another security scan session of this repository, so the lane review was skipped without sending a request'
-        printf 'Security scan %s was skipped: %s.\n' "${scan_label}" \
-            "${diagnostic}" >> "${scan_error}"
-        write_security_scan_state "${scan_state}" "${scan_label}" \
-            "${MODEL}" "${REASONING_EFFORT}" Refused 0 0 '' \
-            "${scan_started_at}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            provider-refusal "${diagnostic}"
+    run_security_review_loop \
+        "scan ${lane_label} lane review after iteration ${iteration}" \
+        'lane review' 'the scan stops iterating' security-lane-review \
+        'lane state'
+}
+
+# Bind the scan helpers to the cross-lane briefing after one round, which
+# runs on the consolidation model in briefing-<n>/ and returns one packet
+# that may name any scan's findings.
+security_bind_briefing() {
+    local round="$1"
+
+    MODEL="${CONSOLIDATION_MODEL}"
+    REASONING_EFFORT="${CONSOLIDATION_REASONING_EFFORT}"
+    scan_directory="${SECURITY_SCANS_DIRECTORY}/briefing-${round}"
+    scan_label="round ${round} briefing"
+    scan_session_tag="br${round}-"
+    scan_request_path="${scan_directory}/request.txt"
+    scan_state="${scan_directory}/review-state.json"
+    scan_report="${scan_directory}/packet.txt"
+    scan_reply_kind='packet'
+    scan_packet_kind='briefing'
+    scan_packet_ids_path="${scan_directory}/finding-ids.txt"
+    security_scan_bind_paths
+}
+
+# The briefing request: the rendered briefing prompt, which ends with the
+# line `Scan reports to review:`, then every scan's validated evidence so
+# far, and the list of their finding IDs that the briefing may name.
+render_security_briefing_request() {
+    local round="$1"
+    local index slug label iteration evidence ids
+
+    : > "${scan_packet_ids_path}" || return 1
+    {
+        cat -- "${SECURITY_BRIEFING_REQUEST_PATH}" || return 1
+        for index in "${!SECURITY_SCAN_MODELS[@]}"; do
+            label="$(security_scan_label "${index}")"
+            slug="$(security_scan_slug "${index}")"
+            for ((iteration = 1; iteration <= round; iteration++)); do
+                evidence="${SECURITY_SCANS_DIRECTORY}/scan-${slug}/lane-evidence/iteration-${iteration}.txt"
+                [[ -f "${evidence}" && ! -L "${evidence}" ]] || continue
+                printf '\nScan %s iteration %s report:\n' "${label}" "${iteration}"
+                cat -- "${evidence}" || return 1
+            done
+            ids="${SECURITY_SCANS_DIRECTORY}/scan-${slug}/lane-finding-ids.txt"
+            if [[ -f "${ids}" && ! -L "${ids}" ]]; then
+                cat -- "${ids}" >> "${scan_packet_ids_path}" || return 1
+            fi
+        done
+    } > "${scan_request_path}" &&
+        chmod 600 -- "${scan_request_path}" "${scan_packet_ids_path}"
+}
+
+# Run the cross-lane briefing after one round as a background subshell of
+# the repository process, with its own session and runtime home. A failed
+# briefing stops every scan's iterations; it never fails a lane.
+run_security_briefing() {
+    local round="$1"
+    local MODEL="${CONSOLIDATION_MODEL}"
+    local REASONING_EFFORT="${CONSOLIDATION_REASONING_EFFORT}"
+    local scan_label='' scan_slug='briefing' scan_directory=''
+    local scan_error='' scan_state='' scan_timeline='' scan_transcript=''
+    local scan_report='' scan_agent_state=''
+    local scan_subject="${slug}/briefing"
+    local scan_request_path='' scan_session_tag='' scan_reply_kind='packet'
+    local scan_packet_kind='briefing' scan_packet_ids_path=''
+    local scan_started_at='' scan_session_id='' scan_attempt=1
+    local scan_state_final=1
+    local runtime_harness_home='' scan_lock=''
+    local RHYOLITE_ACTIVE_CHILD_PID=''
+    local SCAN_ATTEMPT_EXIT=1 SCAN_ATTEMPT_WORKER_STATUS=1
+    local SCAN_ATTEMPT_OUTCOME='unknown' SCAN_ATTEMPT_PROBLEM=''
+    local SCAN_ATTEMPT_COUNT=0 SCAN_ATTEMPT_DIAGNOSTIC=''
+    local SCAN_ATTEMPT_REPORT_REQUEST='NotReached' SCAN_ATTEMPT_COMPACTIONS=0
+    local LANE_REVIEW_STATE=''
+
+    set +e
+    trap 'security_scan_interrupted' INT TERM HUP
+    trap 'security_scan_cleanup_home >/dev/null 2>&1 || true' EXIT
+    security_bind_briefing "${round}"
+    if ! {
+        mkdir -m 700 -- "${scan_directory}" &&
+            render_security_briefing_request "${round}"
+    } 2>> "${error_path}"; then
+        printf 'The cross-lane briefing after round %s could not be prepared.\n' \
+            "${round}" >> "${error_path}"
         scan_state_final=1
-        review_progress "${scan_subject}" 'security-scan' \
-            "scan ${lane_label} lane review skipped; the model provider declined ${MODEL} earlier, so the scan stops iterating"
-        return 2
+        exit 1
     fi
-    while :; do
-        run_security_scan_attempt
-        if ((SCAN_ATTEMPT_EXIT == 0)); then
-            write_security_scan_state "${scan_state}" "${scan_label}" \
-                "${MODEL}" "${REASONING_EFFORT}" Completed 0 \
-                "${scan_attempt}" "${scan_session_id}" "${scan_started_at}" \
-                "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '' '' NotNeeded \
-                "${SCAN_ATTEMPT_COMPACTIONS}"
-            scan_state_final=1
-            review_progress "${scan_subject}" 'security-scan' \
-                "scan ${lane_label} lane review after iteration ${iteration} completed; lane state ${LANE_REVIEW_STATE}"
-            return 0
-        fi
-        failure_class="$(
-            security_scan_failure_class "${scan_error}" \
-                "${SCAN_ATTEMPT_WORKER_STATUS}" "${SCAN_ATTEMPT_OUTCOME}" \
-                "${SCAN_ATTEMPT_PROBLEM}"
-        )"
-        if [[ "${failure_class}" == provider-refusal ]]; then
-            diagnostic='the model provider declined the lane review request (content refusal), so the scan stopped iterating and that model is not used again for this repository'
-            printf 'Security scan %s was declined: %s.\n' "${scan_label}" \
-                "${diagnostic}" >> "${scan_error}"
-            refusal_outcome="${scan_directory}/outcome.json"
-            record_provider_refusal "${scan_directory}/refusal.jsonl" \
-                security-lane-review "${scan_label}" "${MODEL}" \
-                "${REASONING_EFFORT}" "${scan_session_id}" \
-                "${refusal_outcome}" 2>> "${scan_error}" || true
-            security_scan_record_declined_model "${MODEL}" \
-                2>> "${scan_error}" || true
-            write_security_scan_state "${scan_state}" "${scan_label}" \
-                "${MODEL}" "${REASONING_EFFORT}" Refused 0 "${scan_attempt}" \
-                "${scan_session_id}" "${scan_started_at}" \
-                "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${failure_class}" \
-                "${diagnostic}" NotNeeded "${SCAN_ATTEMPT_COMPACTIONS}"
-            scan_state_final=1
-            review_progress "${scan_subject}" 'security-scan' \
-                "scan ${lane_label} lane review declined by the model provider on ${MODEL}; the scan stops iterating"
-            return 2
-        fi
-        if [[ "${failure_class}" == model-service ||
-            "${failure_class}" == fallback-blocked ]] &&
-            ((scan_attempt <= SECURITY_SCAN_RELAUNCH_LIMIT)); then
-            # A model that the provider declined for another session of this
-            # repository meanwhile is never relaunched.
-            if security_scan_model_declined "${MODEL}"; then
-                diagnostic="the lane review ended with a transient failure (${failure_class}) and was not relaunched, because the model provider declined this model for another security scan session of this repository"
-                printf 'Security scan %s was not relaunched: %s.\n' \
-                    "${scan_label}" "${diagnostic}" >> "${scan_error}"
-                write_security_scan_state "${scan_state}" "${scan_label}" \
-                    "${MODEL}" "${REASONING_EFFORT}" Refused 0 \
-                    "${scan_attempt}" "${scan_session_id}" \
-                    "${scan_started_at}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-                    provider-refusal "${diagnostic}" NotNeeded \
-                    "${SCAN_ATTEMPT_COMPACTIONS}"
-                scan_state_final=1
-                review_progress "${scan_subject}" 'security-scan' \
-                    "scan ${lane_label} lane review not relaunched; the model provider declined ${MODEL} for another scan session, so the scan stops iterating"
-                return 2
-            fi
-            if security_scan_archive_attempt; then
-                review_progress "${scan_subject}" 'security-scan' \
-                    "scan ${lane_label} lane review attempt ${scan_attempt} ended with ${failure_class}; relaunching with a fresh session"
-                sleep "${WORKER_RECOVERY_RETRY_DELAY_SECONDS}"
-                scan_attempt=$((scan_attempt + 1))
-                continue
-            fi
-        fi
-        diagnostic="$(security_scan_failure_text "${failure_class}")"
-        printf 'Security scan %s failed: %s.\n' "${scan_label}" \
-            "${diagnostic}" >> "${scan_error}"
-        write_security_scan_state "${scan_state}" "${scan_label}" \
-            "${MODEL}" "${REASONING_EFFORT}" Failed 0 "${scan_attempt}" \
-            "${scan_session_id}" "${scan_started_at}" \
-            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${failure_class}" \
-            "${diagnostic}" NotNeeded "${SCAN_ATTEMPT_COMPACTIONS}"
-        scan_state_final=1
-        review_progress "${scan_subject}" 'security-scan' \
-            "scan ${lane_label} lane review after iteration ${iteration} failed; ${diagnostic}; the scan stops iterating"
-        return 1
-    done
+    run_security_review_loop "round ${round} briefing" briefing \
+        'every scan stops iterating' security-briefing 'scans state'
+    exit "$?"
 }
 
 # Record how this lane ended: its completed iterations, its total findings,
 # and why it stopped (completed, early-stop, iteration-failed, declined,
-# lane-review-failed, lane-review-declined, or iteration-not-prepared).
+# lane-review-failed, lane-review-declined, briefing-failed,
+# briefing-declined, iteration-not-prepared, or interrupted).
 #   write_security_lane_state <completed-iterations> <stop-reason> <findings>
 write_security_lane_state() {
     printf '{"Label":"%s","Iterations":%s,"CompletedIterations":%s,"TotalFindingCount":%s,"StopReason":"%s"}\n' \
@@ -8120,6 +8356,139 @@ write_security_lane_state() {
         chmod 600 -- "${lane_directory}/lane-state.json.tmp" &&
         mv -f -- "${lane_directory}/lane-state.json.tmp" \
             "${lane_directory}/lane-state.json"
+}
+
+# Write one lane's lane-state.json from the repository process, which drives
+# the rounds in cross-lane mode.
+#   write_cross_lane_state <scan-index> <completed> <stop-reason> <findings>
+write_cross_lane_state() {
+    local lane_label lane_directory
+
+    lane_label="$(security_scan_label "$1")"
+    lane_directory="${SECURITY_SCANS_DIRECTORY}/scan-$(security_scan_slug "$1")"
+    write_security_lane_state "$2" "$3" "$4"
+}
+
+# Cross-lane mode: run every remaining lane's iteration of one round, at most
+# SECURITY_SCAN_CONCURRENCY at a time, wait for the whole round, then run one
+# briefing of every lane's work so far, whose packet every remaining lane's
+# next iteration receives identically. A lane stops when its iteration did
+# not complete; every lane stops when a briefing did not complete, or when a
+# briefing found the scans exhausted and the round added no finding.
+run_cross_lane_security_rounds() {
+    local round scan_index status briefing_pid briefing_state count
+    local round_findings any_completed stop_all='' state_file
+    local -a active=() completed=() findings=() reasons=() pids=()
+
+    for scan_index in "${!SECURITY_SCAN_MODELS[@]}"; do
+        active[scan_index]=1
+        completed[scan_index]=0
+        findings[scan_index]=0
+        reasons[scan_index]='completed'
+    done
+    for ((round = 1; round <= SECURITY_SCAN_ITERATIONS; round++)); do
+        RHYOLITE_SCAN_PIDS=()
+        pids=()
+        for scan_index in "${!SECURITY_SCAN_MODELS[@]}"; do
+            ((active[scan_index])) || continue
+            wait_for_security_scan_slot
+            (run_one_security_scan "${scan_index}" "${round}") &
+            RHYOLITE_SCAN_PIDS+=("$!")
+            pids[scan_index]="$!"
+        done
+        round_findings=0
+        any_completed=0
+        for scan_index in "${!pids[@]}"; do
+            status=0
+            wait "${pids[scan_index]}" || status=$?
+            if ((status == 0)); then
+                any_completed=1
+                completed[scan_index]="${round}"
+                state_file="${SECURITY_SCANS_DIRECTORY}/scan-$(security_scan_slug "${scan_index}")"
+                ((round == 1)) || state_file+="/iteration-${round}"
+                count="$(
+                    sed -n 's/.*"FindingCount":\([0-9][0-9]*\).*/\1/p' \
+                        "${state_file}/scan-state.json" 2>/dev/null | head -n 1
+                )"
+                findings[scan_index]=$((findings[scan_index] + ${count:-0}))
+                round_findings=$((round_findings + ${count:-0}))
+                continue
+            fi
+            active[scan_index]=0
+            case "${status}" in
+                2) reasons[scan_index]='declined' ;;
+                3) reasons[scan_index]='iteration-not-prepared' ;;
+                # The lane's own stop handler ended it.
+                143) reasons[scan_index]='interrupted' ;;
+                *) reasons[scan_index]='iteration-failed' ;;
+            esac
+            # A stopped lane is recorded at once, so an interrupt in a later
+            # round keeps why it stopped.
+            write_cross_lane_state "${scan_index}" \
+                "${completed[scan_index]}" "${reasons[scan_index]}" \
+                "${findings[scan_index]}" 2>> "${error_path}" || true
+        done
+        RHYOLITE_SCAN_PIDS=()
+        ((round < SECURITY_SCAN_ITERATIONS && any_completed)) || break
+        (run_security_briefing "${round}") &
+        briefing_pid=$!
+        RHYOLITE_SCAN_PIDS=("${briefing_pid}")
+        status=0
+        wait "${briefing_pid}" || status=$?
+        RHYOLITE_SCAN_PIDS=()
+        if ((status != 0)); then
+            stop_all='briefing-failed'
+            ((status != 2)) || stop_all='briefing-declined'
+            ((status != 143)) || stop_all='interrupted'
+            break
+        fi
+        briefing_state="$(
+            sed -n 's/^SCANS STATE:[[:space:]]*\([A-Za-z]*\).*/\1/p' \
+                "${SECURITY_SCANS_DIRECTORY}/briefing-${round}/packet.txt" |
+                head -n 1
+        )"
+        if [[ "${briefing_state,,}" == exhausted ]] && ((round_findings == 0)); then
+            stop_all='early-stop'
+            review_progress "${slug}" 'security-scans' \
+                "every scan stopped after round ${round}: the briefing found the scans exhausted and the round added no finding"
+            break
+        fi
+        review_progress "${slug}" 'security-scans' \
+            "round $((round + 1)) of ${SECURITY_SCAN_ITERATIONS} starting; every scan receives the identical briefing"
+    done
+    for scan_index in "${!SECURITY_SCAN_MODELS[@]}"; do
+        ((active[scan_index])) || continue
+        [[ -z "${stop_all}" ]] || reasons[scan_index]="${stop_all}"
+        write_cross_lane_state "${scan_index}" "${completed[scan_index]}" \
+            "${reasons[scan_index]}" "${findings[scan_index]}" \
+            2>> "${error_path}" || true
+    done
+}
+
+# After an interrupt in cross-lane mode, record every lane that was still
+# active, running or waiting for its next iteration, as interrupted, with the
+# iterations that it completed before the stop.
+#   write_interrupted_cross_lane_state <scan-index>
+write_interrupted_cross_lane_state() {
+    local scan_index="$1"
+    local lane iteration state_file count completed=0 findings=0
+
+    lane="${SECURITY_SCANS_DIRECTORY}/scan-$(security_scan_slug "${scan_index}")"
+    [[ -d "${lane}" && ! -L "${lane}" && ! -e "${lane}/lane-state.json" ]] ||
+        return 0
+    for ((iteration = 1; iteration <= SECURITY_SCAN_ITERATIONS; iteration++)); do
+        state_file="${lane}/scan-state.json"
+        ((iteration == 1)) || state_file="${lane}/iteration-${iteration}/scan-state.json"
+        grep -Fq '"Status":"Completed"' "${state_file}" 2>/dev/null || break
+        count="$(
+            sed -n 's/.*"FindingCount":\([0-9][0-9]*\).*/\1/p' \
+                "${state_file}" 2>/dev/null | head -n 1
+        )"
+        completed="${iteration}"
+        findings=$((findings + ${count:-0}))
+    done
+    write_cross_lane_state "${scan_index}" "${completed}" interrupted \
+        "${findings}"
 }
 
 # Run one isolated security scan lane as a background subshell of the
@@ -8133,6 +8502,9 @@ write_security_lane_state() {
 # iteration completed; a later failure only stops its iterations.
 run_one_security_scan() {
     local scan_index="$1"
+    # Cross-lane mode: the repository process drives the rounds, and the lane
+    # subshell runs only the iteration of the given round.
+    local round="${2:-0}"
     local lane_label lane_slug
     lane_label="$(security_scan_label "${scan_index}")"
     lane_slug="$(security_scan_slug "${scan_index}")"
@@ -8147,6 +8519,7 @@ run_one_security_scan() {
     local scan_report='' scan_agent_state=''
     local scan_subject="${slug}/scan-${lane_slug}"
     local scan_request_path='' scan_session_tag='' scan_reply_kind='report'
+    local scan_packet_kind='lane' scan_packet_ids_path="${lane_ids_path}"
     local scan_started_at='' scan_session_id='' scan_attempt=1
     local scan_state_final=1
     local runtime_harness_home='' scan_lock=''
@@ -8158,10 +8531,36 @@ run_one_security_scan() {
     local LANE_REVIEW_STATE=''
     local iteration status completed=0 stop_reason='completed'
     local iteration_findings=0 total_findings=0
+    local lane_state_owner=1
+    ((round == 0)) || lane_state_owner=0
 
     set +e
     trap 'security_scan_interrupted' INT TERM HUP
     trap 'security_scan_cleanup_home >/dev/null 2>&1 || true' EXIT
+    # A cross-lane round: prepare this iteration from the lane's own earlier
+    # reports and the shared briefing, run it, and keep its evidence for the
+    # next briefing. Exit 0 when it completed, 2 when the model provider
+    # declined the model, 3 when it could not be prepared, and 1 otherwise.
+    if ((round > 0)); then
+        if ((round > 1)) &&
+            ! security_lane_prepare_iteration "${round}" \
+                2>> "${lane_directory}/errors.txt"; then
+            printf 'Security scan %s: the request of iteration %s could not be prepared.\n' \
+                "${lane_label}" "${round}" >> "${lane_directory}/errors.txt"
+            exit 3
+        fi
+        security_lane_bind_iteration "${round}"
+        run_security_scan_iteration
+        status=$?
+        if ((status == 0 && round < SECURITY_SCAN_ITERATIONS)) &&
+            ! security_lane_collect_evidence "${round}" \
+                2>> "${lane_directory}/errors.txt"; then
+            printf 'Security scan %s: the report of iteration %s could not be prepared for the briefing.\n' \
+                "${lane_label}" "${round}" >> "${lane_directory}/errors.txt"
+            exit 3
+        fi
+        exit "${status}"
+    fi
     for ((iteration = 1; iteration <= SECURITY_SCAN_ITERATIONS; iteration++)); do
         security_lane_bind_iteration "${iteration}"
         run_security_scan_iteration
@@ -8222,13 +8621,14 @@ write_security_scans_summary() {
     python3 - "${SECURITY_SCANS_DIRECTORY}" "${SECURITY_SCAN_COUNT}" \
         "${MIN_SUCCESSFUL_SCANS}" "${SECURITY_SCAN_PROTOCOL}" \
         "${SECURITY_CONSOLIDATION_PROTOCOL}" "$1" "$2" "$3" "$4" \
-        "${SECURITY_SCAN_ITERATIONS}" <<'PY'
+        "${SECURITY_SCAN_ITERATIONS}" "${SECURITY_ITERATION_MODE}" <<'PY'
 import json
 import os
 import sys
 
 (directory, count, minimum, protocol, ledger_protocol, ledger_status,
- ledger_path, ledger_request, ledger_diagnostic, iterations) = sys.argv[1:11]
+ ledger_path, ledger_request, ledger_diagnostic, iterations,
+ mode) = sys.argv[1:12]
 iterations = int(iterations)
 
 
@@ -8268,6 +8668,8 @@ for slug in "abcdef"[: int(count)]:
                 break
             completed += 1
         record = load(os.path.join(lane, "lane-state.json")) or {}
+        interrupted = any(state.get("Status") == "Interrupted"
+                          for state in states + reviews)
         scan = dict(scan, Label=slug.upper())
         scan["Lane"] = {
             "Iterations": states,
@@ -8276,9 +8678,23 @@ for slug in "abcdef"[: int(count)]:
             "TotalFindingCount": sum(
                 state.get("FindingCount", 0) for state in states[:completed]
                 if isinstance(state.get("FindingCount", 0), int)),
-            "StopReason": record.get("StopReason", "unknown"),
+            "StopReason": record.get("StopReason")
+            or ("interrupted" if interrupted else "unknown"),
         }
     scans.append(scan)
+briefings = []
+if iterations > 1 and mode == "cross-lane":
+    for number in range(1, iterations):
+        state = load(os.path.join(directory, f"briefing-{number}", "review-state.json"))
+        if state is None:
+            break
+        state["AfterRound"] = number
+        briefings.append(state)
+    for scan in scans:
+        lane = scan["Lane"]
+        if lane["StopReason"] == "unknown" and any(
+                state.get("Status") == "Interrupted" for state in briefings):
+            lane["StopReason"] = "interrupted"
 ledger = {"Protocol": ledger_protocol, "Status": ledger_status,
           "Request": ledger_request, "Diagnostic": ledger_diagnostic[:600]}
 if ledger_path and os.path.isfile(ledger_path):
@@ -8295,6 +8711,8 @@ summary = {
     "EffectiveMinimumSuccessfulScans": min(int(minimum), int(count) - refused),
     "SuccessfulScans": sum(1 for scan in scans if scan.get("Status") == "Completed"),
     "Iterations": iterations,
+    "IterationMode": mode if iterations > 1 else "single",
+    "Briefings": briefings,
     "Scans": scans,
     "Ledger": ledger,
 }
@@ -8307,13 +8725,71 @@ os.replace(target + ".tmp", target)
 PY
 }
 
+# Record one scan, iteration, lane review, or briefing folder of an
+# interrupted scan phase truthfully: a folder without a state file never
+# started, because each attempt records its Running state before it creates
+# a runtime home or starts a worker; otherwise keep the stopped session's
+# output only in sanitized form, remove a runtime home that it left behind,
+# and mark a Running state as Interrupted.
+#   finalize_interrupted_security_directory <directory> <label> <model>
+#       <effort> <state-file>
+finalize_interrupted_security_directory() {
+    local directory="$1"
+    local label="$2"
+    local model="$3"
+    local effort="$4"
+    local state_file="$5"
+    local home
+
+    if [[ ! -e "${state_file}" ]]; then
+        write_security_scan_state "${state_file}" "${label}" \
+            "${model}" "${effort}" Interrupted 0 0 '' '' \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" interrupted \
+            'The review was interrupted before this scan recorded any progress.' \
+            2>/dev/null || true
+        return 0
+    fi
+    preserve_interrupted_scan_output "${directory}" "${label}" \
+        2>/dev/null || true
+    if [[ -f "${directory}/.runtime-home" ]] &&
+        IFS= read -r home < "${directory}/.runtime-home" &&
+        [[ "${home}" == "${TMPDIR:-/tmp}/rhyolite-repo-review-${HARNESS}."* &&
+            "${home##*/}" =~ ${RHYOLITE_RUNNER_RUNTIME_HOME_PATTERN} &&
+            -d "${home}" && ! -L "${home}" ]] &&
+        rhyolite_harness_invoke harness_sanitize_runtime_home \
+            "${home}" >/dev/null 2>&1; then
+        rm -f -- "${directory}/.runtime-home"
+    fi
+    python3 - "${state_file}" \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        "$(security_scan_failure_text interrupted)" <<'PY' || true
+import json
+import os
+import sys
+
+path, completed, diagnostic = sys.argv[1:4]
+try:
+    with open(path, encoding="utf-8") as stream:
+        state = json.load(stream)
+except (OSError, ValueError):
+    sys.exit(0)
+if state.get("Status") == "Running":
+    state.update(Status="Interrupted", CompletedAt=completed,
+                 FailureClass="interrupted", Diagnostic=diagnostic)
+    with open(path + ".tmp", "w", encoding="utf-8") as stream:
+        json.dump(state, stream, separators=(",", ":"))
+        stream.write("\n")
+    os.chmod(path + ".tmp", 0o600)
+    os.replace(path + ".tmp", path)
+PY
+}
+
 # After the interrupt handler signalled every scan subshell, give each up to
 # fifteen seconds to stop its worker, record its Interrupted state, and remove
-# its runtime home; then stop whatever remains, mark a scan that could not
-# record its own state as Interrupted, and remove any runtime home that a
-# stopped scan left behind.
+# its runtime home; then stop whatever remains and record every scan,
+# iteration, lane review, and briefing folder truthfully.
 finalize_interrupted_security_scans() {
-    local process_id index scan_slug directory home attempt lane label
+    local process_id index scan_slug directory attempt lane label
     local model effort state_file
 
     for ((attempt = 0; attempt < 150; attempt++)); do
@@ -8353,53 +8829,25 @@ finalize_interrupted_security_scans() {
                     ((SECURITY_SCAN_ITERATIONS == 1)) || label+='1'
                     ;;
             esac
-            # Each attempt records its Running state before it creates a
-            # runtime home or starts a worker, so a scan, iteration, or lane
-            # review without a state file, such as a scan still waiting for a
-            # free slot, never started.
-            if [[ ! -e "${state_file}" ]]; then
-                write_security_scan_state "${state_file}" "${label}" \
-                    "${model}" "${effort}" Interrupted 0 0 '' '' \
-                    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" interrupted \
-                    'The review was interrupted before this scan recorded any progress.' \
-                    2>/dev/null || true
-                continue
-            fi
-            preserve_interrupted_scan_output "${directory}" "${label}" \
-                2>/dev/null || true
-            if [[ -f "${directory}/.runtime-home" ]] &&
-                IFS= read -r home < "${directory}/.runtime-home" &&
-                [[ "${home}" == "${TMPDIR:-/tmp}/rhyolite-repo-review-${HARNESS}."* &&
-                    "${home##*/}" =~ ${RHYOLITE_RUNNER_RUNTIME_HOME_PATTERN} &&
-                    -d "${home}" && ! -L "${home}" ]] &&
-                rhyolite_harness_invoke harness_sanitize_runtime_home \
-                    "${home}" >/dev/null 2>&1; then
-                rm -f -- "${directory}/.runtime-home"
-            fi
-            python3 - "${state_file}" \
-                "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-                "$(security_scan_failure_text interrupted)" <<'PY' || true
-import json
-import os
-import sys
-
-path, completed, diagnostic = sys.argv[1:4]
-try:
-    with open(path, encoding="utf-8") as stream:
-        state = json.load(stream)
-except (OSError, ValueError):
-    sys.exit(0)
-if state.get("Status") == "Running":
-    state.update(Status="Interrupted", CompletedAt=completed,
-                 FailureClass="interrupted", Diagnostic=diagnostic)
-    with open(path + ".tmp", "w", encoding="utf-8") as stream:
-        json.dump(state, stream, separators=(",", ":"))
-        stream.write("\n")
-    os.chmod(path + ".tmp", 0o600)
-    os.replace(path + ".tmp", path)
-PY
+            finalize_interrupted_security_directory "${directory}" \
+                "${label}" "${model}" "${effort}" "${state_file}"
         done
     done
+    for directory in "${SECURITY_SCANS_DIRECTORY}"/briefing-[0-9]; do
+        [[ -d "${directory}" && ! -L "${directory}" ]] || continue
+        finalize_interrupted_security_directory "${directory}" \
+            "round ${directory##*-} briefing" "${CONSOLIDATION_MODEL}" \
+            "${CONSOLIDATION_REASONING_EFFORT}" \
+            "${directory}/review-state.json"
+    done
+    # In cross-lane mode the repository process records each lane when it
+    # stops, so a lane without a record was still active.
+    if ((SECURITY_SCAN_ITERATIONS > 1)) &&
+        [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
+        for index in "${!SECURITY_SCAN_MODELS[@]}"; do
+            write_interrupted_cross_lane_state "${index}" 2>/dev/null || true
+        done
+    fi
     write_security_scans_summary NotReached '' NotReached \
         'The review was interrupted before consolidation.' || true
 }
@@ -8534,7 +8982,17 @@ PY
     lane_status="completed ${completed} of ${SECURITY_SCAN_ITERATIONS} iterations"
     case "${stop_reason}" in
         early-stop)
-            lane_status+='; it stopped early because its lane review found it exhausted and its latest iteration added no finding'
+            if [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
+                lane_status+='; every scan stopped early because a briefing found the scans exhausted and the round added no finding'
+            else
+                lane_status+='; it stopped early because its lane review found it exhausted and its latest iteration added no finding'
+            fi
+            ;;
+        briefing-failed)
+            lane_status+="; the cross-lane briefing after iteration ${completed} did not complete, so every scan stopped iterating"
+            ;;
+        briefing-declined)
+            lane_status+='; the model provider declined a cross-lane briefing, so every scan stopped iterating'
             ;;
         lane-review-failed)
             lane_status+="; its lane review after iteration ${completed} did not complete, so it stopped iterating"
@@ -8547,6 +9005,9 @@ PY
             ;;
         iteration-not-prepared)
             lane_status+='; its next iteration could not be prepared'
+            ;;
+        interrupted)
+            lane_status+='; its iterations were interrupted'
             ;;
     esac
 }
@@ -8563,7 +9024,7 @@ run_security_scan_phase() {
     local staged_directory="${SECURITY_SCANS_DIRECTORY}/evidence"
     local status_lines='' evidence_lines='' finding_ids scan_diagnostic
     local evidence_label evidence_name lane_status='' declined_model
-    local refusal_record
+    local refusal_record review_prompt_path briefing briefings_completed=0
     local authentication_variable_list
     local successful=0 refused=0 required refused_note=''
     local -a scan_state_fields=()
@@ -8609,12 +9070,18 @@ run_security_scan_phase() {
         return 1
     fi
     chmod 600 -- "${SECURITY_SCAN_REQUEST_PATH}"
-    # Every lane review uses the same rendered prompt; each lane appends only
-    # its own validated reports to it.
+    # Every lane review, or in cross-lane mode every briefing, uses the same
+    # rendered prompt; the runner appends the validated reports to it.
     if ((SECURITY_SCAN_ITERATIONS > 1)); then
         SECURITY_LANE_REVIEW_REQUEST_PATH="${SECURITY_SCANS_DIRECTORY}/lane-review-request.txt"
+        review_prompt_path="${SECURITY_LANE_REVIEW_PROMPT_PATH}"
+        if [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
+            SECURITY_BRIEFING_REQUEST_PATH="${SECURITY_SCANS_DIRECTORY}/briefing-request.txt"
+            SECURITY_LANE_REVIEW_REQUEST_PATH="${SECURITY_BRIEFING_REQUEST_PATH}"
+            review_prompt_path="${SECURITY_BRIEFING_PROMPT_PATH}"
+        fi
         if ! rhyolite_harness_invoke harness_render_request \
-            "${SECURITY_LANE_REVIEW_PROMPT_PATH}" \
+            "${review_prompt_path}" \
             "${SECURITY_LANE_REVIEW_REQUEST_PATH}" \
             "${repository}" \
             "${review_path}" \
@@ -8646,7 +9113,11 @@ run_security_scan_phase() {
         review_progress "${slug}" 'security-scans' \
             "${SECURITY_SCAN_COUNT} isolated scans started in parallel"
     fi
-    if ((SECURITY_SCAN_ITERATIONS > 1)); then
+    if ((SECURITY_SCAN_ITERATIONS > 1)) &&
+        [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
+        review_progress "${slug}" 'security-scans' \
+            "each scan runs up to ${SECURITY_SCAN_ITERATIONS} iterations in rounds, with one briefing on ${CONSOLIDATION_MODEL} shared by every scan between rounds"
+    elif ((SECURITY_SCAN_ITERATIONS > 1)); then
         review_progress "${slug}" 'security-scans' \
             "each scan runs up to ${SECURITY_SCAN_ITERATIONS} iterations, with a lane review on ${CONSOLIDATION_MODEL} between them"
     fi
@@ -8662,21 +9133,27 @@ run_security_scan_phase() {
     done
     RHYOLITE_SCAN_PIDS=()
     RHYOLITE_SCAN_PHASE_ACTIVE=1
-    for scan_index in "${!SECURITY_SCAN_MODELS[@]}"; do
-        if [[ -n "${SECURITY_SCAN_REUSE_SHA256[scan_index]-}" ]]; then
-            import_reused_security_scan "${scan_index}" || true
-            continue
-        fi
-        # At most the approved number of scans run at once; a waiting scan
-        # starts when a running scan finishes. An interrupt while waiting
-        # stops the running scans, and the waiting ones never start.
-        wait_for_security_scan_slot
-        (run_one_security_scan "${scan_index}") &
-        RHYOLITE_SCAN_PIDS+=("$!")
-    done
-    for scan_pid in "${RHYOLITE_SCAN_PIDS[@]}"; do
-        wait "${scan_pid}" || true
-    done
+    if ((SECURITY_SCAN_ITERATIONS > 1)) &&
+        [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
+        run_cross_lane_security_rounds
+    else
+        for scan_index in "${!SECURITY_SCAN_MODELS[@]}"; do
+            if [[ -n "${SECURITY_SCAN_REUSE_SHA256[scan_index]-}" ]]; then
+                import_reused_security_scan "${scan_index}" || true
+                continue
+            fi
+            # At most the approved number of scans run at once; a waiting
+            # scan starts when a running scan finishes. An interrupt while
+            # waiting stops the running scans, and the waiting ones never
+            # start.
+            wait_for_security_scan_slot
+            (run_one_security_scan "${scan_index}") &
+            RHYOLITE_SCAN_PIDS+=("$!")
+        done
+        for scan_pid in "${RHYOLITE_SCAN_PIDS[@]}"; do
+            wait "${scan_pid}" || true
+        done
+    fi
     RHYOLITE_SCAN_PIDS=()
     RHYOLITE_SCAN_PHASE_ACTIVE=0
 
@@ -8766,9 +9243,37 @@ run_security_scan_phase() {
             fi
         done < "${SECURITY_SCANS_DIRECTORY}/declined-models.txt"
     fi
+    # A cross-lane briefing that did not complete stopped every scan.
+    for briefing in "${SECURITY_SCANS_DIRECTORY}"/briefing-[0-9]; do
+        [[ -f "${briefing}/review-state.json" && ! -L "${briefing}" ]] ||
+            continue
+        mapfile -t scan_state_fields < <(
+            read_security_scan_state_fields "${briefing}/review-state.json"
+        )
+        if [[ "${scan_state_fields[0]-}" == Completed ]]; then
+            briefings_completed=$((briefings_completed + 1))
+            continue
+        fi
+        printf 'The cross-lane briefing after round %s (%s at %s) did not complete: %s. Every scan stopped iterating; completed iterations remain evidence. See security-scans/%s/errors.txt.\n' \
+            "${briefing##*-}" "${CONSOLIDATION_MODEL}" \
+            "${CONSOLIDATION_REASONING_EFFORT}" \
+            "${scan_state_fields[1]:-the briefing recorded no final state}" \
+            "${briefing##*/}" |
+            tee -a -- "${SECURITY_SCANS_DIRECTORY}/scan-phase-errors.txt" \
+            >> "${error_path}"
+    done
+    # Consolidation must not mistake agreement that a shared briefing
+    # produced for independent corroboration.
+    if ((briefings_completed)); then
+        status_lines+="Shared briefings: after $(
+            ((briefings_completed == 1)) && printf 'the first round' ||
+                printf 'each of the first %s rounds' "${briefings_completed}"
+        ), one briefing of every scan's findings so far went identically to every scan's next iteration, so agreement between scans' later iterations is not independent corroboration, and a later iteration's refinement may name an earlier finding of any scan."$'\n'
+    fi
     for refusal_record in \
         "${SECURITY_SCANS_DIRECTORY}"/scan-?/iteration-*/refusal.jsonl \
-        "${SECURITY_SCANS_DIRECTORY}"/scan-?/lane-review-*/refusal.jsonl; do
+        "${SECURITY_SCANS_DIRECTORY}"/scan-?/lane-review-*/refusal.jsonl \
+        "${SECURITY_SCANS_DIRECTORY}"/briefing-*/refusal.jsonl; do
         [[ -s "${refusal_record}" && ! -L "${refusal_record}" ]] || continue
         cat -- "${refusal_record}" \
             >> "${PROVIDER_REFUSALS_PATH}" 2>> "${error_path}" || true
@@ -13473,6 +13978,7 @@ process_repository() {
     local SECURITY_SCANS_DIRECTORY="${result_path}/security-scans"
     local SECURITY_SCAN_REQUEST_PATH=''
     local SECURITY_LANE_REVIEW_REQUEST_PATH=''
+    local SECURITY_BRIEFING_REQUEST_PATH=''
     local SECURITY_SCAN_IDS_PATH=''
     local SECURITY_SCAN_ADDENDUM_PATH=''
     local SECURITY_SCAN_FAILURE=''

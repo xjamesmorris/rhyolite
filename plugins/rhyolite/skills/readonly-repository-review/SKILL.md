@@ -426,11 +426,23 @@ A lane stops early when its review finds it exhausted and its latest
 iteration added no finding; a failed or invalid lane review stops that
 lane's iterations, and a failed iteration ends the lane while its completed
 iterations remain evidence. A lane counts toward `MinimumSuccessfulScans`
-when its first iteration completed. Consolidation receives every completed
-iteration's evidence, and its ledger classifies every finding ID from every
-iteration. Iterative scans cannot reuse scan reports yet, and a harness
-that reads the snapshot only through the offline snapshot transport keeps
-the integrated security pass.
+when its first iteration completed, and with iterations the default is half
+of the lanes, rounded up, so up to half of them may fail. Consolidation
+receives every completed iteration's evidence, and its ledger classifies
+every finding ID from every iteration. With `--iteration-mode cross-lane`,
+the runner runs the lanes in rounds instead: after each round, one briefing
+on the consolidation model receives `RHYOLITE_SECURITY_BRIEFING_V1` from
+`security-briefing-prompt.txt` plus every lane's validated reports so far,
+and returns one `RHYOLITE_SECURITY_BRIEFING_PACKET_V1` packet (scans state,
+verified and rejected findings of any lane, unexplored areas, hypotheses,
+and guidance for every scan) that every lane's next iteration receives
+identically through `security-cross-lane-iteration-prompt.txt`, so lanes
+stop being independent after their first iteration while their iterations
+still run isolated. A failed briefing stops every lane's iterations, and
+every lane stops early when a briefing finds the scans exhausted and the
+round added no finding. Iterative scans cannot reuse scan reports yet, and
+a harness that reads the snapshot only through the offline snapshot
+transport keeps the integrated security pass.
 
 Consolidation method, in the review worker's own words and evidence:
 
@@ -803,6 +815,8 @@ Before invoking the runner:
     `Edit setup`, `--scan-concurrency <n>` only when it supplied
     `ScanConcurrency=`, `--scan-iterations <n>` only when it supplied
     `ScanIterations=` or the user chose two or three iterations in
+    `Edit setup`, `--iteration-mode cross-lane` only when it supplied
+    `IterationMode=cross-lane` or the user chose cross-lane briefings in
     `Edit setup`, `--commit <sha>` only when it supplied `Commit=`,
     `--mechanical-model <model>:<effort>` only when it supplied
     `MechanicalModel=`, and
@@ -846,9 +860,14 @@ Before invoking the runner:
     and report SHA-256, and state that more scans use proportionally more AI
     credits and that a reused scan does not run again. When
     `SecurityScans.Iterations.Count` is above `1`, show the iterations per
-    scan, the lane review model and effort, the early-stop rule, that each
-    later iteration sees only its own scan's earlier reports and packet, and
-    `MaxScanSessions` and `MaxLaneReviewSessions`.
+    scan and `Iterations.Mode`. For `per-lane`, show the lane review model
+    and effort, the early-stop rule, that each later iteration sees only
+    its own scan's earlier reports and packet, and `MaxScanSessions` and
+    `MaxLaneReviewSessions`. For `cross-lane`, show the briefing model and
+    effort, the early-stop rule, that every scan's next iteration receives
+    the same briefing with only its own earlier reports, so the scans are
+    less independent after their first iteration, and `MaxScanSessions`
+    and `MaxBriefingSessions`.
     When
     `ModelCatalogMembership` is `unlisted`, state that the model is outside
     Copilot's offline catalog, that Copilot verifies its availability when
@@ -911,10 +930,19 @@ Before invoking the runner:
     runtime-settings confirmation before regenerating the plan.
     Editing research cookies is available only for scopes `2` and `3`; scope
     `1` keeps it `NOT SELECTED`. Editing `Security scans` re-asks the count,
-    extra scan models, consolidation model, and, for more than one scan, the
+    extra scan models, consolidation model, and, for more than one scan,
+    the iterations per scan: `1 iteration per scan (Recommended)`,
+    `2 iterations per scan`, and `3 iterations per scan`, passing two or
+    three with `--scan-iterations` and clearing any `ReuseScans=` value;
+    with two or three iterations, the iteration mode:
+    `Per-lane reviews - each scan keeps its own evidence (Recommended)` and
+    `Cross-lane briefings - one shared briefing per round`, passing
+    `--iteration-mode cross-lane` for cross-lane briefings; and then the
     required scans, the runner default first:
     `2 of 2 scans - every scan must succeed (Recommended)` and
-    `1 of 2 scans` for two scans;
+    `1 of 2 scans` for two scans without iterations, or
+    `1 of 2 scans - tolerate one failed scan (Recommended)` and
+    `2 of 2 scans - every scan must succeed` for two iterative scans;
     `2 of 3 scans - tolerate one failed scan (Recommended)`,
     `3 of 3 scans - every scan must succeed`, and `1 of 3 scans` for three;
     and for four to six scans
@@ -922,13 +950,10 @@ Before invoking the runner:
     `3 of 5 scans - tolerate two failed scans (Recommended)`, or
     `3 of 6 scans - tolerate three failed scans (Recommended)`, then
     `<N> of <N> scans - every scan must succeed` and the remaining
-    `<n> of <N> scans` choices. For more than one scan it also asks the
-    iterations per scan: `1 iteration per scan (Recommended)`,
-    `2 iterations per scan`, and `3 iterations per scan`, passing two or
-    three with `--scan-iterations` and clearing any `ReuseScans=` value. A
+    `<n> of <N> scans` choices. One iteration clears the iteration mode. A
     count of `1` clears the required scans, any `ScanConcurrency=` value,
-    any iterations, and any `ReuseScans=` value, and a `Source` edit clears
-    any `Commit=` and `ReuseScans=` value.
+    any iterations and iteration mode, and any `ReuseScans=` value, and a
+    `Source` edit clears any `Commit=` and `ReuseScans=` value.
 23. If the user selects `Explain scope`, explain scopes again without
     losing answers, then repeat the same focused choice. Exact `help`,
     `status`, `explain scopes`, and `Change scope` still must not

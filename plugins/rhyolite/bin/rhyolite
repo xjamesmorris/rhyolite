@@ -683,6 +683,9 @@ build_launcher_setup_block() {
         if [[ -n "${LAUNCHER_SCAN_ITERATIONS}" ]]; then
             printf 'ScanIterations=%s\n' "${LAUNCHER_SCAN_ITERATIONS}"
         fi
+        if [[ -n "${LAUNCHER_ITERATION_MODE}" ]]; then
+            printf 'IterationMode=%s\n' "${LAUNCHER_ITERATION_MODE}"
+        fi
         if [[ -n "${LAUNCHER_REUSE_SCANS}" ]]; then
             printf 'ReuseScans=%s\n' "${LAUNCHER_REUSE_SCANS}"
         fi
@@ -1043,6 +1046,7 @@ LAUNCHER_SECURITY_SCAN_COUNT=''
 LAUNCHER_SCAN_SPECS=()
 LAUNCHER_SCAN_CONCURRENCY=''
 LAUNCHER_SCAN_ITERATIONS=''
+LAUNCHER_ITERATION_MODE=''
 # Scan A uses the review model; scans B-F use LAUNCHER_SCAN_SPECS in order.
 LAUNCHER_SCAN_LABELS='ABCDEF'
 LAUNCHER_CONSOLIDATION_SPEC=''
@@ -1341,6 +1345,7 @@ Usage:
            [--scan-model MODEL[:EFFORT]|default]...
            [--scan-concurrency 1-6|default]
            [--scan-iterations 1-3|default]
+           [--iteration-mode per-lane|cross-lane|default]
            [--consolidation-model MODEL[:EFFORT]|default]
            [--mechanical-model MODEL[:EFFORT]|default]
            [--min-successful-scans 1-6|default]
@@ -1404,6 +1409,12 @@ Options:
                       session that starts from its own scan's earlier
                       reports and a lane review, on the consolidation
                       model, of that scan's findings. Not remembered.
+  --iteration-mode MODE
+                      per-lane (default) or cross-lane, with
+                      --scan-iterations 2 or 3. cross-lane runs the scans
+                      in rounds and replaces the lane reviews with one
+                      briefing of every scan's work after each round,
+                      given identically to every scan. Not remembered.
   --consolidation-model SPEC
                       Model that consolidates the scans and writes the
                       report; default uses the remembered choice, or the
@@ -1415,8 +1426,8 @@ Options:
                       uses the model writing the report. Not remembered.
   --min-successful-scans N
                       Scans that must succeed before consolidation; default
-                      requires 2 of 3 or 4 scans and 3 of 5 or 6, otherwise
-                      every scan.
+                      requires half the scans, rounded up, with three or
+                      more scans or with iterations, otherwise every scan.
   --reuse-scans RUN_FOLDER
                       Reuse the validated reports of completed scans from an
                       earlier run output folder of the same one repository
@@ -1473,6 +1484,7 @@ main() {
     local security_scans_input=''
     local scan_concurrency_input=''
     local scan_iterations_input=''
+    local iteration_mode_input=''
     local consolidation_model_input=''
     local mechanical_model_input=''
     local min_successful_scans_input=''
@@ -1815,6 +1827,19 @@ main() {
                         'Use --scan-iterations 2 or 3 with two to six security scans, or default for one iteration per scan.' \
                         2
                 scan_iterations_input="$2"
+                shift 2
+                ;;
+            --iteration-mode)
+                [ "$#" -ge 2 ] &&
+                    [[ "$2" == per-lane || "$2" == cross-lane ||
+                        "$2" == default ]] ||
+                    fail \
+                        'launcher argument validation' \
+                        'The requested security scan iteration mode is invalid.' \
+                        '--iteration-mode requires per-lane, cross-lane, or default.' \
+                        'Use --iteration-mode cross-lane with --scan-iterations 2 or 3 for one shared briefing per round, or per-lane or default for a lane review per scan.' \
+                        2
+                iteration_mode_input="$2"
                 shift 2
                 ;;
             --consolidation-model)
@@ -2441,6 +2466,7 @@ main() {
             "${min_successful_scans_input}" =~ ^[2-6]$ ||
             "${scan_concurrency_input}" =~ ^[2-6]$ ||
             "${scan_iterations_input}" =~ ^[23]$ ||
+            "${iteration_mode_input}" == cross-lane ||
             -n "${reuse_scans_input}" ]] ||
             ((${#scan_model_inputs[@]} > 0)) ||
             [[ -n "${consolidation_model_input}" &&
@@ -2449,14 +2475,15 @@ main() {
                 'launcher argument validation' \
                 'Independent security scans are unavailable for this harness.' \
                 "${LAUNCHER_HARNESS_DISPLAY} reads the snapshot only through the offline snapshot transport, whose grants do not cover security scan reports." \
-                'Remove --security-scans 2 through 6, --scan-model, --scan-concurrency, --scan-iterations, --consolidation-model, --min-successful-scans, and --reuse-scans; the integrated security pass is identical in every scope.' \
+                'Remove --security-scans 2 through 6, --scan-model, --scan-concurrency, --scan-iterations, --iteration-mode, --consolidation-model, --min-successful-scans, and --reuse-scans; the integrated security pass is identical in every scope.' \
                 2
         fi
         LAUNCHER_SECURITY_SCAN_COUNT=1
     elif ((is_interactive || LAUNCHER_AUTO_DEFAULTS)) ||
         [[ -n "${security_scans_input}" || -n "${consolidation_model_input}" ||
             -n "${min_successful_scans_input}" || -n "${reuse_scans_input}" ||
-            -n "${scan_concurrency_input}" || -n "${scan_iterations_input}" ]] ||
+            -n "${scan_concurrency_input}" || -n "${scan_iterations_input}" ||
+            -n "${iteration_mode_input}" ]] ||
         ((${#scan_model_inputs[@]} > 0)); then
         if [[ "${security_scans_input}" =~ ^[1-6]$ ]]; then
             LAUNCHER_SECURITY_SCAN_COUNT="${security_scans_input}"
@@ -2525,6 +2552,17 @@ main() {
                     'Remove --reuse-scans, or run one iteration per scan.' \
                     2
             LAUNCHER_SCAN_ITERATIONS="${scan_iterations_input}"
+        fi
+        LAUNCHER_ITERATION_MODE=''
+        if [[ "${iteration_mode_input}" == cross-lane ]]; then
+            [[ -n "${LAUNCHER_SCAN_ITERATIONS}" ]] ||
+                fail \
+                    'launcher argument validation' \
+                    'Cross-lane iteration mode requires iterative security scans.' \
+                    'With one iteration per scan there is no later round for a shared briefing to guide.' \
+                    'Pass --scan-iterations 2 or 3 with --iteration-mode cross-lane, or remove --iteration-mode.' \
+                    2
+            LAUNCHER_ITERATION_MODE=cross-lane
         fi
         if [[ -n "${LAUNCHER_REUSE_SCANS}" ]] &&
             ((LAUNCHER_SECURITY_SCAN_COUNT == 1)); then
@@ -2720,7 +2758,7 @@ main() {
             # replaced a model, so the warning comes after every check.
             launcher_warn_duplicate_scans \
                 "${review_spec}" "${LAUNCHER_SCAN_SPECS[@]}"
-            printf 'Security scans: %s (scan A %s; %s); consolidation %s%s%s.\n' \
+            printf 'Security scans: %s (scan A %s; %s); consolidation %s%s%s%s.\n' \
                 "${LAUNCHER_SECURITY_SCAN_COUNT}" \
                 "${review_spec}" \
                 "$(IFS=,; printf '%s' "${LAUNCHER_SCAN_SPECS[*]}" | sed 's/,/, /g')" \
@@ -2731,7 +2769,8 @@ main() {
                             "${LAUNCHER_SCAN_CONCURRENCY:-3}"
                     fi
                 )" \
-                "${LAUNCHER_SCAN_ITERATIONS:+; ${LAUNCHER_SCAN_ITERATIONS} iterations per scan}" >&2
+                "${LAUNCHER_SCAN_ITERATIONS:+; ${LAUNCHER_SCAN_ITERATIONS} iterations per scan}" \
+                "${LAUNCHER_ITERATION_MODE:+ with one shared briefing per round}" >&2
         fi
     fi
 

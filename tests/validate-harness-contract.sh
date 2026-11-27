@@ -7617,6 +7617,38 @@ run_scan_launcher launcher-scan-iterations-reuse "${launcher_scan_state}" \
     --reuse-scans "${launcher_iteration_reuse_folder}"
 assert_scan_launcher_rejected launcher-scan-iterations-reuse \
     'Reusing security scans is not available with iterative scans.'
+# Cross-lane mode reaches the setup block only with iterations; per-lane is
+# the default and adds nothing.
+run_scan_launcher launcher-iteration-mode "${launcher_scan_state}" \
+    --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 2 \
+    --iteration-mode cross-lane
+assert_scan_launcher_block launcher-iteration-mode \
+    'gpt-5.6-sol:max claude-opus-5.5:max ' \
+    SecurityScans=2 \
+    ScanModel=claude-opus-5.5:max \
+    ConsolidationModel=gpt-5.6-sol:max \
+    ScanIterations=2 \
+    IterationMode=cross-lane
+assert_contains "${launcher_scan_stderr}" \
+    'Security scans: 2 (scan A gpt-5.6-sol:max; claude-opus-5.5:max); consolidation gpt-5.6-sol:max; 2 iterations per scan with one shared briefing per round.' \
+    'Launcher cross-lane scan summary'
+run_scan_launcher launcher-iteration-mode-per-lane "${launcher_scan_state}" \
+    --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 2 \
+    --iteration-mode per-lane
+assert_scan_launcher_block launcher-iteration-mode-per-lane \
+    'gpt-5.6-sol:max claude-opus-5.5:max ' \
+    SecurityScans=2 \
+    ScanModel=claude-opus-5.5:max \
+    ConsolidationModel=gpt-5.6-sol:max \
+    ScanIterations=2
+run_scan_launcher launcher-iteration-mode-invalid "${launcher_scan_state}" \
+    --iteration-mode sideways
+assert_scan_launcher_rejected launcher-iteration-mode-invalid \
+    'The requested security scan iteration mode is invalid.'
+run_scan_launcher launcher-iteration-mode-single "${launcher_scan_state}" \
+    --security-scans 2 --iteration-mode cross-lane
+assert_scan_launcher_rejected launcher-iteration-mode-single \
+    'Cross-lane iteration mode requires iterative security scans.'
 run_scan_launcher launcher-scan-single-consolidation "${launcher_scan_state}" \
     --security-scans 1 --consolidation-model claude-opus-5.5
 assert_scan_launcher_rejected launcher-scan-single-consolidation \
