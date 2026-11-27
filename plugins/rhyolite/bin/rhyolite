@@ -1432,7 +1432,10 @@ Options:
                       Reuse the validated reports of completed scans from an
                       earlier run output folder of the same one repository
                       and commit when the harness, context, scan model, and
-                      effort match; only the other scans run again.
+                      effort match; only the other scans run again. With
+                      per-lane iterations, a scan also reuses its lane's
+                      later iterations and lane reviews when the earlier
+                      lane reviews ran on this consolidation model.
   --commit SHA        Review this exact 40-character commit of the one
                       repository.
   --auto-defaults     Use the remembered or default value for every setting
@@ -2543,13 +2546,6 @@ main() {
                     'Iterative security scans require multiple security scans.' \
                     'With one security scan the review worker performs the integrated security pass, so no scan can iterate.' \
                     'Pass --security-scans 2 through 6 with --scan-iterations, or remove --scan-iterations.' \
-                    2
-            [[ -z "${reuse_scans_input}" ]] ||
-                fail \
-                    'launcher argument validation' \
-                    'Reusing security scans is not available with iterative scans.' \
-                    "An earlier run's scan reports cannot seed or replace scan iterations." \
-                    'Remove --reuse-scans, or run one iteration per scan.' \
                     2
             LAUNCHER_SCAN_ITERATIONS="${scan_iterations_input}"
         fi

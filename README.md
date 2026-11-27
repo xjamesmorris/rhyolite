@@ -1015,8 +1015,17 @@ lane that keeps looking for what its earlier iterations missed:
   lane reviews, plus the consolidation review. Each iteration and lane
   review may get one fresh relaunch after a transient failure, so the
   plan's `MaxScanSessions` and `MaxLaneReviewSessions` are twice those
-  counts. Iterative scans cannot reuse scan reports yet, are not
-  remembered, and are unavailable with OpenAI Codex CLI.
+  counts. Iterative scans are not remembered and are unavailable with
+  OpenAI Codex CLI.
+- `--reuse-scans <run output folder>` works with iterations. A reused scan
+  imports its earlier report as its first iteration. With per-lane
+  iterations, it also imports the contiguous later iterations and lane
+  review packets of the same lane of an earlier per-lane run whose lane
+  reviews ran on this plan's consolidation model and effort, and resumes at
+  its first missing iteration or lane review. The plan binds each reused
+  report's and packet's SHA-256 digest, and the run checks each again,
+  packets against the lane's finding IDs. Cross-lane runs reuse first
+  iterations only, because later rounds follow the shared briefings.
 - Guided setup does not ask for iterations; choose them on the command
   line, or at plan approval under `Edit setup`, `Security scans`.
 

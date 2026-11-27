@@ -17901,10 +17901,6 @@ expect_security_scan_rejection iterations \
 expect_security_scan_rejection iterations-single \
     'Iterative security scans require multiple security scans.' \
     --security-scans 1 --scan-iterations 2
-expect_security_scan_rejection iterations-reuse \
-    'Reusing security scans is not available with iterative scans.' \
-    --security-scans 2 --scan-iterations 2 \
-    --reuse-scans "${security_scan_root}"
 expect_security_scan_rejection iteration-mode \
     'The security scan iteration mode is invalid.' \
     --security-scans 2 --scan-iterations 2 --iteration-mode sideways
@@ -18577,6 +18573,185 @@ grep -Fq 'The cross-lane briefing after round 1 (gpt-5.6-sol at max) did not com
     grep -Fxq 'Session: briefing after round 1, records in security-scans/briefing-1/' \
         "${mock_log}.lane-failure-request" ||
     fail 'A failed cross-lane briefing was not analysed.'
+
+# --reuse-scans with per-lane iterations reuses each lane as far as it got.
+# Scans A and C reuse all three iterations and both lane reviews of the
+# earlier per-lane run, and scan B reuses its first iteration and the lane
+# review that found it exhausted, so no scan session runs again; only the
+# consolidation review runs. Each reused report and packet is bound to the
+# plan by its SHA-256 digest.
+security_iteration_reuse_folder="$(
+    find "${security_scan_root}/iterations/output" -mindepth 1 -maxdepth 1 -type d |
+        head -n 1
+)"
+PATH="${mock_bin}:${PATH}" "${RUNNER}" \
+    --repo https://github.com/octocat/Hello-World --scope 1 \
+    --security-scans 3 --scan-iterations 3 \
+    --reuse-scans "${security_iteration_reuse_folder}" \
+    --plan-only --non-interactive \
+    --output-root "${security_scan_root}/iteration-reuse-output" \
+    >"${security_scan_root}/iteration-reuse-plan.json" ||
+    fail 'Plan-only resolution failed for iterative scan reuse.'
+node - "${security_scan_root}/iteration-reuse-plan.json" \
+    "${security_iteration_reuse_folder}/github--octocat--hello-world/security-scans" <<'JS'
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+const [planPath, scans] = process.argv.slice(2);
+const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
+const digest = (...parts) => crypto.createHash("sha256")
+  .update(fs.readFileSync(path.join(scans, ...parts))).digest("hex");
+const expected = {
+  A: [[2, 3], [1, 2]], B: [[], [1]], C: [[2, 3], [1, 2]],
+};
+for (const scan of plan.SecurityScans.Scans) {
+  const reuse = scan.Reuse;
+  const [iterations, reviews] = expected[scan.Label];
+  const slug = scan.Label.toLowerCase();
+  if (!reuse || reuse.Label !== scan.Label ||
+      reuse.ReportSha256 !== digest(`scan-${slug}`, "scan-report.txt") ||
+      JSON.stringify(reuse.LaterIterations.map((item) => item.Iteration)) !== JSON.stringify(iterations) ||
+      JSON.stringify(reuse.LaneReviews.map((item) => item.AfterIteration)) !== JSON.stringify(reviews) ||
+      reuse.LaterIterations.some((item) => item.ReportSha256 !==
+        digest(`scan-${slug}`, `iteration-${item.Iteration}`, "scan-report.txt")) ||
+      reuse.LaneReviews.some((item) => item.PacketSha256 !==
+        digest(`scan-${slug}`, `lane-review-${item.AfterIteration}`, "packet.txt"))) {
+    throw new Error(`unexpected iterative reuse for scan ${scan.Label}: ${JSON.stringify(reuse)}`);
+  }
+}
+JS
+SECURITY_SCAN_CASE_SCANS=(--security-scans 3 --scan-iterations 3)
+run_security_scan_case iteration-reuse \
+    -- --reuse-scans "${security_iteration_reuse_folder}"
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/iteration-reuse/stdout" >&2
+    fail "A fully reused iterative scan run failed with exit ${SECURITY_SCAN_CASE_EXIT}."
+fi
+if compgen -G "${mock_log}.scan-request.*" >/dev/null ||
+    compgen -G "${mock_log}.iteration-request.*" >/dev/null ||
+    compgen -G "${mock_log}.lane-review-request.*" >/dev/null; then
+    fail 'A reused scan iteration or lane review ran again.'
+fi
+grep -Fxq 'Scan A: completed 3 of 3 iterations (3 reused from an earlier run of the same commit)' \
+    "${mock_log}.review-request" &&
+    grep -Fxq 'Scan B: completed 1 of 3 iterations (1 reused from an earlier run of the same commit); it stopped early because its lane review found it exhausted and its latest iteration added no finding' \
+        "${mock_log}.review-request" &&
+    grep -Fxq 'A3-1' "${mock_log}.review-request" &&
+    grep -Fxq 'C3-1' "${mock_log}.review-request" ||
+    fail 'The consolidation of reused iterations lost their status or evidence.'
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const scans = path.join(process.argv[2], "security-scans");
+const summary = JSON.parse(fs.readFileSync(path.join(scans, "security-scans.json"), "utf8"));
+const lanes = Object.fromEntries(summary.Scans.map((scan) => [scan.Label, scan.Lane]));
+if (lanes.A.CompletedIterations !== 3 || lanes.A.StopReason !== "completed" ||
+    lanes.A.Iterations.some((state) => !state.Reused) ||
+    lanes.A.LaneReviews.length !== 2 ||
+    lanes.A.LaneReviews.some((state) => !state.Reused || state.Status !== "Completed") ||
+    lanes.B.CompletedIterations !== 1 || lanes.B.StopReason !== "early-stop" ||
+    summary.Ledger.Status !== "Validated" ||
+    !fs.readFileSync(path.join(scans, "scan-a", "lane-review-2", "packet.txt"), "utf8")
+      .startsWith("RHYOLITE_SECURITY_ITERATION_PACKET_V1\n") ||
+    fs.existsSync(path.join(scans, "scan-a", "lane-review-2", "reused-packet.txt"))) {
+  throw new Error(`unexpected reused iterative result: ${JSON.stringify(summary.Scans.map((scan) => scan.Lane))}`);
+}
+JS
+
+# A reused later iteration or lane review packet that changes after approval
+# changes the plan, so execution stops before any scan runs.
+security_iteration_reuse_tampered() {
+    local name="$1"
+    local hash status=0
+
+    hash="$(
+        PATH="${mock_bin}:${PATH}" "${RUNNER}" \
+            --repo https://github.com/octocat/Hello-World --scope 1 \
+            --security-scans 3 --scan-iterations 3 \
+            --reuse-scans "${security_iteration_reuse_folder}" \
+            --plan-only --non-interactive \
+            --output-root "${security_scan_root}/iteration-reuse-output" |
+            node -e 'let text = ""; process.stdin.on("data", (chunk) => { text += chunk; }).on("end", () => process.stdout.write(JSON.parse(text).ApprovalHash));'
+    )" || fail "Plan-only resolution failed before the ${name} change."
+    shift
+    "$@"
+    PATH="${mock_bin}:${PATH}" "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World --scope 1 \
+        --security-scans 3 --scan-iterations 3 \
+        --reuse-scans "${security_iteration_reuse_folder}" \
+        --expected-plan-hash "${hash}" --non-interactive \
+        --output-root "${security_scan_root}/iteration-reuse-output" \
+        >/dev/null 2>"${security_scan_root}/iteration-reuse-${name}.stderr" ||
+        status=$?
+    [[ "${status}" -eq 2 ]] &&
+        grep -Fq 'approved plan changed; regenerate and reconfirm' \
+            "${security_scan_root}/iteration-reuse-${name}.stderr" ||
+        fail "A reused ${name} that changed after approval did not invalidate the approved plan."
+}
+security_iteration_reuse_tampered 'iteration report' \
+    sed -i 's/^Fixture scan; no code was executed\.$/Fixture scan; no code was run./' \
+    "${security_iteration_reuse_folder}/github--octocat--hello-world/security-scans/scan-a/iteration-2/scan-report.txt"
+security_iteration_reuse_tampered 'lane review packet' \
+    sed -i 's/examine the table lookups next\./examine the parser next./' \
+    "${security_iteration_reuse_folder}/github--octocat--hello-world/security-scans/scan-c/lane-review-1/packet.txt"
+
+# A lane whose lane review failed reuses only its first iteration: its lane
+# review and second iteration run again.
+SECURITY_SCAN_CASE_SCANS=(--security-scans 2 --scan-iterations 2)
+run_security_scan_case iteration-reuse-partial \
+    -- --reuse-scans "$(
+        find "${security_scan_root}/iteration-review-invalid/output" -mindepth 1 -maxdepth 1 -type d |
+            head -n 1
+    )"
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/iteration-reuse-partial/stdout" >&2
+    fail "A partially reused iterative scan run failed with exit ${SECURITY_SCAN_CASE_EXIT}."
+fi
+if compgen -G "${mock_log}.scan-request.*" >/dev/null; then
+    fail 'A reused first iteration ran again.'
+fi
+[[ -f "${mock_log}.lane-review-request.A.1" &&
+    -f "${mock_log}.lane-review-request.B.1" &&
+    -f "${mock_log}.iteration-request.A.2" &&
+    -f "${mock_log}.iteration-request.B.2" ]] &&
+    grep -Fxq 'Scan A: completed 2 of 2 iterations (1 reused from an earlier run of the same commit)' \
+        "${mock_log}.review-request" ||
+    fail 'A partially reused lane did not run its missing lane review and iteration.'
+
+# Cross-lane scans reuse only first iterations: the briefings and later
+# rounds run again.
+SECURITY_SCAN_CASE_SCANS=(
+    --security-scans 3 --scan-iterations 3 --iteration-mode cross-lane
+)
+run_security_scan_case cross-lane-reuse MOCK_SCAN_EMPTY_MODEL=claude-opus-5.5 \
+    -- --reuse-scans "$(
+        find "${security_scan_root}/cross-lane/output" -mindepth 1 -maxdepth 1 -type d |
+            head -n 1
+    )"
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/cross-lane-reuse/stdout" >&2
+    fail "A cross-lane run with reused first iterations failed with exit ${SECURITY_SCAN_CASE_EXIT}."
+fi
+if compgen -G "${mock_log}.scan-request.*" >/dev/null; then
+    fail 'A reused cross-lane first iteration ran again.'
+fi
+[[ -f "${mock_log}.briefing-request.1" && -f "${mock_log}.briefing-request.2" &&
+    -f "${mock_log}.iteration-request.A.2" && -f "${mock_log}.iteration-request.C.3" ]] ||
+    fail 'A cross-lane run with reused first iterations skipped its briefings or later rounds.'
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const summary = JSON.parse(fs.readFileSync(
+  path.join(process.argv[2], "security-scans", "security-scans.json"), "utf8"));
+if (summary.Scans.some((scan) => !scan.Lane.Iterations[0].Reused ||
+      scan.Lane.Iterations[1].Reused !== null ||
+      scan.Reused.LaterIterations.length !== 0)) {
+  throw new Error(`unexpected cross-lane reuse: ${JSON.stringify(summary.Scans)}`);
+}
+JS
 
 # In scope 2 every scan finishes before research starts, so no scan session
 # can see research evidence (the mock fails a scan that can), and research

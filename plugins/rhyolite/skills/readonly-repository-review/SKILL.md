@@ -440,9 +440,12 @@ identically through `security-cross-lane-iteration-prompt.txt`, so lanes
 stop being independent after their first iteration while their iterations
 still run isolated. A failed briefing stops every lane's iterations, and
 every lane stops early when a briefing finds the scans exhausted and the
-round added no finding. Iterative scans cannot reuse scan reports yet, and
-a harness that reads the snapshot only through the offline snapshot
-transport keeps the integrated security pass.
+round added no finding. With `--reuse-scans`, a lane imports its reused
+first iteration and, in per-lane mode, its reused later iterations and
+lane review packets, each verified again against its approval-bound
+digest, and resumes at its first missing step. A harness that reads the
+snapshot only through the offline snapshot transport keeps the integrated
+security pass.
 
 Failed-lane analysis: when a scan, iteration, lane review, or briefing
 fails, the trusted runner writes `security-scans/lane-failure-analysis.md`
@@ -868,8 +871,9 @@ Before invoking the runner:
     that their findings are less independent, the consolidation
     model, the same-session report request (`ScanReportRecovery`), and, for
     each scan with `Reuse`, the earlier run ID, scan label, finding count,
-    and report SHA-256, and state that more scans use proportionally more AI
-    credits and that a reused scan does not run again. When
+    and report SHA-256, plus any reused `LaterIterations` and `LaneReviews`
+    with their digests, and state that more scans use proportionally more AI
+    credits and that reused work does not run again. When
     `SecurityScans.Iterations.Count` is above `1`, show the iterations per
     scan and `Iterations.Mode`. For `per-lane`, show the lane review model
     and effort, the early-stop rule, that each later iteration sees only
@@ -949,8 +953,8 @@ Before invoking the runner:
     extra scan models, consolidation model, and, for more than one scan,
     the iterations per scan: `1 iteration per scan (Recommended)`,
     `2 iterations per scan`, and `3 iterations per scan`, passing two or
-    three with `--scan-iterations` and clearing any `ReuseScans=` value;
-    with two or three iterations, the iteration mode:
+    three with `--scan-iterations`; with two or three iterations, the
+    iteration mode:
     `Per-lane reviews - each scan keeps its own evidence (Recommended)` and
     `Cross-lane briefings - one shared briefing per round`, passing
     `--iteration-mode cross-lane` for cross-lane briefings; and then the

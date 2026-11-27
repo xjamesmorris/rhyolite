@@ -720,7 +720,9 @@ start the review yet. Instead:
    with the warning that those scans share a model, reasoning effort, and
    context tier, so their findings are less independent, the
    consolidation model, and, for each scan with `Reuse`, the earlier run ID,
-   scan label, finding count, and report SHA-256; state that the scans run
+   scan label, finding count, and report SHA-256, plus any reused
+   `LaterIterations` and `LaneReviews` with their SHA-256 digests; state
+   that the scans run
    in isolated sessions with an identical prompt, the others waiting for a
    free slot, that more
    scans use proportionally more AI credits, that the review fails when
@@ -839,8 +841,8 @@ that order. Ask the iterations per scan with
 `1 iteration per scan (Recommended)`, `2 iterations per scan`, and
 `3 iterations per scan`, offering a known answer first as
 `Keep current - <value> (Recommended)`, and pass two or three with
-`--scan-iterations`; iterations clear any `ReuseScans=` value. With two or
-three iterations, ask the iteration mode with
+`--scan-iterations`. With two or three iterations, ask the iteration mode
+with
 `Per-lane reviews - each scan keeps its own evidence (Recommended)` and
 `Cross-lane briefings - one shared briefing per round`, offering a known
 answer first as `Keep current - <value> (Recommended)`, and pass

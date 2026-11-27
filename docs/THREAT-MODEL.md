@@ -651,7 +651,13 @@
   contract; binds its SHA-256 digest into the approval hash; and, before
   consolidation, copies it and verifies the digest and contract again, so a
   report changed after approval fails that scan without a worker. Reused
-  reports are untrusted evidence exactly like fresh scan reports.
+  reports are untrusted evidence exactly like fresh scan reports. With
+  per-lane iterations, reused later iterations and lane review packets come
+  only from the same lane of an earlier per-lane run whose lane reviews ran
+  on the approved consolidation model and effort; each digest is
+  approval-bound, and each packet is validated again against the lane's
+  finding IDs and sanitized like a fresh packet before a later iteration
+  reads it.
 - Iterative scans carry model output from one session into the next: a lane
   review packet and the lane's earlier reports, all produced by models that
   read untrusted repository content, reach the lane's next iteration. Every
@@ -759,8 +765,9 @@
 - A reused scan report reflects the scan prompt of the Rhyolite release that
   produced it; reuse requires the same scan protocol name, not an identical
   prompt. With the default quorum (two of three or four scans, three of
-  five or six), a review can consolidate fewer scans than it started when
-  others fail, and discloses each failed scan.
+  five or six, and half of the lanes, rounded up, with iterations), a
+  review can consolidate fewer scans than it started when others fail, and
+  discloses each failed scan.
 - Claims, reputation, community, prior-art, and provenance indicators can be
   false positives or miss context. They are advisory, never verdicts about
   people, and require human review before they are shared or acted on.

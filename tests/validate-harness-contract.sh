@@ -7612,11 +7612,17 @@ assert_scan_launcher_rejected launcher-scan-iterations-single \
     'Iterative security scans require multiple security scans.'
 launcher_iteration_reuse_folder="${fixture_root}/launcher iteration reuse/20261026-170519-4448ff3f62cd4db9"
 mkdir -p -- "${launcher_iteration_reuse_folder}"
+# Iterative scans can reuse an earlier run's scans.
 run_scan_launcher launcher-scan-iterations-reuse "${launcher_scan_state}" \
-    --security-scans 2 --scan-iterations 2 \
+    --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 2 \
     --reuse-scans "${launcher_iteration_reuse_folder}"
-assert_scan_launcher_rejected launcher-scan-iterations-reuse \
-    'Reusing security scans is not available with iterative scans.'
+assert_scan_launcher_block launcher-scan-iterations-reuse \
+    'gpt-5.6-sol:max claude-opus-5.5:max ' \
+    SecurityScans=2 \
+    ScanModel=claude-opus-5.5:max \
+    ConsolidationModel=gpt-5.6-sol:max \
+    ScanIterations=2 \
+    "ReuseScans=$(realpath -e -- "${launcher_iteration_reuse_folder}")"
 # Cross-lane mode reaches the setup block only with iterations; per-lane is
 # the default and adds nothing.
 run_scan_launcher launcher-iteration-mode "${launcher_scan_state}" \

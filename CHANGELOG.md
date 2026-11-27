@@ -4,6 +4,14 @@
 
 ### Added
 
+- `--reuse-scans` now works with iterative scans. A reused scan imports its
+  earlier report as its first iteration; with per-lane iterations it also
+  imports the contiguous later iterations and lane review packets of the
+  same lane of an earlier per-lane run whose lane reviews ran on the same
+  consolidation model and effort, and resumes at its first missing step.
+  The effective plan binds each reused report and packet by its SHA-256
+  digest (`Reuse.LaterIterations`, `Reuse.LaneReviews`), and the run checks
+  each again before use. Cross-lane runs reuse first iterations only.
 - Failed-lane analysis: with two to six scans, when a scan, an iteration, a
   lane review, or a cross-lane briefing fails, Rhyolite writes
   `security-scans/lane-failure-analysis.md`. It lists each failed subject,
@@ -50,8 +58,8 @@
   the lane review model and the most scan and lane review sessions;
   `security-scans.json` adds a `Lane` object per scan. The launcher, the
   direct runner, and both in-session agents accept the option, and plan
-  approval's `Edit setup` can change it. Iterative scans cannot reuse scan
-  reports yet and are unavailable with OpenAI Codex CLI. A model that the
+  approval's `Edit setup` can change it. Iterative scans are unavailable
+  with OpenAI Codex CLI. A model that the
   provider declines in any scan, iteration, or lane review is now never
   sent another request for that repository, including by a scan that
   shares the model and starts later. Iterative scans by default require

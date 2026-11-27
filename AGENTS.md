@@ -176,8 +176,8 @@ supported and must not drive new work.
   limits how many scans run at once (default three); it is not remembered
   and reaches the setup block as `ScanConcurrency=`. `--scan-iterations
   1-3|default` runs each of two to six scans as a lane of that many
-  iterations; it rejects `--reuse-scans`, is not remembered, and reaches
-  the setup block as `ScanIterations=`. `--iteration-mode
+  iterations; it is not remembered and reaches the setup block as
+  `ScanIterations=`. `--iteration-mode
   per-lane|cross-lane|default` accepts `cross-lane` only with
   `--scan-iterations 2` or `3`, is not remembered, and reaches the setup
   block as `IterationMode=cross-lane`. `--mechanical-model
@@ -515,9 +515,17 @@ supported and must not drive new work.
   pins the earlier commit; the earlier run folder and each reused report's
   SHA-256 digest are approval-bound `SecurityScans` data; and the scan phase
   copies each reused report and verifies its digest and the scan contract
-  again instead of running that scan. Every folder and file on the way must
-  be owned by the current user, must not be a symbolic link, and must not be
-  writable by others.
+  again instead of running that scan. With iterations, a reused scan's lane
+  imports that report as its first iteration; with per-lane iterations, it
+  also imports the contiguous later iterations and lane review packets of
+  the same lane of an earlier per-lane run whose lane reviews ran on the
+  approved consolidation model and effort. Their digests are approval-bound
+  as `Reuse.LaterIterations` and `Reuse.LaneReviews`, each is validated
+  again (packets against the lane's finding IDs) before use, a mismatch
+  fails that iteration or lane review without a worker, and the lane
+  resumes at its first missing step. Cross-lane runs reuse first iterations
+  only. Every folder and file on the way must be owned by the current user,
+  must not be a symbolic link, and must not be writable by others.
 - Iterative security scans are approval-bound as `SecurityScans.Iterations`.
   With `--scan-iterations 2` or `3` and two to six scans, each scan is a
   lane of up to that many iterations, each a fresh session and runtime home
@@ -560,8 +568,8 @@ supported and must not drive new work.
   completed one; every scan-phase session's stop handler marks the phase as
   stopping before it exits, because the runner signals a process tree
   child-first, so no waiting scan, iteration, or briefing starts after a
-  stop request. Iterative scans reject `--reuse-scans` and are unavailable
-  on the offline snapshot transport.
+  stop request. Iterative scans are unavailable on the offline snapshot
+  transport.
 - The failed-lane analysis is approval-bound as
   `SecurityScans.LaneFailureAnalysis` (null with one scan). After the scan
   phase, when a scan, iteration, lane review, or cross-lane briefing

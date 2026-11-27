@@ -147,6 +147,12 @@ declare -a SECURITY_SCAN_REUSE_LABELS=()
 declare -a SECURITY_SCAN_REUSE_SESSIONS=()
 declare -a SECURITY_SCAN_REUSE_COUNTS=()
 declare -a SECURITY_SCAN_REUSE_SHA256=()
+# With per-lane iterations, a lane's reused later iterations and lane reviews
+# from the same lane of an earlier per-lane run, as space-separated
+# "<iteration>:<finding count>:<report SHA-256>" and
+# "<after iteration>:<packet SHA-256>" tokens.
+declare -a SECURITY_SCAN_REUSE_LATER_ITERATIONS=()
+declare -a SECURITY_SCAN_REUSE_LANE_REVIEWS=()
 # Provider refusals (RefusalPolicy): see refusal_policy_json.
 REFUSAL_POLICY_PROTOCOL_VERSION=1
 ENABLE_PUBLIC_RESEARCH=0
@@ -289,7 +295,9 @@ Options:
                                    scans from an earlier run output folder of
                                    the same repository and commit when the
                                    harness, context, scan model, and effort
-                                   match; only the other scans run again
+                                   match; only the other scans run again;
+                                   with per-lane iterations, also each lane's
+                                   later iterations and lane reviews
   --fleet-mode standard            Retired; accepted with no effect for compatibility
   --enable-public-research         Legacy alias for --scope 2; never combine with --scope
   --enable-provenance-research     Legacy alias for --scope 3 with
@@ -2025,12 +2033,67 @@ security_scan_reuse_json() {
         printf 'null'
         return 0
     fi
-    printf '{"RunId":"%s","Label":"%s","SessionId":%s,"FindingCount":%s,"ReportSha256":"%s"}' \
+    printf '{"RunId":"%s","Label":"%s","SessionId":%s,"FindingCount":%s,"ReportSha256":"%s"' \
         "${REUSE_SCANS_RUN_ID}" \
         "${SECURITY_SCAN_REUSE_LABELS[index]}" \
         "$(json_string_or_null "${SECURITY_SCAN_REUSE_SESSIONS[index]}")" \
         "${SECURITY_SCAN_REUSE_COUNTS[index]}" \
         "${SECURITY_SCAN_REUSE_SHA256[index]}"
+    if ((SECURITY_SCAN_ITERATIONS > 1)); then
+        python3 - reuse-items \
+            "${SECURITY_SCAN_REUSE_LATER_ITERATIONS[index]-}" \
+            "${SECURITY_SCAN_REUSE_LANE_REVIEWS[index]-}" <<'PY'
+import json
+import sys
+
+later, lane_reviews = sys.argv[2:4]
+iterations = []
+for token in later.split():
+    number, count, digest = token.split(":")
+    iterations.append({"Iteration": int(number), "FindingCount": int(count),
+                       "ReportSha256": digest})
+reviews = []
+for token in lane_reviews.split():
+    number, digest = token.split(":")
+    reviews.append({"AfterIteration": int(number), "PacketSha256": digest})
+sys.stdout.write(',"LaterIterations":' + json.dumps(iterations, separators=(",", ":"))
+                 + ',"LaneReviews":' + json.dumps(reviews, separators=(",", ":")))
+PY
+    fi
+    printf '}'
+}
+
+# Print the approved token of one reused later iteration or lane review of a
+# scan without its number, or return 1 when that item is not reused.
+#   security_scan_reused_item <tokens> <number>
+security_scan_reused_item() {
+    local token
+
+    for token in $1; do
+        if [[ "${token%%:*}" == "$2" ]]; then
+            printf '%s' "${token#*:}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Print how many of this lane's iterations and lane reviews the plan reuses
+# from an earlier run, as "<iterations> <lane reviews>".
+security_scan_reused_depth() {
+    local index="$1"
+    local iterations=0 reviews=0 token
+
+    if [[ -n "${SECURITY_SCAN_REUSE_SHA256[index]-}" ]]; then
+        iterations=1
+        for token in ${SECURITY_SCAN_REUSE_LATER_ITERATIONS[index]-}; do
+            iterations=$((iterations + 1))
+        done
+        for token in ${SECURITY_SCAN_REUSE_LANE_REVIEWS[index]-}; do
+            reviews=$((reviews + 1))
+        done
+    fi
+    printf '%s %s\n' "${iterations}" "${reviews}"
 }
 
 security_scans_json() {
@@ -2244,6 +2307,24 @@ security_scans_text() {
                         "${REUSE_SCANS_RUN_ID}" \
                         "${SECURITY_SCAN_REUSE_COUNTS[index]}" \
                         "${SECURITY_SCAN_REUSE_SHA256[index]}"
+                read -r reuse_iterations reuse_reviews < <(
+                    security_scan_reused_depth "${index}"
+                )
+                reuse_parts=()
+                ((reuse_iterations < 2)) ||
+                    reuse_parts+=("iteration$( ((reuse_iterations == 2)) && printf ' 2' || printf 's 2-%s' "${reuse_iterations}")")
+                ((reuse_reviews < 1)) ||
+                    reuse_parts+=("lane review$( ((reuse_reviews == 1)) && printf ' 1' || printf 's 1-%s' "${reuse_reviews}")")
+                if ((${#reuse_parts[@]})); then
+                    printf '; also its %s, %sverified against its approved SHA-256 digest' \
+                        "$(
+                            ((${#reuse_parts[@]} == 1)) && printf '%s' "${reuse_parts[0]}" ||
+                                printf '%s and %s' "${reuse_parts[0]}" "${reuse_parts[1]}"
+                        )" \
+                        "$(
+                            ((reuse_iterations + reuse_reviews > 2)) && printf 'each '
+                        )"
+                fi
             )"
     done
     if [[ -n "${REUSE_SCANS_RUN_ID}" ]]; then
@@ -3815,7 +3896,122 @@ print(len(blocks))
 PY
 }
 
+# Validate the packet of one kind in the first candidate file that holds a
+# valid one, write the packet to <output>, and print its state; otherwise
+# print the first candidate's diagnostic and return 1. A lane packet
+# (RHYOLITE_SECURITY_ITERATION_PACKET_V1) may name only its own lane's
+# finding IDs; a briefing packet (RHYOLITE_SECURITY_BRIEFING_PACKET_V1) may
+# name any scan's finding IDs so far.
+#   validate_security_iteration_packet <lane|briefing> <output> <ids>
+#       <candidate>...
+validate_security_iteration_packet() {
+    python3 - "${SECURITY_ITERATION_PACKET_CHARACTER_LIMIT}" \
+        "${SECURITY_BRIEFING_PACKET_CHARACTER_LIMIT}" "$@" <<'PY'
+import re
+import sys
+
+lane_limit, briefing_limit, kind, output_path, ids_path = sys.argv[1:6]
+candidates = sys.argv[6:]
+COMMON = ["VERIFIED FINDINGS", "REJECTED FINDINGS", "UNEXPLORED AREAS",
+          "HYPOTHESES TO TEST"]
+if kind == "briefing":
+    MARKER = "RHYOLITE_SECURITY_BRIEFING_PACKET_V1"
+    STATE_LABEL = "SCANS STATE"
+    SECTIONS = COMMON + ["GUIDANCE FOR EVERY SCAN"]
+    limit = int(briefing_limit)
+    FOREIGN = "The briefing names a finding ID that no scan reported: {}."
+else:
+    MARKER = "RHYOLITE_SECURITY_ITERATION_PACKET_V1"
+    STATE_LABEL = "LANE STATE"
+    SECTIONS = COMMON + ["GUIDANCE FOR THE NEXT ITERATION"]
+    limit = int(lane_limit)
+    FOREIGN = "The packet names a finding ID that is not from this scan: {}."
+START = MARKER
+END = "END_" + MARKER
+MISSING = f"The reply does not contain a {MARKER} packet."
+STATES = ("productive", "slowing", "exhausted")
+DELIMITER = re.compile(r"^={80,}$")
+IDENTIFIER = re.compile(r"\b[A-F][1-9]-[0-9]{1,3}\b")
+STATE = re.compile(STATE_LABEL + r":\s*([A-Za-z]+)\.?")
+
+
+def clean(value):
+    return value.strip().strip("`*").strip()
+
+
+with open(ids_path, encoding="utf-8") as stream:
+    allowed = {line.strip() for line in stream if line.strip()}
+
+
+def check(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            lines = stream.read().splitlines()
+    except OSError:
+        return None, MISSING
+    starts = [i for i, line in enumerate(lines) if clean(line) == START]
+    if not starts:
+        return None, MISSING
+    start = starts[-1]
+    ends = [i for i in range(start + 1, len(lines)) if clean(lines[i]) == END]
+    if not ends:
+        return None, f"The packet has no {END} line after its start."
+    body = [line.rstrip() for line in lines[start + 1:ends[0]]]
+    packet = "\n".join([START] + body + [END]) + "\n"
+    if len(packet) > limit:
+        return None, f"The packet has {len(packet)} characters; the limit is {limit}."
+    filled = [i for i, line in enumerate(body) if line.strip()]
+    if not filled:
+        return None, "The packet is empty."
+    state = STATE.fullmatch(clean(body[filled[0]]))
+    if not state or state.group(1).lower() not in STATES:
+        return None, f"The packet must begin with {STATE_LABEL}: productive, slowing, or exhausted."
+    # The trusted runner reads the state back from the accepted packet, so
+    # the packet keeps its state line in one canonical form.
+    body[filled[0]] = f"{STATE_LABEL}: {state.group(1).lower()}"
+    positions = []
+    for section in SECTIONS:
+        found = [i for i, line in enumerate(body) if clean(line) == section]
+        if len(found) != 1:
+            return None, f"The packet must contain the section {section} exactly once."
+        positions.append(found[0])
+    if positions != sorted(positions) or positions[0] < filled[0]:
+        return None, "The packet sections are not in the required order."
+    for name, first, last in zip(SECTIONS, positions, positions[1:] + [len(body)]):
+        if not any(line.strip() for line in body[first + 1:last]):
+            return None, f"The packet section {name} is empty."
+    for line in body:
+        stripped = line.strip()
+        if DELIMITER.match(stripped):
+            return None, "The packet contains a line of 80 or more = characters."
+        if len(stripped) > 1 and stripped.startswith("|") and stripped.endswith("|"):
+            return None, "The packet contains a Markdown table line."
+        for identifier in IDENTIFIER.findall(line):
+            if identifier not in allowed:
+                return None, FOREIGN.format(identifier)
+    packet = "\n".join([START] + body + [END]) + "\n"
+    if len(packet) > limit:
+        return None, f"The packet has {len(packet)} characters; the limit is {limit}."
+    return (state.group(1).lower(), packet), ""
+
+
+first_problem = ""
+for candidate in candidates:
+    result, problem = check(candidate)
+    if result:
+        lane_state, packet = result
+        with open(output_path, "w", encoding="utf-8") as stream:
+            stream.write(packet)
+        print(lane_state)
+        sys.exit(0)
+    first_problem = first_problem or problem
+print(first_problem or MISSING)
+sys.exit(1)
+PY
+}
+
 security_scan_reuse_error() {
+    [[ -z "${reuse_ids-}" ]] || rm -f -- "${reuse_ids}"
     print_runner_error \
         "$1" \
         'security scan reuse' \
@@ -3834,11 +4030,15 @@ security_scan_reuse_error() {
 # validator. Every folder and file on the way must be owned by the current
 # user, must not be a symbolic link, and must not be writable by others. The
 # earlier commit becomes the requested commit, and each reused report's
-# SHA-256 digest is approval-bound plan data.
+# SHA-256 digest is approval-bound plan data. With iterations, a scan reuses
+# its earlier first iteration; with per-lane iterations, a scan also reuses
+# the contiguous later iterations and lane reviews of the same lane of an
+# earlier per-lane run whose lane reviews ran on this plan's consolidation
+# model and effort, each validated again and approval-bound by its digest.
 resolve_security_scan_reuse() {
     local resolved kind field_one field_two field_three report count digest
-    local index matched=0
-    local -a scan_specs=()
+    local index matched=0 reuse_ids label packet depth reviews
+    local -a scan_specs=() reuse_depth=() reuse_blocked=()
 
     ((SECURITY_SCAN_COUNT > 1)) ||
         security_scan_reuse_error \
@@ -3864,8 +4064,23 @@ resolve_security_scan_reuse() {
         SECURITY_SCAN_REUSE_SESSIONS[index]=''
         SECURITY_SCAN_REUSE_COUNTS[index]=''
         SECURITY_SCAN_REUSE_SHA256[index]=''
+        SECURITY_SCAN_REUSE_LATER_ITERATIONS[index]=''
+        SECURITY_SCAN_REUSE_LANE_REVIEWS[index]=''
+        reuse_depth[index]=0
+        reuse_blocked[index]=0
     done
     REUSE_SCANS_FOLDER="${resolved}"
+    # With iterations, the finding IDs of the lane being resolved, so that a
+    # reused lane review packet is validated against exactly the IDs it may
+    # name.
+    reuse_ids=''
+    if ((SECURITY_SCAN_ITERATIONS > 1)); then
+        reuse_ids="$(mktemp "${TMPDIR:-/tmp}/rhyolite-reuse-ids.XXXXXXXX")" ||
+            security_scan_reuse_error \
+                'The earlier scans could not be checked.' \
+                'A temporary file could not be created.' \
+                'Check that TMPDIR is writable, then plan again.'
+    fi
     while IFS=$'\t' read -r kind field_one field_two field_three; do
         case "${kind}" in
             ERROR)
@@ -3889,12 +4104,58 @@ resolve_security_scan_reuse() {
                 SECURITY_SCAN_REUSE_COUNTS[index]="${count}"
                 SECURITY_SCAN_REUSE_SHA256[index]="${digest}"
                 matched=$((matched + 1))
+                reuse_depth[index]=1
+                if ((SECURITY_SCAN_ITERATIONS > 1)); then
+                    : > "${reuse_ids}"
+                    security_scan_report_tool evidence "${report}" \
+                        "$(security_scan_label "${index}")1" /dev/null \
+                        "${reuse_ids}" >/dev/null 2>&1 ||
+                        reuse_blocked[index]=1
+                fi
+                ;;
+            REVIEW)
+                # The lane review after the last reused iteration.
+                index="${field_one}"
+                ((!reuse_blocked[index] &&
+                    reuse_depth[index] == field_two)) || continue
+                label="$(security_scan_label "${index}")"
+                packet="${REUSE_SCANS_FOLDER}/${slugs[0]}/security-scans/scan-${label,,}/lane-review-${field_two}/packet.txt"
+                if [[ -f "${packet}" && ! -L "${packet}" ]] &&
+                    validate_security_iteration_packet lane /dev/null \
+                        "${reuse_ids}" "${packet}" >/dev/null 2>&1; then
+                    SECURITY_SCAN_REUSE_LANE_REVIEWS[index]+="${SECURITY_SCAN_REUSE_LANE_REVIEWS[index]:+ }${field_two}:$(sha256_hex < "${packet}")"
+                else
+                    reuse_blocked[index]=1
+                fi
+                ;;
+            ITERATION)
+                index="${field_one}"
+                depth="${reuse_depth[index]}"
+                read -r _ reviews < <(security_scan_reused_depth "${index}")
+                ((!reuse_blocked[index] && field_two == depth + 1 &&
+                    reviews == depth)) || continue
+                label="$(security_scan_label "${index}")"
+                report="${REUSE_SCANS_FOLDER}/${slugs[0]}/security-scans/scan-${label,,}/iteration-${field_two}/scan-report.txt"
+                if [[ -f "${report}" && ! -L "${report}" ]] &&
+                    count="$(security_scan_report_tool validate "${report}")" &&
+                    security_scan_report_tool evidence "${report}" \
+                        "${label}${field_two}" /dev/null "${reuse_ids}" \
+                        >/dev/null 2>&1; then
+                    SECURITY_SCAN_REUSE_LATER_ITERATIONS[index]+="${SECURITY_SCAN_REUSE_LATER_ITERATIONS[index]:+ }${field_two}:${count}:$(sha256_hex < "${report}")"
+                    reuse_depth[index]="${field_two}"
+                else
+                    reuse_blocked[index]=1
+                fi
                 ;;
         esac
     done < <(
         python3 - "${REUSE_SCANS_FOLDER}" "${slugs[0]}" \
             "${canonical_urls[0]}" "${HARNESS}" "${CONTEXT_TIER}" \
             "${SECURITY_SCAN_PROTOCOL}" "${REUSE_SCANS_REPORT_BYTE_LIMIT}" \
+            "${SECURITY_SCAN_ITERATIONS}" "${SECURITY_ITERATION_MODE}" \
+            "${CONSOLIDATION_MODEL}:${CONSOLIDATION_REASONING_EFFORT}" \
+            "${SECURITY_ITERATION_PROTOCOL}" "${SECURITY_LANE_REVIEW_PROTOCOL}" \
+            "${SECURITY_ITERATION_PACKET_PROTOCOL}" \
             "${scan_specs[@]}" <<'PY'
 import json
 import os
@@ -3902,8 +4163,11 @@ import re
 import stat
 import sys
 
-folder, slug, url, harness, context, protocol, limit = sys.argv[1:8]
-specs = sys.argv[8:]
+(folder, slug, url, harness, context, protocol, limit, iterations, mode,
+ consolidation, iteration_protocol, review_protocol,
+ packet_protocol) = sys.argv[1:14]
+specs = sys.argv[14:]
+iterations = int(iterations)
 SESSION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
@@ -3979,16 +4243,61 @@ for label in "abcdef" if trusted(scans, True) else "":
         "Label": label.upper(),
         "Spec": f"{scan.get('Model')}:{scan.get('ReasoningEffort')}",
         "Session": session if SESSION.fullmatch(session) else "-",
+        "Directory": directory,
     })
+earlier = scans_plan.get("Iterations") if isinstance(scans_plan.get("Iterations"), dict) else {}
+reviewer = earlier.get("LaneReview") if isinstance(earlier.get("LaneReview"), dict) else {}
+# Later iterations follow their own lane's earlier lane review packets, so
+# they are reused only from the same lane of an earlier per-lane run whose
+# lane reviews ran on this plan's consolidation model and effort, under the
+# same iteration, lane review, and packet protocols.
+deep = (iterations > 1 and mode == "per-lane" and earlier.get("Mode") == "per-lane"
+        and earlier.get("Protocol") == iteration_protocol
+        and reviewer.get("Protocol") == review_protocol
+        and reviewer.get("PacketProtocol") == packet_protocol
+        and f"{reviewer.get('Model')}:{reviewer.get('ReasoningEffort')}" == consolidation)
+
+
+def completed(directory, name, spec):
+    state = load(os.path.join(directory, name)) if trusted(directory, True) else None
+    return (state is not None and state.get("Status") == "Completed"
+            and f"{state.get('Model')}:{state.get('ReasoningEffort')}" == spec)
+
+
+def usable(path):
+    return trusted(path, False) and 0 < os.lstat(path).st_size <= int(limit)
+
+
 print(f"RUN\t{run_id}\t{commit}")
 used = set()
 for index, spec in enumerate(specs):
-    match = next((c for c in candidates if c["Spec"] == spec and c["Label"] not in used), None)
-    if match:
-        used.add(match["Label"])
-        print(f"SCAN\t{index}\t{match['Label']}\t{match['Session']}")
+    label = "ABCDEF"[index]
+    match = next((c for c in candidates if c["Spec"] == spec
+                  and c["Label"] == label and c["Label"] not in used), None)
+    match = match or next((c for c in candidates if c["Spec"] == spec
+                           and c["Label"] not in used), None)
+    if not match:
+        continue
+    used.add(match["Label"])
+    print(f"SCAN\t{index}\t{match['Label']}\t{match['Session']}")
+    if not deep or match["Label"] != label:
+        continue
+    for number in range(2, iterations + 1):
+        review = os.path.join(match["Directory"], f"lane-review-{number - 1}")
+        if not (completed(review, "review-state.json", consolidation)
+                and usable(os.path.join(review, "packet.txt"))):
+            break
+        print(f"REVIEW\t{index}\t{number - 1}")
+        iteration = os.path.join(match["Directory"], f"iteration-{number}")
+        if not (completed(iteration, "scan-state.json", spec)
+                and usable(os.path.join(iteration, "scan-report.txt"))):
+            break
+        print(f"ITERATION\t{index}\t{number}")
 PY
     )
+    [[ -z "${reuse_ids}" ]] || rm -f -- "${reuse_ids}"
+    reuse_ids=''
+
     ((matched > 0)) ||
         security_scan_reuse_error \
             'No completed scan of the earlier run matches this plan.' \
@@ -4161,13 +4470,6 @@ if ((SECURITY_SCAN_ITERATIONS > 1 && SECURITY_SCAN_COUNT == 1)); then
         'Iterative security scans require multiple security scans.' \
         'With one security scan the review worker performs the integrated security pass, so no scan can iterate.' \
         'Pass --security-scans 2 through 6 with --scan-iterations, or remove --scan-iterations.'
-fi
-# Reused reports cannot yet seed or replace scan iterations.
-if ((SECURITY_SCAN_ITERATIONS > 1)) && [[ -n "${REUSE_SCANS_INPUT}" ]]; then
-    security_scan_usage_error \
-        'Reusing security scans is not available with iterative scans.' \
-        "An earlier run's scan reports cannot seed or replace scan iterations." \
-        'Remove --reuse-scans, or run one iteration per scan.'
 fi
 case "${SECURITY_ITERATION_MODE_INPUT}" in
     ''|default|per-lane) SECURITY_ITERATION_MODE='per-lane' ;;
@@ -7947,119 +8249,6 @@ run_security_scan_iteration() {
     done
 }
 
-# Validate the packet of one kind in the first candidate file that holds a
-# valid one, write the packet to <output>, and print its state; otherwise
-# print the first candidate's diagnostic and return 1. A lane packet
-# (RHYOLITE_SECURITY_ITERATION_PACKET_V1) may name only its own lane's
-# finding IDs; a briefing packet (RHYOLITE_SECURITY_BRIEFING_PACKET_V1) may
-# name any scan's finding IDs so far.
-#   validate_security_iteration_packet <lane|briefing> <output> <ids>
-#       <candidate>...
-validate_security_iteration_packet() {
-    python3 - "${SECURITY_ITERATION_PACKET_CHARACTER_LIMIT}" \
-        "${SECURITY_BRIEFING_PACKET_CHARACTER_LIMIT}" "$@" <<'PY'
-import re
-import sys
-
-lane_limit, briefing_limit, kind, output_path, ids_path = sys.argv[1:6]
-candidates = sys.argv[6:]
-COMMON = ["VERIFIED FINDINGS", "REJECTED FINDINGS", "UNEXPLORED AREAS",
-          "HYPOTHESES TO TEST"]
-if kind == "briefing":
-    MARKER = "RHYOLITE_SECURITY_BRIEFING_PACKET_V1"
-    STATE_LABEL = "SCANS STATE"
-    SECTIONS = COMMON + ["GUIDANCE FOR EVERY SCAN"]
-    limit = int(briefing_limit)
-    FOREIGN = "The briefing names a finding ID that no scan reported: {}."
-else:
-    MARKER = "RHYOLITE_SECURITY_ITERATION_PACKET_V1"
-    STATE_LABEL = "LANE STATE"
-    SECTIONS = COMMON + ["GUIDANCE FOR THE NEXT ITERATION"]
-    limit = int(lane_limit)
-    FOREIGN = "The packet names a finding ID that is not from this scan: {}."
-START = MARKER
-END = "END_" + MARKER
-MISSING = f"The reply does not contain a {MARKER} packet."
-STATES = ("productive", "slowing", "exhausted")
-DELIMITER = re.compile(r"^={80,}$")
-IDENTIFIER = re.compile(r"\b[A-F][1-9]-[0-9]{1,3}\b")
-STATE = re.compile(STATE_LABEL + r":\s*([A-Za-z]+)\.?")
-
-
-def clean(value):
-    return value.strip().strip("`*").strip()
-
-
-with open(ids_path, encoding="utf-8") as stream:
-    allowed = {line.strip() for line in stream if line.strip()}
-
-
-def check(path):
-    try:
-        with open(path, encoding="utf-8", errors="replace") as stream:
-            lines = stream.read().splitlines()
-    except OSError:
-        return None, MISSING
-    starts = [i for i, line in enumerate(lines) if clean(line) == START]
-    if not starts:
-        return None, MISSING
-    start = starts[-1]
-    ends = [i for i in range(start + 1, len(lines)) if clean(lines[i]) == END]
-    if not ends:
-        return None, f"The packet has no {END} line after its start."
-    body = [line.rstrip() for line in lines[start + 1:ends[0]]]
-    packet = "\n".join([START] + body + [END]) + "\n"
-    if len(packet) > limit:
-        return None, f"The packet has {len(packet)} characters; the limit is {limit}."
-    filled = [i for i, line in enumerate(body) if line.strip()]
-    if not filled:
-        return None, "The packet is empty."
-    state = STATE.fullmatch(clean(body[filled[0]]))
-    if not state or state.group(1).lower() not in STATES:
-        return None, f"The packet must begin with {STATE_LABEL}: productive, slowing, or exhausted."
-    # The trusted runner reads the state back from the accepted packet, so
-    # the packet keeps its state line in one canonical form.
-    body[filled[0]] = f"{STATE_LABEL}: {state.group(1).lower()}"
-    positions = []
-    for section in SECTIONS:
-        found = [i for i, line in enumerate(body) if clean(line) == section]
-        if len(found) != 1:
-            return None, f"The packet must contain the section {section} exactly once."
-        positions.append(found[0])
-    if positions != sorted(positions) or positions[0] < filled[0]:
-        return None, "The packet sections are not in the required order."
-    for name, first, last in zip(SECTIONS, positions, positions[1:] + [len(body)]):
-        if not any(line.strip() for line in body[first + 1:last]):
-            return None, f"The packet section {name} is empty."
-    for line in body:
-        stripped = line.strip()
-        if DELIMITER.match(stripped):
-            return None, "The packet contains a line of 80 or more = characters."
-        if len(stripped) > 1 and stripped.startswith("|") and stripped.endswith("|"):
-            return None, "The packet contains a Markdown table line."
-        for identifier in IDENTIFIER.findall(line):
-            if identifier not in allowed:
-                return None, FOREIGN.format(identifier)
-    packet = "\n".join([START] + body + [END]) + "\n"
-    if len(packet) > limit:
-        return None, f"The packet has {len(packet)} characters; the limit is {limit}."
-    return (state.group(1).lower(), packet), ""
-
-
-first_problem = ""
-for candidate in candidates:
-    result, problem = check(candidate)
-    if result:
-        lane_state, packet = result
-        with open(output_path, "w", encoding="utf-8") as stream:
-            stream.write(packet)
-        print(lane_state)
-        sys.exit(0)
-    first_problem = first_problem or problem
-print(first_problem or MISSING)
-sys.exit(1)
-PY
-}
 
 # Accept a lane review packet from the sanitized final reply, falling back to
 # the timeline. On success sets SCAN_ATTEMPT_EXIT to 0 and LANE_REVIEW_STATE;
@@ -8568,6 +8757,135 @@ write_interrupted_cross_lane_state() {
         "${findings}"
 }
 
+# Import one approved iteration report of this lane from the earlier run
+# instead of running it: copy it, verify its approval-bound SHA-256 digest,
+# and validate it again; otherwise the iteration fails without a worker.
+# Returns 0 for a valid report and 1 otherwise, like a run iteration.
+import_reused_security_iteration() {
+    local iteration="$1"
+    local earlier source expected reused count started token
+
+    earlier="${REUSE_SCANS_FOLDER}/${slug}/security-scans/scan-${SECURITY_SCAN_REUSE_LABELS[scan_index],,}"
+    started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    if ((iteration == 1)); then
+        source="${earlier}/scan-report.txt"
+        expected="${SECURITY_SCAN_REUSE_SHA256[scan_index]}"
+        reused="$(security_scan_reuse_json "${scan_index}")"
+    else
+        source="${earlier}/iteration-${iteration}/scan-report.txt"
+        token="$(
+            security_scan_reused_item \
+                "${SECURITY_SCAN_REUSE_LATER_ITERATIONS[scan_index]-}" \
+                "${iteration}"
+        )"
+        expected="${token#*:}"
+        reused="$(
+            printf '{"RunId":"%s","Label":"%s","Iteration":%s,"ReportSha256":"%s"}' \
+                "${REUSE_SCANS_RUN_ID}" \
+                "${SECURITY_SCAN_REUSE_LABELS[scan_index]}" "${iteration}" \
+                "${expected}"
+        )"
+        mkdir -p -m 700 -- "${scan_directory}" ||
+            return 1
+    fi
+    : > "${scan_error}"
+    if [[ -n "${expected}" && -f "${source}" && ! -L "${source}" ]] &&
+        cp -- "${source}" "${scan_report}" 2>/dev/null &&
+        chmod 600 -- "${scan_report}" &&
+        [[ "$(sha256_hex < "${scan_report}")" == "${expected}" ]] &&
+        count="$(security_scan_report_tool validate "${scan_report}")"; then
+        write_security_scan_state "${scan_state}" "${scan_label}" \
+            "${MODEL}" "${REASONING_EFFORT}" Completed "${count}" 0 '' \
+            "${started}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '' '' \
+            NotNeeded 0 "${reused}"
+        scan_state_final=1
+        SCAN_ATTEMPT_COUNT="${count}"
+        review_progress "${scan_subject}" 'security-scan' \
+            "scan ${scan_label} reused the verified report of scan ${SECURITY_SCAN_REUSE_LABELS[scan_index]}$(
+                ((iteration == 1)) || printf ' iteration %s' "${iteration}"
+            ) from run ${REUSE_SCANS_RUN_ID}; ${count} $(
+                ((count == 1)) && printf 'finding' || printf 'findings'
+            )"
+        return 0
+    fi
+    rm -f -- "${scan_report}"
+    printf 'Security scan %s failed: the reused report of scan %s from run %s no longer matches its approved SHA-256 digest or the scan report contract.\n' \
+        "${scan_label}" "${SECURITY_SCAN_REUSE_LABELS[scan_index]}" \
+        "${REUSE_SCANS_RUN_ID}" >> "${scan_error}"
+    write_security_scan_state "${scan_state}" "${scan_label}" \
+        "${MODEL}" "${REASONING_EFFORT}" Failed 0 0 '' "${started}" \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" reuse-verification \
+        'the reused scan report no longer matched its approved digest or the scan report contract' \
+        NotReached 0 "${reused}"
+    scan_state_final=1
+    review_progress "${scan_subject}" 'security-scan' \
+        "scan ${scan_label} failed; its reused report no longer matched the approved plan"
+    return 1
+}
+
+# Import one approved lane review packet of this lane from the earlier run
+# instead of running the lane review: copy it, verify its approval-bound
+# SHA-256 digest, and validate it again against this lane's finding IDs;
+# otherwise the lane review fails without a worker and the scan stops
+# iterating. On success sets LANE_REVIEW_STATE like a run lane review.
+import_reused_lane_review() {
+    local iteration="$1"
+    local source expected reused result started candidate
+
+    security_lane_bind_review "${iteration}"
+    LANE_REVIEW_STATE=''
+    started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    source="${REUSE_SCANS_FOLDER}/${slug}/security-scans/scan-${SECURITY_SCAN_REUSE_LABELS[scan_index],,}/lane-review-${iteration}/packet.txt"
+    expected="$(
+        security_scan_reused_item \
+            "${SECURITY_SCAN_REUSE_LANE_REVIEWS[scan_index]-}" "${iteration}"
+    )"
+    reused="$(
+        printf '{"RunId":"%s","Label":"%s","AfterIteration":%s,"PacketSha256":"%s"}' \
+            "${REUSE_SCANS_RUN_ID}" \
+            "${SECURITY_SCAN_REUSE_LABELS[scan_index]}" "${iteration}" \
+            "${expected}"
+    )"
+    candidate="${scan_directory}/reused-packet.txt"
+    if ! mkdir -m 700 -- "${scan_directory}" 2>> "${lane_directory}/errors.txt"; then
+        scan_state_final=1
+        return 1
+    fi
+    : > "${scan_error}"
+    if [[ -n "${expected}" && -f "${source}" && ! -L "${source}" ]] &&
+        cp -- "${source}" "${candidate}" 2>/dev/null &&
+        chmod 600 -- "${candidate}" &&
+        [[ "$(sha256_hex < "${candidate}")" == "${expected}" ]] &&
+        result="$(
+            validate_security_iteration_packet lane "${scan_report}" \
+                "${lane_ids_path}" "${candidate}"
+        )"; then
+        rm -f -- "${candidate}"
+        chmod 600 -- "${scan_report}"
+        LANE_REVIEW_STATE="${result}"
+        write_security_scan_state "${scan_state}" "${scan_label}" \
+            "${MODEL}" "${REASONING_EFFORT}" Completed 0 0 '' \
+            "${started}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '' '' \
+            NotNeeded 0 "${reused}"
+        scan_state_final=1
+        review_progress "${scan_subject}" 'security-scan' \
+            "scan ${lane_label} lane review after iteration ${iteration} reused from run ${REUSE_SCANS_RUN_ID}; lane state ${result}"
+        return 0
+    fi
+    rm -f -- "${candidate}" "${scan_report}"
+    printf 'Security scan %s lane review after iteration %s failed: its reused packet from run %s no longer matches its approved SHA-256 digest or the packet contract.\n' \
+        "${lane_label}" "${iteration}" "${REUSE_SCANS_RUN_ID}" >> "${scan_error}"
+    write_security_scan_state "${scan_state}" "${scan_label}" \
+        "${MODEL}" "${REASONING_EFFORT}" Failed 0 0 '' "${started}" \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" reuse-verification \
+        'the reused lane review packet no longer matched its approved digest or the packet contract' \
+        NotReached 0 "${reused}"
+    scan_state_final=1
+    review_progress "${scan_subject}" 'security-scan' \
+        "scan ${lane_label} lane review after iteration ${iteration} failed; its reused packet no longer matched the approved plan"
+    return 1
+}
+
 # Run one isolated security scan lane as a background subshell of the
 # repository process. A lane is one scan and, with iterations, its later
 # iterations; it uses its own sessions, runtime homes, model, and artifacts
@@ -8608,8 +8926,11 @@ run_one_security_scan() {
     local LANE_REVIEW_STATE=''
     local iteration status completed=0 stop_reason='completed'
     local iteration_findings=0 total_findings=0
-    local lane_state_owner=1
+    local lane_state_owner=1 reused_iterations reused_reviews
     ((round == 0)) || lane_state_owner=0
+    read -r reused_iterations reused_reviews < <(
+        security_scan_reused_depth "${scan_index}"
+    )
 
     set +e
     trap 'security_scan_interrupted' INT TERM HUP
@@ -8627,7 +8948,11 @@ run_one_security_scan() {
             exit 3
         fi
         security_lane_bind_iteration "${round}"
-        run_security_scan_iteration
+        if ((round <= reused_iterations)); then
+            import_reused_security_iteration "${round}"
+        else
+            run_security_scan_iteration
+        fi
         status=$?
         if ((status == 0 && round < SECURITY_SCAN_ITERATIONS)) &&
             ! security_lane_collect_evidence "${round}" \
@@ -8640,7 +8965,11 @@ run_one_security_scan() {
     fi
     for ((iteration = 1; iteration <= SECURITY_SCAN_ITERATIONS; iteration++)); do
         security_lane_bind_iteration "${iteration}"
-        run_security_scan_iteration
+        if ((iteration <= reused_iterations)); then
+            import_reused_security_iteration "${iteration}"
+        else
+            run_security_scan_iteration
+        fi
         status=$?
         if ((status != 0)); then
             stop_reason='iteration-failed'
@@ -8658,7 +8987,11 @@ run_one_security_scan() {
             stop_reason='iteration-not-prepared'
             break
         fi
-        run_security_lane_review "${iteration}"
+        if ((iteration <= reused_reviews)); then
+            import_reused_lane_review "${iteration}"
+        else
+            run_security_lane_review "${iteration}"
+        fi
         status=$?
         if ((status != 0)); then
             stop_reason='lane-review-failed'
@@ -8672,6 +9005,8 @@ run_one_security_scan() {
                 "scan ${lane_label} stopped after iteration ${iteration}: its lane review found it exhausted and the iteration added no finding"
             break
         fi
+        # A reused next iteration needs no request.
+        ((iteration + 1 > reused_iterations)) || continue
         if ! security_lane_prepare_iteration $((iteration + 1)) \
             2>> "${lane_directory}/errors.txt"; then
             printf 'Security scan %s: the request of iteration %s could not be prepared.\n' \
@@ -9027,7 +9362,7 @@ PY
 stage_security_lane_iterations() {
     local scan_index="$1"
     local scan_label scan_slug lane iteration directory evidence stop_reason
-    local completed=1 diagnostic
+    local completed=1 diagnostic reused
     local -a fields=()
 
     scan_label="$(security_scan_label "${scan_index}")"
@@ -9088,6 +9423,16 @@ print(json.load(open(sys.argv[1], encoding="utf-8")).get("StopReason", ""))
 PY
     )"
     lane_status="completed ${completed} of ${SECURITY_SCAN_ITERATIONS} iterations"
+    reused=0
+    for ((iteration = 1; iteration <= completed; iteration++)); do
+        directory="${lane}"
+        ((iteration == 1)) || directory="${lane}/iteration-${iteration}"
+        if grep -Fq '"Reused":{' "${directory}/scan-state.json" 2>/dev/null; then
+            reused=$((reused + 1))
+        fi
+    done
+    ((reused == 0)) ||
+        lane_status+=" (${reused} reused from an earlier run of the same commit)"
     case "${stop_reason}" in
         early-stop)
             if [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
@@ -9482,6 +9827,7 @@ STEPS = {
     "missing-briefing": "A cross-lane briefing returned no valid packet. Rerun, choose another consolidation model, or use per-lane iterations.",
     "invalid-briefing": "A cross-lane briefing returned no valid packet. Rerun, choose another consolidation model, or use per-lane iterations.",
     "harness": "Rhyolite could not prepare, verify, or clean up a session. Read the named errors.txt, and report a Rhyolite defect when it repeats.",
+    "reuse-verification": "A reused report or packet no longer matched its approved SHA-256 digest or contract. Approve a new plan, which verifies the earlier run again, or run that scan again without --reuse-scans.",
     "iteration-not-prepared": "Rhyolite could not prepare a lane's next iteration. Read the lane's errors.txt, and report a Rhyolite defect when it repeats.",
 }
 DEFAULT_STEP = "A session ended without a result. Read the named errors.txt and analysis-timeline.txt."
@@ -9758,7 +10104,10 @@ run_security_scan_phase() {
         run_cross_lane_security_rounds
     else
         for scan_index in "${!SECURITY_SCAN_MODELS[@]}"; do
-            if [[ -n "${SECURITY_SCAN_REUSE_SHA256[scan_index]-}" ]]; then
+            # With iterations, a reused lane imports its reused iterations
+            # and lane reviews itself and runs the rest.
+            if [[ -n "${SECURITY_SCAN_REUSE_SHA256[scan_index]-}" ]] &&
+                ((SECURITY_SCAN_ITERATIONS == 1)); then
                 import_reused_security_scan "${scan_index}" || true
                 continue
             fi
