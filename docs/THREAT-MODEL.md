@@ -628,7 +628,10 @@
   only as fixed
   paraphrases, so failure analysis never attributes them to the
   consolidation model. A stop request signals every scan's process tree,
-  records each scan as `Interrupted`, and removes every scan runtime home.
+  records each scan as `Interrupted`, including a scan that was still
+  waiting for a free slot and never started, and removes every scan runtime
+  home. At most the approved `MaxConcurrentScans` scans run at once, which
+  bounds the model sessions and runtime homes that exist at one time.
 - Both worker agents carry the scan report contract, byte-for-byte as
   `security-scan-prompt.txt` defines it, in their own instructions, which
   context compaction keeps; validation keeps the copies identical. A scan
@@ -698,15 +701,20 @@
 - Read-only analysis can still be inaccurate or incomplete. Multi-model
   security scans reduce, but cannot eliminate, findings that every selected
   model misses, and a consolidation review can still reject a valid scan
-  finding with a stated reason.
+  finding with a stated reason. Scans that share a model, reasoning effort,
+  and context tier are not independent: they can repeat the same false
+  finding or miss the same defect, so their agreement is weaker evidence.
+  The plan lists such `Duplicates`, and the launcher and runner warn about
+  them.
 - A repository can provoke content refusals in some models, which removes
   their scans or moves the report to another approved model. Rhyolite
   discloses every refusal and handover and never weakens the remaining
   security pass, but the review then reflects fewer independent models.
 - A reused scan report reflects the scan prompt of the Rhyolite release that
   produced it; reuse requires the same scan protocol name, not an identical
-  prompt. With the default two-of-three quorum, a review can consolidate two
-  scans when the third fails, and discloses the failed scan.
+  prompt. With the default quorum (two of three or four scans, three of
+  five or six), a review can consolidate fewer scans than it started when
+  others fail, and discloses each failed scan.
 - Claims, reputation, community, prior-art, and provenance indicators can be
   false positives or miss context. They are advisory, never verdicts about
   people, and require human review before they are shared or acted on.

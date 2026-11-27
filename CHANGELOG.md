@@ -55,6 +55,21 @@
   `ask_user` picker, and the Claude Code agent, whose picker holds at most
   four choices, prints it as a numbered list; in both, an answer that is
   only a number selects that listed model.
+- Multi-model security scans now run up to six scans (A through F) instead
+  of three: `--security-scans 1` to `6` and up to five `--scan-model`
+  values, in the launcher, the direct runner, and both in-session agents.
+  Scans may share a model: scans with the same model, reasoning effort, and
+  context tier get a warning that their findings are less independent and
+  are listed as `Duplicates` in the effective plan, where they previously
+  stopped the launch. Default and suggested scan models still prefer
+  another vendor or family and repeat the least-used suggested model only
+  once none is left. At most three scans run at a time by default; the new
+  `--scan-concurrency 1` to `6` changes that, the effective plan shows it as
+  `MaxConcurrentScans`, and a waiting scan starts when a running scan
+  finishes. The default quorum is now every scan of one or two, two of
+  three or four, and three of five or six. Remembered security scan
+  preferences accept up to six scans, and the launcher checks each distinct
+  Copilot scan model and effort only once.
 
 ### Fixed
 

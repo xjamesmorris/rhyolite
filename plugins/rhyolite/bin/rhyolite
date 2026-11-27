@@ -677,6 +677,9 @@ build_launcher_setup_block() {
         if [[ -n "${LAUNCHER_MIN_SUCCESSFUL_SCANS}" ]]; then
             printf 'MinimumSuccessfulScans=%s\n' "${LAUNCHER_MIN_SUCCESSFUL_SCANS}"
         fi
+        if [[ -n "${LAUNCHER_SCAN_CONCURRENCY}" ]]; then
+            printf 'ScanConcurrency=%s\n' "${LAUNCHER_SCAN_CONCURRENCY}"
+        fi
         if [[ -n "${LAUNCHER_REUSE_SCANS}" ]]; then
             printf 'ReuseScans=%s\n' "${LAUNCHER_REUSE_SCANS}"
         fi
@@ -1035,6 +1038,9 @@ ensure_copilot_model_access() {
 
 LAUNCHER_SECURITY_SCAN_COUNT=''
 LAUNCHER_SCAN_SPECS=()
+LAUNCHER_SCAN_CONCURRENCY=''
+# Scan A uses the review model; scans B-F use LAUNCHER_SCAN_SPECS in order.
+LAUNCHER_SCAN_LABELS='ABCDEF'
 LAUNCHER_CONSOLIDATION_SPEC=''
 LAUNCHER_MIN_SUCCESSFUL_SCANS=''
 LAUNCHER_REUSE_SCANS=''
@@ -1080,8 +1086,40 @@ launcher_scan_spec_with_effort() {
     esac
 }
 
+# Warn once for each group of security scans that share a model and
+# reasoning effort; every scan uses the approved context tier, so such scans
+# are duplicates. They still run, but their findings are less independent.
+#   launcher_warn_duplicate_scans <scan-A-spec> [scan-B-spec ...]
+launcher_warn_duplicate_scans() {
+    local -a specs=("$@")
+    local -a grouped=()
+    local -a labels=()
+    local index other list
+
+    for index in "${!specs[@]}"; do
+        [[ -z "${grouped[index]-}" ]] || continue
+        labels=("${LAUNCHER_SCAN_LABELS:index:1}")
+        for ((other = index + 1; other < ${#specs[@]}; other++)); do
+            if [[ "${specs[other]}" == "${specs[index]}" ]]; then
+                labels+=("${LAUNCHER_SCAN_LABELS:other:1}")
+                grouped[other]=1
+            fi
+        done
+        ((${#labels[@]} > 1)) || continue
+        if ((${#labels[@]} == 2)); then
+            list="${labels[0]} and ${labels[1]}"
+        else
+            list="$(printf '%s, ' "${labels[@]:0:${#labels[@]}-1}")"
+            list="${list}and ${labels[${#labels[@]}-1]}"
+        fi
+        printf 'Warning: security scans %s use the same model and reasoning effort (%s at %s) and the same context tier; their findings are less independent.\n' \
+            "${list}" "${specs[index]%%:*}" "${specs[index]#*:}" >&2
+    done
+}
+
 # Print up to three catalog models that add vendor or family diversity to
-# the models already selected for this review.
+# the models already selected for this review. Once none is left, print the
+# suggested model that the selected models use least, which repeats a model.
 launcher_scan_suggestions() {
     local catalog candidate
     local -a selected=("$@")
@@ -1096,40 +1134,56 @@ launcher_scan_suggestions() {
         selected+=("${candidate}")
         count=$((count + 1))
     done
+    if ((count == 0)) && candidate="$(
+        rhyolite_select_repeat_model \
+            "${LAUNCHER_HARNESS}" "${catalog}" "${selected[@]}"
+    )"; then
+        printf '%s\n' "${candidate}"
+    fi
+    return 0
 }
 
 prompt_for_security_scan_count() {
     local remembered_count="$1"
     local review_model="$2"
+    local concurrency='up to three run at a time'
     local answer
 
+    case "${3-}" in
+        1) concurrency='they run one at a time' ;;
+        [2-6]) concurrency="up to $3 run at a time" ;;
+    esac
     while true; do
         printf '\nIndependent security scans\n' >&2
-        printf 'Scan A uses the review model (%s). Each extra scan runs in parallel, isolated, with an identical prompt on a different model; a consolidation pass then verifies and merges their findings.\n' \
-            "${review_model}" >&2
+        printf 'Scan A uses the review model (%s). Each extra scan runs isolated, with an identical prompt, preferably on a different model, and %s; a consolidation pass then verifies and merges their findings.\n' \
+            "${review_model}" "${concurrency}" >&2
         if [[ -n "${remembered_count}" ]]; then
             printf '  1. Keep previously used (%s)\n' "${remembered_count}" >&2
             printf '  2. Two scans (Recommended) - 2\n' >&2
             printf '  3. Three scans - 3\n' >&2
-            printf '  4. One integrated security pass - 1\n' >&2
+            printf '  4. Four scans - 4\n' >&2
+            printf '  5. Five scans - 5\n' >&2
+            printf '  6. Six scans - 6\n' >&2
+            printf '  7. One integrated security pass - 1\n' >&2
             printf 'Select security scans [1]: ' >&2
             IFS= read -r answer
             case "${answer:-1}" in
                 1) printf '%s\n' "${remembered_count}"; return ;;
-                2) printf '%s\n' 2; return ;;
-                3) printf '%s\n' 3; return ;;
-                4) printf '%s\n' 1; return ;;
+                [2-6]) printf '%s\n' "${answer}"; return ;;
+                7) printf '%s\n' 1; return ;;
             esac
         else
             printf '  1. Two scans (Recommended) - 2\n' >&2
             printf '  2. Three scans - 3\n' >&2
-            printf '  3. One integrated security pass - 1\n' >&2
+            printf '  3. Four scans - 4\n' >&2
+            printf '  4. Five scans - 5\n' >&2
+            printf '  5. Six scans - 6\n' >&2
+            printf '  6. One integrated security pass - 1\n' >&2
             printf 'Select security scans [1]: ' >&2
             IFS= read -r answer
             case "${answer:-1}" in
-                1) printf '%s\n' 2; return ;;
-                2) printf '%s\n' 3; return ;;
-                3) printf '%s\n' 1; return ;;
+                [1-5]) printf '%s\n' "$((${answer:-1} + 1))"; return ;;
+                6) printf '%s\n' 1; return ;;
             esac
         fi
         printf 'Enter one of the displayed choice numbers.\n' >&2
@@ -1137,26 +1191,33 @@ prompt_for_security_scan_count() {
 }
 
 # prompt_for_scan_model <title> <remembered-spec> <allow-unlisted>
-#     <require-distinct> [selected-model ...]
+#     <prefer-distinct> [selected-model ...]
 prompt_for_scan_model() {
     local title="$1"
     local remembered_spec="$2"
     local allow_unlisted_model="$3"
-    local require_distinct="$4"
+    local prefer_distinct="$4"
     shift 4
     local -a selected=("$@")
     local -a choices=()
     local answer candidate suggestion selected_model list_choice other_choice
-    local duplicate first_suggestion recommended
+    local first_suggestion recommended repeated
 
     while true; do
         printf '\n%s\n' "${title}" >&2
-        if [[ "${require_distinct}" == 1 ]]; then
+        if [[ "${prefer_distinct}" == 1 ]]; then
             printf 'Models from different vendors or families give the most independent results.\n' >&2
         fi
         choices=()
         if [[ -n "${remembered_spec}" ]]; then
-            printf '  1. Keep previously used (%s)\n' "${remembered_spec}" >&2
+            repeated=''
+            for selected_model in "${selected[@]}"; do
+                if [[ "${selected_model}" == "${remembered_spec%%:*}" ]]; then
+                    repeated=', already used by another scan'
+                fi
+            done
+            printf '  1. Keep previously used (%s)%s\n' \
+                "${remembered_spec}" "${repeated}" >&2
             choices+=("${remembered_spec}")
         fi
         first_suggestion=1
@@ -1168,9 +1229,15 @@ prompt_for_scan_model() {
                 recommended=' (Recommended)'
             fi
             first_suggestion=0
-            printf '  %d. %s%s - vendor %s\n' \
+            repeated=''
+            for selected_model in "${selected[@]}"; do
+                if [[ "${selected_model}" == "${suggestion}" ]]; then
+                    repeated=', already used by another scan'
+                fi
+            done
+            printf '  %d. %s%s - vendor %s%s\n' \
                 "$((${#choices[@]} + 1))" "${suggestion}" "${recommended}" \
-                "$(rhyolite_model_vendor "${suggestion}")" >&2
+                "$(rhyolite_model_vendor "${suggestion}")" "${repeated}" >&2
             choices+=("${suggestion}")
         done < <(launcher_scan_suggestions "${selected[@]}")
         list_choice=$((${#choices[@]} + 1))
@@ -1208,17 +1275,8 @@ prompt_for_scan_model() {
                 "${RHYOLITE_HARNESS_ERROR_DETAIL:-not available to this ${LAUNCHER_HARNESS_DISPLAY} CLI installation}" >&2
             continue
         fi
-        duplicate=0
-        if [[ "${require_distinct}" == 1 ]]; then
-            for selected_model in "${selected[@]}"; do
-                [[ "${selected_model}" == "${candidate%%:*}" ]] && duplicate=1
-            done
-        fi
-        if ((duplicate)); then
-            printf 'Model %s is already used by another scan; choose a different model.\n' \
-                "${candidate%%:*}" >&2
-            continue
-        fi
+        # A model already used by another scan is accepted; the launcher
+        # warns when two scans share a model and reasoning effort.
         printf '%s\n' "${candidate}"
         return
     done
@@ -1275,11 +1333,12 @@ Usage:
            [--allow-unlisted-model]
            [--reasoning-effort high|xhigh|max|default]
            [--context default|long_context]
-           [--security-scans 1|2|3|default]
+           [--security-scans 1-6|default]
            [--scan-model MODEL[:EFFORT]|default]...
+           [--scan-concurrency 1-6|default]
            [--consolidation-model MODEL[:EFFORT]|default]
            [--mechanical-model MODEL[:EFFORT]|default]
-           [--min-successful-scans 1|2|3|default]
+           [--min-successful-scans 1-6|default]
            [--reuse-scans RUN_FOLDER] [--commit SHA]
            [--auto-defaults] [--yolo]
            [--] [URL...] [initial review request...]
@@ -1318,16 +1377,22 @@ Options:
   --context TIER      Select default or long_context (recommended). Here
                       default names the harness's default context window.
   --security-scans N  Run N independent security scans per repository
-                      (1-3). Scan A uses the review model; each extra scan
-                      runs in parallel, isolated, with an identical prompt
-                      on a different model, and a consolidation pass
-                      verifies and merges their findings. 1 keeps the
-                      integrated security pass. default uses the remembered
-                      count, or 2. Codex always uses 1.
-  --scan-model SPEC   Model for the next extra scan (B, then C), as MODEL or
-                      MODEL:EFFORT; repeat for scan C. default uses the
-                      remembered model, or a suggested model from another
-                      vendor or family.
+                      (1-6). Scan A uses the review model; each extra scan
+                      runs isolated, with an identical prompt, preferably on
+                      a different model, and a consolidation pass verifies
+                      and merges their findings. 1 keeps the integrated
+                      security pass. default uses the remembered count, or
+                      2. Codex always uses 1.
+  --scan-model SPEC   Model for the next extra scan (B through F, in
+                      order), as MODEL or MODEL:EFFORT; repeat for each
+                      later scan. default uses the remembered model, or a
+                      suggested model from another vendor or family, and
+                      repeats a suggested model once none is left. Scans
+                      that share a model and effort get a warning.
+  --scan-concurrency N
+                      Security scans that run at the same time (1-6);
+                      default runs up to 3, and the others wait for a free
+                      slot. Not remembered.
   --consolidation-model SPEC
                       Model that consolidates the scans and writes the
                       report; default uses the remembered choice, or the
@@ -1339,7 +1404,8 @@ Options:
                       uses the model writing the report. Not remembered.
   --min-successful-scans N
                       Scans that must succeed before consolidation; default
-                      requires 2 of 3 scans, otherwise every scan.
+                      requires 2 of 3 or 4 scans and 3 of 5 or 6, otherwise
+                      every scan.
   --reuse-scans RUN_FOLDER
                       Reuse the validated reports of completed scans from an
                       earlier run output folder of the same one repository
@@ -1394,6 +1460,7 @@ main() {
     local model_use_default=0
     local effort_use_default=0
     local security_scans_input=''
+    local scan_concurrency_input=''
     local consolidation_model_input=''
     local mechanical_model_input=''
     local min_successful_scans_input=''
@@ -1684,12 +1751,12 @@ main() {
                 ;;
             --security-scans)
                 [ "$#" -ge 2 ] &&
-                    [[ "$2" == 1 || "$2" == 2 || "$2" == 3 || "$2" == default ]] ||
+                    [[ "$2" =~ ^[1-6]$ || "$2" == default ]] ||
                     fail \
                         'launcher argument validation' \
                         'The requested security scan count is invalid.' \
-                        '--security-scans requires 1, 2, 3, or default.' \
-                        'Use --security-scans 2 for one additional model, 3 for two, or 1 for the integrated security pass.' \
+                        '--security-scans requires 1 through 6, or default.' \
+                        'Use --security-scans 2 for one additional model, up to 6 for five, or 1 for the integrated security pass.' \
                         2
                 security_scans_input="$2"
                 shift 2
@@ -1704,14 +1771,26 @@ main() {
                         '--scan-model requires MODEL, MODEL:EFFORT, or default.' \
                         'Use a safe model ID, optionally followed by :high, :xhigh, or :max, or default.' \
                         2
-                ((${#scan_model_inputs[@]} < 2)) ||
+                ((${#scan_model_inputs[@]} < 5)) ||
                     fail \
                         'launcher argument validation' \
                         'Too many security scan models were requested.' \
-                        'Scan A always uses --model, so at most two --scan-model values are accepted.' \
-                        'Pass --scan-model at most twice.' \
+                        'Scan A always uses --model, so at most five --scan-model values are accepted.' \
+                        'Pass --scan-model at most five times.' \
                         2
                 scan_model_inputs+=("$2")
+                shift 2
+                ;;
+            --scan-concurrency)
+                [ "$#" -ge 2 ] &&
+                    [[ "$2" =~ ^[1-6]$ || "$2" == default ]] ||
+                    fail \
+                        'launcher argument validation' \
+                        'The requested security scan concurrency is invalid.' \
+                        '--scan-concurrency requires 1 through 6, or default.' \
+                        'Use --scan-concurrency 1 to run one scan at a time, up to 6, or default for up to three at a time.' \
+                        2
+                scan_concurrency_input="$2"
                 shift 2
                 ;;
             --consolidation-model)
@@ -1742,11 +1821,11 @@ main() {
                 ;;
             --min-successful-scans)
                 [ "$#" -ge 2 ] &&
-                    [[ "$2" == 1 || "$2" == 2 || "$2" == 3 || "$2" == default ]] ||
+                    [[ "$2" =~ ^[1-6]$ || "$2" == default ]] ||
                     fail \
                         'launcher argument validation' \
                         'The requested minimum successful security scans is invalid.' \
-                        '--min-successful-scans requires 1, 2, 3, or default.' \
+                        '--min-successful-scans requires 1 through 6, or default.' \
                         'Use --min-successful-scans 2 to tolerate one failed scan of three, or default.' \
                         2
                 min_successful_scans_input="$2"
@@ -2334,8 +2413,9 @@ main() {
     # any scan option is given, or under --auto-defaults; otherwise guided
     # setup asks for them.
     if ((LAUNCHER_SINGLE_SECURITY_PASS)); then
-        if [[ "${security_scans_input}" =~ ^[23]$ ||
-            "${min_successful_scans_input}" =~ ^[23]$ ||
+        if [[ "${security_scans_input}" =~ ^[2-6]$ ||
+            "${min_successful_scans_input}" =~ ^[2-6]$ ||
+            "${scan_concurrency_input}" =~ ^[2-6]$ ||
             -n "${reuse_scans_input}" ]] ||
             ((${#scan_model_inputs[@]} > 0)) ||
             [[ -n "${consolidation_model_input}" &&
@@ -2344,15 +2424,16 @@ main() {
                 'launcher argument validation' \
                 'Independent security scans are unavailable for this harness.' \
                 "${LAUNCHER_HARNESS_DISPLAY} reads the snapshot only through the offline snapshot transport, whose grants do not cover security scan reports." \
-                'Remove --security-scans 2 or 3, --scan-model, --consolidation-model, --min-successful-scans, and --reuse-scans; the integrated security pass is identical in every scope.' \
+                'Remove --security-scans 2 through 6, --scan-model, --scan-concurrency, --consolidation-model, --min-successful-scans, and --reuse-scans; the integrated security pass is identical in every scope.' \
                 2
         fi
         LAUNCHER_SECURITY_SCAN_COUNT=1
     elif ((is_interactive || LAUNCHER_AUTO_DEFAULTS)) ||
         [[ -n "${security_scans_input}" || -n "${consolidation_model_input}" ||
-            -n "${min_successful_scans_input}" || -n "${reuse_scans_input}" ]] ||
+            -n "${min_successful_scans_input}" || -n "${reuse_scans_input}" ||
+            -n "${scan_concurrency_input}" ]] ||
         ((${#scan_model_inputs[@]} > 0)); then
-        if [[ "${security_scans_input}" =~ ^[123]$ ]]; then
+        if [[ "${security_scans_input}" =~ ^[1-6]$ ]]; then
             LAUNCHER_SECURITY_SCAN_COUNT="${security_scans_input}"
         elif [[ -z "${security_scans_input}" ]] &&
             ((${#scan_model_inputs[@]} > 0)); then
@@ -2363,7 +2444,8 @@ main() {
         else
             LAUNCHER_SECURITY_SCAN_COUNT="$(
                 prompt_for_security_scan_count \
-                    "${remembered_scan_count}" "${model}"
+                    "${remembered_scan_count}" "${model}" \
+                    "${scan_concurrency_input}"
             )"
         fi
         ((${#scan_model_inputs[@]} <= LAUNCHER_SECURITY_SCAN_COUNT - 1)) ||
@@ -2380,10 +2462,10 @@ main() {
                 'launcher argument validation' \
                 'A consolidation model requires multiple security scans.' \
                 'With one security scan the review worker performs the integrated security pass and nothing is consolidated.' \
-                'Pass --security-scans 2 or 3, or remove --consolidation-model.' \
+                'Pass --security-scans 2 through 6, or remove --consolidation-model.' \
                 2
         fi
-        if [[ "${min_successful_scans_input}" =~ ^[123]$ ]]; then
+        if [[ "${min_successful_scans_input}" =~ ^[1-6]$ ]]; then
             ((min_successful_scans_input <= LAUNCHER_SECURITY_SCAN_COUNT)) ||
                 fail \
                     'launcher argument validation' \
@@ -2394,13 +2476,20 @@ main() {
             ((LAUNCHER_SECURITY_SCAN_COUNT == 1)) ||
                 LAUNCHER_MIN_SUCCESSFUL_SCANS="${min_successful_scans_input}"
         fi
+        # Concurrency only limits how many scans run at once, so a single
+        # scan ignores it.
+        LAUNCHER_SCAN_CONCURRENCY=''
+        if [[ "${scan_concurrency_input}" =~ ^[1-6]$ ]] &&
+            ((LAUNCHER_SECURITY_SCAN_COUNT > 1)); then
+            LAUNCHER_SCAN_CONCURRENCY="${scan_concurrency_input}"
+        fi
         if [[ -n "${LAUNCHER_REUSE_SCANS}" ]] &&
             ((LAUNCHER_SECURITY_SCAN_COUNT == 1)); then
             fail \
                 'launcher argument validation' \
                 'Reusing security scans requires multiple security scans.' \
                 'With one security scan the review worker performs the integrated security pass, so no scan report can be reused.' \
-                'Pass --security-scans 2 or 3 with the scan models of the earlier run, or remove --reuse-scans.' \
+                'Pass --security-scans 2 through 6 with the scan models of the earlier run, or remove --reuse-scans.' \
                 2
         fi
         selected_scan_models=("${model}")
@@ -2413,7 +2502,7 @@ main() {
         done
         LAUNCHER_SCAN_SPECS=()
         for ((scan_index = 1; scan_index < LAUNCHER_SECURITY_SCAN_COUNT; scan_index++)); do
-            scan_label="$(printf '%s' ABC | cut -c "$((scan_index + 1))")"
+            scan_label="${LAUNCHER_SCAN_LABELS:scan_index:1}"
             scan_spec="${scan_model_inputs[scan_index - 1]-}"
             if [[ -n "${scan_spec}" && "${scan_spec}" != default ]]; then
                 launcher_scan_spec_accepted \
@@ -2426,11 +2515,22 @@ main() {
                         2
             else
                 remembered_spec="${remembered_scan_specs[scan_index - 1]-}"
+                # A remembered model that repeats a model selected or
+                # requested for another scan gives way while a model that
+                # adds diversity is still available.
                 if [[ -n "${remembered_spec}" ]]; then
                     for selected_model in \
                         "${selected_scan_models[@]}" "${explicit_scan_models[@]}"; do
-                        [[ "${selected_model}" == "${remembered_spec%%:*}" ]] &&
+                        [[ "${selected_model}" == "${remembered_spec%%:*}" ]] ||
+                            continue
+                        if rhyolite_select_diverse_model \
+                            "${harness}" \
+                            "$(launcher_scan_catalog)" \
+                            "${selected_scan_models[@]}" \
+                            "${explicit_scan_models[@]}" >/dev/null; then
                             remembered_spec=''
+                        fi
+                        break
                     done
                 fi
                 if [[ -n "${remembered_spec}" ]] &&
@@ -2441,20 +2541,29 @@ main() {
                 if [[ "${scan_spec}" == default ]] ||
                     ((LAUNCHER_AUTO_DEFAULTS || !is_interactive)); then
                     scan_spec="${remembered_spec}"
-                    if [[ -z "${scan_spec}" ]]; then
-                        scan_spec="$(
+                    # Prefer a model that adds vendor or family diversity;
+                    # once none is left, repeat the least-used suggestion.
+                    if [[ -z "${scan_spec}" ]] &&
+                        ! scan_spec="$(
                             rhyolite_select_diverse_model \
                                 "${harness}" \
                                 "$(launcher_scan_catalog)" \
                                 "${selected_scan_models[@]}" \
                                 "${explicit_scan_models[@]}"
-                        )" ||
-                            fail \
-                                'launcher model validation' \
-                                "No default model is available for security scan ${scan_label}." \
-                                "The ${LAUNCHER_HARNESS_DISPLAY} model catalog lists no suggested model that differs from the models already selected." \
-                                'Pass --scan-model with an exact model ID, or request fewer security scans.' \
-                                2
+                        )" &&
+                        ! scan_spec="$(
+                            rhyolite_select_repeat_model \
+                                "${harness}" \
+                                "$(launcher_scan_catalog)" \
+                                "${selected_scan_models[@]}" \
+                                "${explicit_scan_models[@]}"
+                        )"; then
+                        fail \
+                            'launcher model validation' \
+                            "No default model is available for security scan ${scan_label}." \
+                            "The ${LAUNCHER_HARNESS_DISPLAY} model catalog lists no suggested security scan model." \
+                            'Pass --scan-model with an exact model ID, or request fewer security scans.' \
+                            2
                     fi
                 else
                     scan_spec="$(
@@ -2474,15 +2583,6 @@ main() {
                             2
                 fi
             fi
-            for selected_model in "${selected_scan_models[@]}"; do
-                [[ "${selected_model}" != "${scan_spec%%:*}" ]] ||
-                    fail \
-                        'launcher argument validation' \
-                        'Every security scan must use a different model.' \
-                        "Model ${selected_model} was selected for more than one scan." \
-                        'Choose a distinct model, preferably from another vendor or family, for each scan.' \
-                        2
-            done
             scan_spec="$(
                 launcher_scan_spec_with_effort \
                     "${scan_spec}" "${reasoning_effort}"
@@ -2534,12 +2634,16 @@ main() {
         fi
 
         if [[ "${harness}" == copilot ]]; then
-            access_specs=("${LAUNCHER_SCAN_SPECS[@]}")
-            if [[ -n "${LAUNCHER_CONSOLIDATION_SPEC}" &&
-                "${LAUNCHER_CONSOLIDATION_SPEC}" != "${review_spec}" &&
-                " ${LAUNCHER_SCAN_SPECS[*]} " != *" ${LAUNCHER_CONSOLIDATION_SPEC} "* ]]; then
-                access_specs+=("${LAUNCHER_CONSOLIDATION_SPEC}")
-            fi
+            # Check each distinct scan or consolidation specification once;
+            # the review model at its effort was already checked.
+            access_specs=()
+            for scan_spec in "${LAUNCHER_SCAN_SPECS[@]}" \
+                "${LAUNCHER_CONSOLIDATION_SPEC}"; do
+                [[ -n "${scan_spec}" && "${scan_spec}" != "${review_spec}" &&
+                    " ${access_specs[*]} " != *" ${scan_spec} "* ]] ||
+                    continue
+                access_specs+=("${scan_spec}")
+            done
             for scan_index in "${!access_specs[@]}"; do
                 scan_spec="${access_specs[scan_index]}"
                 LAUNCHER_ACCESS_MODEL="${scan_spec%%:*}"
@@ -2567,26 +2671,23 @@ main() {
                     fi
                 fi
             done
-            # The access check may have replaced a scan model; every scan
-            # must still use a different model.
-            if [[ -n "$(
-                printf '%s\n' "${model}" "${LAUNCHER_SCAN_SPECS[@]%%:*}" |
-                    sort | uniq -d
-            )" ]]; then
-                fail \
-                    'launcher argument validation' \
-                    'Every security scan must use a different model.' \
-                    'A model chosen during the model check is already used by another scan.' \
-                    'Restart the launcher and choose a distinct model, preferably from another vendor or family, for each scan.' \
-                    2
-            fi
         fi
         if ((LAUNCHER_SECURITY_SCAN_COUNT > 1)); then
-            printf 'Security scans: %s (scan A %s; %s); consolidation %s.\n' \
+            # Duplicates are allowed, but a model check may also have
+            # replaced a model, so the warning comes after every check.
+            launcher_warn_duplicate_scans \
+                "${review_spec}" "${LAUNCHER_SCAN_SPECS[@]}"
+            printf 'Security scans: %s (scan A %s; %s); consolidation %s%s.\n' \
                 "${LAUNCHER_SECURITY_SCAN_COUNT}" \
                 "${review_spec}" \
                 "$(IFS=,; printf '%s' "${LAUNCHER_SCAN_SPECS[*]}" | sed 's/,/, /g')" \
-                "${LAUNCHER_CONSOLIDATION_SPEC}" >&2
+                "${LAUNCHER_CONSOLIDATION_SPEC}" \
+                "$(
+                    if ((LAUNCHER_SECURITY_SCAN_COUNT > ${LAUNCHER_SCAN_CONCURRENCY:-3})); then
+                        printf '; up to %s run at a time' \
+                            "${LAUNCHER_SCAN_CONCURRENCY:-3}"
+                    fi
+                )" >&2
         fi
     fi
 

@@ -162,20 +162,25 @@ supported and must not drive new work.
   effort (never below `high`, with no default answer), or quit; without a
   terminal it stops with a `launcher model availability` error.
   It also resolves multi-model security scans: `--security-scans
-  1|2|3|default`, up to two `--scan-model MODEL[:EFFORT]|default` values for
-  scans B and C, and `--consolidation-model MODEL[:EFFORT]|default`. Its
+  1-6|default`, up to five `--scan-model MODEL[:EFFORT]|default` values for
+  scans B through F, and `--consolidation-model MODEL[:EFFORT]|default`. Its
   pickers offer the remembered choice first and otherwise suggest models
-  from another vendor or family; `default` selects without a prompt, never
-  repeats a model already selected or requested for a later scan, and
+  from another vendor or family; `default` selects without a prompt, prefers
+  a model not already selected or requested for a later scan, and repeats
+  the least-used suggested model only once none is left, and
   `--model default` and `--reasoning-effort default` do the same for the
-  review runtime. With Copilot, every additional scan or consolidation model
-  gets the same pre-launch model check. `--mechanical-model
+  review runtime. Scans may share a model: scans that share a model and
+  effort, and so the context tier, get a warning, never a failure. With
+  Copilot, every distinct additional scan or consolidation model and effort
+  gets the same pre-launch model check. `--scan-concurrency 1-6|default`
+  limits how many scans run at once (default three); it is not remembered
+  and reaches the setup block as `ScanConcurrency=`. `--mechanical-model
   MODEL[:EFFORT]|default` names the approval-bound model for mechanical
   worker phases, currently the report-repair confidence edit; guided setup
   never asks for it, preferences do not remember it, a Copilot model that was
   not already checked gets the same pre-launch check, and the launcher passes
   it as `MechanicalModel=`. `--min-successful-scans
-  1|2|3|default`, `--commit <full-sha>`, and `--reuse-scans <run output
+  1-6|default`, `--commit <full-sha>`, and `--reuse-scans <run output
   folder>` add `MinimumSuccessfulScans=`, `Commit=`, and `ReuseScans=` to the
   setup block; `--commit` and `--reuse-scans` require exactly one
   repository, `--reuse-scans` requires multiple scans and resolves the
@@ -447,12 +452,19 @@ supported and must not drive new work.
   time-of-use gaps, privileged error paths, and malformed input) ends that
   paragraph and the security scan prompt.
 - Multi-model security scans are approval-bound plan data as
-  `SecurityScans`. With two or three scans, the runner starts them right
-  after the read-only snapshot and before any research, in parallel, each
+  `SecurityScans`. With two to six scans, labelled A through F, the runner
+  starts them right after the read-only snapshot and before any research,
+  at most `MaxConcurrentScans` at a time (approved `--scan-concurrency`,
+  default three; a waiting scan starts when a running scan finishes, and an
+  interrupt records a scan that never started as `Interrupted`), each
   in its own session and runtime home with the identical
   `RHYOLITE_SECURITY_SCAN_V1` request rendered from
   `security-scan-prompt.txt` and the review worker's read-only tools: scan A
-  on the approved review model and scans B and C on other approved models.
+  on the approved review model and scans B through F on other approved
+  models, preferably from another vendor or family. Scans that share a
+  model and effort are allowed; the plan lists them as `Duplicates`, and
+  the launcher, runner, and orchestrators warn that their findings are less
+  independent.
   A scan is relaunched at most once (`ScanRelaunchLimit`) with a fresh
   session after a transient model-service failure or a blocked automatic
   fallback, classified from the adapter's worker outcome in the same order
@@ -470,8 +482,8 @@ supported and must not drive new work.
   failure is final, and live and
   post-exit approved-model enforcement apply to every scan. The runner validates each
   `REPOSITORY SECURITY SCAN REVIEW REPORT`, relabels its findings as `A-1`,
-  `B-2`, and so on, enforces `MinimumSuccessfulScans` (default: two of
-  three scans, otherwise every scan),
+  `B-2`, and so on, enforces `MinimumSuccessfulScans` (default: every scan
+  of one or two, two of three or four, three of five or six),
   less any declined scans, before consolidation, which therefore runs even
   when every scan was declined, and keeps the relabelled reports outside the session
   root until any research phase has finished, so the network-enabled
@@ -788,7 +800,7 @@ supported and must not drive new work.
   excluded from the required scans. A declined report writer hands the same
   request over, in a fresh session and runtime home, to the next listed
   `ReportWriterCandidates` entry (consolidation model, review model, then
-  scan B and C models) that the provider has not declined for the
+  the scan B through F models) that the provider has not declined for the
   repository, archiving the refused attempt under
   `report-writer/attempts/<n>/`; a declined research worker hands over the
   same way through `ResearchCandidates` with a fresh broker and network log.

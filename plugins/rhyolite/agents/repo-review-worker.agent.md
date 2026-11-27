@@ -49,8 +49,8 @@ implementation offer. Treat the dedicated pass's output as evidence only, not
 as response framing or an interactive continuation.
 
 Multi-model security scan mode: when the trusted request begins with the
-exact line `RHYOLITE_SECURITY_SCAN_V1`, this session is one of up to three
-isolated, parallel security-only scans that received an identical request.
+exact line `RHYOLITE_SECURITY_SCAN_V1`, this session is one of up to six
+isolated security-only scans that received an identical request.
 Perform only the dedicated security pass described below, with the same
 coverage, depth, and evidence standard, and return only the exact
 `REPOSITORY SECURITY SCAN REVIEW REPORT` that the request and the contract

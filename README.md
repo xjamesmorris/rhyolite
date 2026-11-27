@@ -401,9 +401,10 @@ the checkout:
   its legacy managed configuration overrides even command-line settings, so
   Rhyolite refuses to start a Codex review while `/etc/codex` holds anything.
 - **Security scans and launch options:** Codex keeps the single integrated
-  security pass, which is the same in every scope. `--security-scans 2` or
-  `3`, `--scan-model`, `--consolidation-model`, `--min-successful-scans`,
-  and `--reuse-scans` are rejected, and `--yolo` is unavailable.
+  security pass, which is the same in every scope. `--security-scans 2`
+  through `6`, `--scan-model`, `--scan-concurrency`,
+  `--consolidation-model`, `--min-successful-scans`, and `--reuse-scans`
+  are rejected, and `--yolo` is unavailable.
 - **Model substitution and refusals:** when the provider answers with
   another model, Codex records a `model rerouted` notice, and Rhyolite
   rejects the session. A reroute for high-risk cyber activity or a
@@ -905,15 +906,22 @@ copilot --agent rhyolite:repo-review --prompt "..."
 
 Different models reviewing the same commit report materially different
 security defects, and one run can confidently clear an area that another
-run shows to be broken. Rhyolite can therefore run up to three independent
-security scans of each repository, each on a different model, and
-consolidate them into the one canonical report.
+run shows to be broken. Rhyolite can therefore run up to six independent
+security scans of each repository, preferably each on a different model,
+and consolidate them into the one canonical report.
 
 - Scan A always uses the review model, reasoning effort, and context.
-  Scans B and C use other models, preferably from another vendor or model
-  family. The scans run in parallel, each in its own isolated session and
-  runtime home, with the identical security-only request and the same
-  read-only tools; no scan sees another scan's work.
+  Scans B through F use other models, preferably from another vendor or
+  model family. Each scan runs in its own isolated session and runtime
+  home, with the identical security-only request and the same read-only
+  tools; no scan sees another scan's work. Up to three scans run at a time
+  by default, and `--scan-concurrency 1` to `6` changes that limit; a
+  waiting scan starts when a running scan finishes.
+- Two scans may use the same model. When scans share a model and reasoning
+  effort, and so also the context tier, the launcher and runner warn that
+  their findings are less independent, and the plan lists them under
+  `Duplicates`, but the review still runs. Default choices repeat a model
+  only when no suggested model from another vendor or family is left.
 - Scans run right after the read-only snapshot is prepared and before any
   research, so they never see research evidence, and their request is the
   same in every scope. Their findings reach the reviewer's working directory
@@ -924,7 +932,7 @@ consolidate them into the one canonical report.
   the normal review, verifies every scan finding at its cited `path:line`,
   merges duplicates, decides severity disagreements from the evidence, and
   treats one scan's clearance of an area as unverified when another scan
-  reports a finding there. Scans are labelled only A, B, and C, never by
+  reports a finding there. Scans are labelled only A through F, never by
   model.
 - The runner requires a consolidation ledger that classifies every scan
   finding exactly once as `confirmed`, `merged`, `refined`, or `rejected`.
@@ -942,8 +950,9 @@ consolidate them into the one canonical report.
   whose model provider declines the request (a content refusal) is reported,
   skipped, and never relaunched on that model, and it does not count against
   the required scans. The review fails before consolidation when fewer than
-  the approved minimum of the remaining scans succeed; by default two of
-  three scans, or both of two scans, must succeed. When every scan is
+  the approved minimum of the remaining scans succeed; by default every
+  scan of one or two, two of three or four, and three of five or six must
+  succeed. When every scan is
   declined, the consolidation review still runs its own complete security
   pass.
 - To avoid repeating completed scans after a failed run, approve a new plan
@@ -959,15 +968,16 @@ consolidate them into the one canonical report.
 - Each repository uses one model session per scan plus the consolidation
   review, so two scans use about three times the model sessions of a single
   integrated security pass. With Copilot CLI, the launcher also checks each
-  additional model with one short request (one premium request each).
+  additional model and effort once with one short request (one premium
+  request each).
 - With OpenAI Codex CLI, Rhyolite approves only one model, so Codex always
   keeps the single integrated security pass and rejects the other scan
   options.
 
-The scan count, every scan model and effort, the consolidation model, the
-minimum successful scans, the same-session scan report request, and any
-reused scan reports are part of the approved `EFFECTIVE REVIEW PLAN`, so
-changing any of them requires a new approval.
+The scan count, every scan model and effort, the scans that run at once,
+the consolidation model, the minimum successful scans, the same-session
+scan report request, and any reused scan reports are part of the approved
+`EFFECTIVE REVIEW PLAN`, so changing any of them requires a new approval.
 
 ### Provider refusals
 
@@ -983,7 +993,7 @@ in the effective plan lists what happens next:
 - A declined security scan is skipped and excluded from the required scans.
 - A declined report writer hands the same request over, in a fresh session,
   to the next approved model that has not been declined: the consolidation
-  model, the review model, then the scan B and scan C models. A declined
+  model, the review model, then the models of scans B through F. A declined
   research worker hands over the same way with a fresh broker and network
   log.
 - When no approved model remains, the review fails at stage
@@ -1006,12 +1016,16 @@ repositories; otherwise it suggests models from another vendor or model
 family. Every choice can also be given on the command line:
 
 ```text
---security-scans 1|2|3|default         Number of scans; 1 keeps the
+--security-scans 1-6|default           Number of scans; 1 keeps the
                                        single integrated security pass.
---scan-model MODEL[:EFFORT]|default    Model for scan B; repeat for scan C.
+--scan-model MODEL[:EFFORT]|default    Model for scan B; repeat for scans
+                                       C through F, in order.
+--scan-concurrency 1-6|default         Scans that run at the same time
+                                       (default: up to 3).
 --consolidation-model MODEL[:EFFORT]|default
 --min-successful-scans N|default       Scans that must succeed (default:
-                                       2 of 3, otherwise every scan).
+                                       2 of 3 or 4, 3 of 5 or 6,
+                                       otherwise every scan).
 --reuse-scans RUN_FOLDER               Reuse the completed scans of an
                                        earlier run of the same commit.
 --commit SHA                           Review this exact commit.
@@ -1022,8 +1036,9 @@ family. Every choice can also be given on the command line:
 ```
 
 `default` selects without a prompt: the remembered choice when one exists,
-otherwise a suggested model from another vendor or family for a scan and
-the review model for consolidation. A model without `:EFFORT` uses the
+otherwise a suggested model from another vendor or family for a scan, or
+the least-used suggested model once none is left, and the review model for
+consolidation. A model without `:EFFORT` uses the
 review reasoning effort. `--context` has no such keyword, because `default`
 is itself a context tier. `--auto-defaults` also answers the guided-setup
 questions with their defaults (output `~/rhyolite-output/repo-review` and
@@ -1039,10 +1054,12 @@ launcher leaves the scan questions to guided setup. `--commit` and
 `--reuse-scans` apply to exactly one repository. When you edit the security
 scans at plan approval, guided setup also asks how many must succeed. The
 direct runner accepts the same `--security-scans`, `--scan-model`,
-`--consolidation-model`, `--min-successful-scans`, `--reuse-scans`, and
-`--commit` options and defaults to one scan plus one per `--scan-model`.
+`--scan-concurrency`, `--consolidation-model`, `--min-successful-scans`,
+`--reuse-scans`, and `--commit` options and defaults to one scan plus one
+per `--scan-model`. `--scan-concurrency` is not remembered.
 `run-parallel-reviews.sh --harness copilot --suggest-scan-models --model
-<review model>` prints up to three suggested `MODEL VENDOR` lines.
+<review model>` prints up to three suggested `MODEL VENDOR` lines, or the
+least-used suggested model once no model adds diversity.
 
 ## Conference and CFP review triage
 
@@ -1224,13 +1241,13 @@ Each repository output directory creates:
   - mode-0700 `network/private/` with mode-0600 `cookies.jsonl`,
     `body-manifest.jsonl`, and content-addressed
     `bodies/<sha256>.bin`.
-- `security-scans/`, only with two or three
+- `security-scans/`, only with two to six
   [security scans](#multi-model-security-scans):
   - `security-scans.json`: every scan's model, effort, status, attempts,
     finding count, failure class, same-session report request result
     (`ReportRequest`), context compactions, and reuse source (`Reused`),
     plus the consolidation ledger status.
-  - `scan-a/`, `scan-b/`, and `scan-c/`: the scan report, sanitized
+  - `scan-a/` through `scan-f/`, one per scan: the scan report, sanitized
     timeline, transcript, errors, `scan-state.json`, agent state, any
     same-session report request with its reply, and any relaunched attempt
     under `attempts/1/`.

@@ -65,12 +65,17 @@ MODEL_CATALOG_MEMBERSHIP="listed"
 RETIRED_FLEET_MODE=""
 REMEMBER_PREFERENCES=0
 # Multi-model security scans. One scan keeps the integrated security pass
-# inside the review worker; two or three run isolated security-only scans
-# in parallel and the review worker consolidates their validated findings.
+# inside the review worker; two to six run isolated security-only scans,
+# labelled A through F, at most SECURITY_SCAN_CONCURRENCY at a time, and the
+# review worker consolidates their validated findings.
+SECURITY_SCAN_LABELS='ABCDEF'
+SECURITY_SCAN_MAX_COUNT=6
 SECURITY_SCAN_COUNT_INPUT=""
 declare -a SECURITY_SCAN_SPECS=()
 CONSOLIDATION_MODEL_SPEC=""
 MIN_SUCCESSFUL_SCANS_INPUT=""
+SECURITY_SCAN_CONCURRENCY_INPUT=""
+SECURITY_SCAN_CONCURRENCY=3
 SECURITY_SCAN_COUNT=1
 declare -a SECURITY_SCAN_MODELS=()
 declare -a SECURITY_SCAN_EFFORTS=()
@@ -215,14 +220,18 @@ Options:
   --context TIER                   default or long_context (default: long_context)
   --remember-preferences           Save approved model/effort/context per repository
   --security-scans N|default       Independent security scans per repository
-                                   (1-3, default: 1). 1 keeps the security pass
-                                   inside the review worker; 2 or 3 run isolated
-                                   security-only scans in parallel with
-                                   different models, then consolidate them
+                                   (1-6, default: 1). 1 keeps the security pass
+                                   inside the review worker; 2 to 6 run isolated
+                                   security-only scans, preferably on different
+                                   models, then consolidate them
   --scan-model MODEL[:EFFORT]|default
-                                   Model for the next additional scan (B, then
-                                   C); scan A always uses --model. default
-                                   picks a model from another vendor or family
+                                   Model for the next additional scan (B
+                                   through F, in order); scan A always uses
+                                   --model. default picks a model from another
+                                   vendor or family, then repeats a suggested
+                                   model once none is left
+  --scan-concurrency N|default     Security scans that run at the same time
+                                   (1-6, default: 3); the others wait
   --consolidation-model MODEL[:EFFORT]|default
                                    Model that consolidates the scans and writes
                                    the canonical report (default: --model)
@@ -231,7 +240,8 @@ Options:
                                    tool-less report-repair confidence edit
                                    (default: the model writing the report)
   --min-successful-scans N|default Scans that must succeed before consolidation
-                                   (default: 2 of 3 scans, otherwise every scan)
+                                   (default: 2 of 3 or 4 scans, 3 of 5 or 6,
+                                   otherwise every scan)
   --reuse-scans RUN_FOLDER         Reuse the validated reports of completed
                                    scans from an earlier run output folder of
                                    the same repository and commit when the
@@ -256,7 +266,9 @@ Options:
   --suggest-scan-models            Print up to three catalog models, one
                                    "MODEL VENDOR" pair per line, that add
                                    vendor or family diversity to --model and
-                                   any --scan-model values, then exit
+                                   any --scan-model values, or, once none is
+                                   left, the least-used suggested model,
+                                   then exit
   --expected-plan-hash SHA256      Require the resolved plan approval hash
   --request-stop FOLDER            Stop the live runner of a run output folder
                                    and wait for its Interrupted finalization;
@@ -737,8 +749,29 @@ interrupt_repository_process() {
         signal_process_tree TERM "${RHYOLITE_ACTIVE_CHILD_PID}"
     fi
     # Parallel security scans each stop their own worker tree and record an
-    # Interrupted scan state from their TERM handler.
-    local scan_process_id
+    # Interrupted scan state from their TERM handler. This handler runs only
+    # after a foreground command finished, so during the scan phase every
+    # child of this process is a scan subshell; one started just before the
+    # handler ran may not be recorded yet, so it is added here.
+    local scan_process_id repository_process_id="${BASHPID}" listing_process_id
+    if ((${RHYOLITE_SCAN_PHASE_ACTIVE:-0})); then
+        listing_process_id=''
+        while IFS= read -r scan_process_id; do
+            # The first line is the listing subshell's own process ID.
+            if [[ -z "${listing_process_id}" ]]; then
+                listing_process_id="${scan_process_id}"
+                continue
+            fi
+            [[ "${scan_process_id}" =~ ^[0-9]+$ &&
+                "${scan_process_id}" != "${listing_process_id}" &&
+                " ${RHYOLITE_SCAN_PIDS[*]} " != *" ${scan_process_id} "* ]] ||
+                continue
+            RHYOLITE_SCAN_PIDS+=("${scan_process_id}")
+        done < <(
+            printf '%s\n' "${BASHPID}"
+            child_process_ids "${repository_process_id}"
+        )
+    fi
     for scan_process_id in "${RHYOLITE_SCAN_PIDS[@]}"; do
         signal_process_tree TERM "${scan_process_id}"
     done
@@ -771,7 +804,7 @@ interrupt_repository_process() {
     if [[ -n "${RHYOLITE_ACTIVE_CHILD_PID-}" ]]; then
         wait_for_process_tree_exit "${RHYOLITE_ACTIVE_CHILD_PID}"
     fi
-    if ((${#RHYOLITE_SCAN_PIDS[@]})); then
+    if ((${#RHYOLITE_SCAN_PIDS[@]} || ${RHYOLITE_SCAN_PHASE_ACTIVE:-0})); then
         finalize_interrupted_security_scans 2>/dev/null || true
     elif [[ "${SECURITY_LEDGER_STATUS-}" == Pending ]]; then
         write_security_scans_summary Interrupted '' NotReached \
@@ -1976,7 +2009,7 @@ security_scans_json() {
         "$(json_boolean "${report_recovery_available}")" \
         "${report_recovery_limit}"
     for index in "${!SECURITY_SCAN_MODELS[@]}"; do
-        label="$(printf '%s' ABC | cut -c "$((index + 1))")"
+        label="$(security_scan_label "${index}")"
         ((index > 0)) && printf ','
         printf '{"Label":"%s","Model":"%s","ReasoningEffort":"%s","ModelCatalogMembership":"%s","Reuse":%s}' \
             "${label}" \
@@ -2005,16 +2038,46 @@ security_scans_json() {
                 "${SECURITY_LEDGER_REQUEST_LIMIT}"
         )"
     fi
-    printf '],"ReuseSource":%s,"MinimumSuccessfulScans":%s,"MaxConcurrentWorkers":%s,"ScanTimeoutMinutes":%s,"Consolidation":%s}' \
+    printf '],"ReuseSource":%s,"MinimumSuccessfulScans":%s,"MaxConcurrentScans":%s,"Duplicates":%s,"MaxConcurrentWorkers":%s,"ScanTimeoutMinutes":%s,"Consolidation":%s}' \
         "${reuse_source}" \
         "${MIN_SUCCESSFUL_SCANS}" \
-        "$((THROTTLE_LIMIT * SECURITY_SCAN_COUNT))" \
+        "$(security_scan_max_concurrent)" \
+        "$(security_scan_duplicates_json)" \
+        "$((THROTTLE_LIMIT * $(security_scan_max_concurrent)))" \
         "${SESSION_TIMEOUT_MINUTES}" \
         "${consolidation}"
 }
 
+# Scans that may run at the same time for one repository.
+security_scan_max_concurrent() {
+    if ((SECURITY_SCAN_COUNT < SECURITY_SCAN_CONCURRENCY)); then
+        printf '%s' "${SECURITY_SCAN_COUNT}"
+    else
+        printf '%s' "${SECURITY_SCAN_CONCURRENCY}"
+    fi
+}
+
+# Wait until fewer than SECURITY_SCAN_CONCURRENCY scan subshells of this
+# repository are running. It counts in this shell, without a command
+# substitution that a stop request could cut short. Bash reaps an exited
+# background child at once, so a finished scan no longer counts.
+wait_for_security_scan_slot() {
+    local process_id running
+
+    while :; do
+        running=0
+        for process_id in "${RHYOLITE_SCAN_PIDS[@]}"; do
+            if kill -0 "${process_id}" 2>/dev/null; then
+                running=$((running + 1))
+            fi
+        done
+        ((running < SECURITY_SCAN_CONCURRENCY)) && return 0
+        sleep 1
+    done
+}
+
 security_scans_text() {
-    local index label
+    local index label group
     local reused
 
     reused="$(security_scan_reused_count)"
@@ -2025,9 +2088,9 @@ security_scans_text() {
         return 0
     fi
     printf '%-20s %s\n' 'Security scans:' \
-        "${SECURITY_SCAN_COUNT} isolated security-only scans in parallel, identical prompt, then consolidation"
+        "${SECURITY_SCAN_COUNT} isolated security-only scans, up to $(security_scan_max_concurrent) at a time, identical prompt, then consolidation"
     for index in "${!SECURITY_SCAN_MODELS[@]}"; do
-        label="$(printf '%s' ABC | cut -c "$((index + 1))")"
+        label="$(security_scan_label "${index}")"
         printf '  Scan %s:            %s at %s (%s)%s\n' \
             "${label}" \
             "${SECURITY_SCAN_MODELS[index]}" \
@@ -2047,6 +2110,14 @@ security_scans_text() {
             'Scan reuse:' "${reused}" "${REUSE_SCANS_RUN_ID}" \
             "${REUSE_SCANS_COMMIT}" "${REUSE_SCANS_FOLDER}"
     fi
+    while IFS= read -r group; do
+        [[ -n "${group}" ]] || continue
+        printf '  %-18s %s use %s at %s with the same context tier; their findings are less independent\n' \
+            'Duplicate scans:' \
+            "$(security_scan_label_list "${group}")" \
+            "${SECURITY_SCAN_MODELS[${group%% *}]}" \
+            "${SECURITY_SCAN_EFFORTS[${group%% *}]}"
+    done < <(security_scan_duplicate_groups)
     printf '  %-18s %s at %s (%s); writes the canonical report\n' \
         'Consolidation:' \
         "${CONSOLIDATION_MODEL}" \
@@ -2070,8 +2141,8 @@ security_scans_text() {
         printf '  %-18s %s\n' 'Ledger recovery:' \
             'unavailable; a missing or invalid ledger fails the review'
     fi
-    printf '  %-18s %s (throttle x scans)\n' 'Max model workers:' \
-        "$((THROTTLE_LIMIT * SECURITY_SCAN_COUNT))"
+    printf '  %-18s %s (throttle x concurrent scans)\n' 'Max model workers:' \
+        "$((THROTTLE_LIMIT * $(security_scan_max_concurrent)))"
     if ((reused > 0)); then
         printf '  %-18s %s per repository (%s security scan(s), %s reused, then 1 consolidation review); AI credit use grows with each session\n' \
             'Model sessions:' "$((SECURITY_SCAN_COUNT - reused + 1))" \
@@ -2087,7 +2158,7 @@ security_scans_text() {
 # line is "<model> <effort> <source>". A model the provider refused for a
 # repository is skipped for that repository at run time.
 report_writer_candidates() {
-    local index slugs=abc
+    local index
     local -A seen=()
     local -a models=() efforts=() sources=()
 
@@ -2102,7 +2173,7 @@ report_writer_candidates() {
     for ((index = 1; index < ${#SECURITY_SCAN_MODELS[@]}; index++)); do
         models+=("${SECURITY_SCAN_MODELS[index]}")
         efforts+=("${SECURITY_SCAN_EFFORTS[index]}")
-        sources+=("scan-${slugs:index:1}")
+        sources+=("scan-$(security_scan_slug "${index}")")
     done
     for index in "${!models[@]}"; do
         [[ -n "${models[index]}" && -z "${seen[${models[index]}]+x}" ]] ||
@@ -2116,7 +2187,7 @@ report_writer_candidates() {
 # Approved models for the dedicated research worker, in handover order: the
 # review model first, then every other approved model once.
 research_worker_candidates() {
-    local index slugs=abc
+    local index
     local -A seen=()
     local -a models=("${MODEL}") efforts=("${REASONING_EFFORT}")
     local -a sources=(review)
@@ -2129,7 +2200,7 @@ research_worker_candidates() {
     for ((index = 1; index < ${#SECURITY_SCAN_MODELS[@]}; index++)); do
         models+=("${SECURITY_SCAN_MODELS[index]}")
         efforts+=("${SECURITY_SCAN_EFFORTS[index]}")
-        sources+=("scan-${slugs:index:1}")
+        sources+=("scan-$(security_scan_slug "${index}")")
     done
     for index in "${!models[@]}"; do
         [[ -n "${models[index]}" && -z "${seen[${models[index]}]+x}" ]] ||
@@ -2795,6 +2866,11 @@ while (($# > 0)); do
             MIN_SUCCESSFUL_SCANS_INPUT="$2"
             shift 2
             ;;
+        --scan-concurrency)
+            require_value "$1" "${2-}"
+            SECURITY_SCAN_CONCURRENCY_INPUT="$2"
+            shift 2
+            ;;
         --reuse-scans)
             require_value "$1" "${2-}"
             REUSE_SCANS_INPUT="$2"
@@ -3012,6 +3088,15 @@ if ((SUGGEST_SCAN_MODELS)); then
             "${suggestion_model}" "$(rhyolite_model_vendor "${suggestion_model}")"
         suggestion_selected+=("${suggestion_model}")
     done
+    # Once no model adds diversity, suggest the least-used suggested model,
+    # which repeats a selected model.
+    if ((suggestion_count == 0)) && suggestion_model="$(
+        rhyolite_select_repeat_model \
+            "${HARNESS}" "${suggestion_catalog}" "${suggestion_selected[@]}"
+    )"; then
+        printf '%s %s\n' \
+            "${suggestion_model}" "$(rhyolite_model_vendor "${suggestion_model}")"
+    fi
     exit 0
 fi
 if ! rhyolite_harness_capture \
@@ -3295,6 +3380,76 @@ security_scan_usage_error() {
     exit 2
 }
 
+# Scan index 0 is scan A, the review model; indexes 1-5 are scans B-F.
+security_scan_label() {
+    printf '%s' "${SECURITY_SCAN_LABELS:$1:1}"
+}
+
+security_scan_slug() {
+    local label
+
+    label="$(security_scan_label "$1")"
+    printf '%s' "${label,,}"
+}
+
+# Print each group of scan indexes that share a model and reasoning effort,
+# one space-separated group per line, in scan order. Every scan uses the
+# approved context tier, so these scans are exact duplicates.
+security_scan_duplicate_groups() {
+    local index other group
+    local -A grouped=()
+
+    for index in "${!SECURITY_SCAN_MODELS[@]}"; do
+        [[ -z "${grouped[${index}]-}" ]] || continue
+        group="${index}"
+        for ((other = index + 1; other < ${#SECURITY_SCAN_MODELS[@]}; other++)); do
+            if [[ "${SECURITY_SCAN_MODELS[other]}" == "${SECURITY_SCAN_MODELS[index]}" &&
+                "${SECURITY_SCAN_EFFORTS[other]}" == "${SECURITY_SCAN_EFFORTS[index]}" ]]; then
+                group+=" ${other}"
+                grouped["${other}"]=1
+            fi
+        done
+        if [[ "${group}" == *' '* ]]; then
+            printf '%s\n' "${group}"
+        fi
+    done
+    return 0
+}
+
+# Print the labels of one duplicate group: "A and D", or "A, D, and E".
+security_scan_label_list() {
+    local index
+    local -a labels=()
+
+    for index in $1; do
+        labels+=("$(security_scan_label "${index}")")
+    done
+    if ((${#labels[@]} == 2)); then
+        printf '%s and %s' "${labels[0]}" "${labels[1]}"
+    else
+        printf '%s, ' "${labels[@]:0:${#labels[@]}-1}"
+        printf 'and %s' "${labels[${#labels[@]}-1]}"
+    fi
+}
+
+security_scan_duplicates_json() {
+    local group index separator='' label_separator
+
+    printf '['
+    while IFS= read -r group; do
+        [[ -n "${group}" ]] || continue
+        printf '%s[' "${separator}"
+        separator=','
+        label_separator=''
+        for index in ${group}; do
+            printf '%s"%s"' "${label_separator}" "$(security_scan_label "${index}")"
+            label_separator=','
+        done
+        printf ']'
+    done < <(security_scan_duplicate_groups)
+    printf ']'
+}
+
 mechanical_model_usage_error() {
     print_runner_error \
         "$1" \
@@ -3505,7 +3660,7 @@ resolve_security_scan_reuse() {
         security_scan_reuse_error \
             'Reusing security scans requires multiple security scans.' \
             'With one security scan the review worker performs the integrated security pass, so no scan report can be reused.' \
-            'Pass --security-scans 2 or 3 with the scan models of the earlier run, or remove --reuse-scans.'
+            'Pass --security-scans 2 through 6 with the scan models of the earlier run, or remove --reuse-scans.'
     ((${#canonical_urls[@]} == 1)) ||
         security_scan_reuse_error \
             '--reuse-scans can be used only with one repository.' \
@@ -3625,7 +3780,7 @@ if not re.fullmatch(r"[0-9a-f]{40}", commit):
          "Reuse scans only from a run that resolved the reviewed commit.")
 candidates = []
 scans = os.path.join(repository, "security-scans")
-for label in "abc" if trusted(scans, True) else "":
+for label in "abcdef" if trusted(scans, True) else "":
     directory = os.path.join(scans, f"scan-{label}")
     if not trusted(directory, True):
         continue
@@ -3676,33 +3831,33 @@ security_scan_reused_count() {
     printf '%s' "${count}"
 }
 
-# Scan A always uses --model, so at most two extra scan models exist, even
+# Scan A always uses --model, so at most five extra scan models exist, even
 # when the count is derived from the --scan-model values.
-if ((${#SECURITY_SCAN_SPECS[@]} > 2)); then
+if ((${#SECURITY_SCAN_SPECS[@]} > SECURITY_SCAN_MAX_COUNT - 1)); then
     security_scan_usage_error \
         'Too many security scan models were requested.' \
-        "${#SECURITY_SCAN_SPECS[@]} --scan-model values; scan A always uses --model, so at most two extra scans exist." \
-        'Pass --scan-model at most twice.'
+        "${#SECURITY_SCAN_SPECS[@]} --scan-model values; scan A always uses --model, so at most five extra scans exist." \
+        'Pass --scan-model at most five times.'
 fi
 case "${SECURITY_SCAN_COUNT_INPUT}" in
     ''|default)
         SECURITY_SCAN_COUNT=$((1 + ${#SECURITY_SCAN_SPECS[@]}))
         ;;
-    1|2|3)
+    [1-6])
         SECURITY_SCAN_COUNT="${SECURITY_SCAN_COUNT_INPUT}"
         ;;
     *)
         security_scan_usage_error \
             'The security scan count is invalid.' \
-            "--security-scans must be 1, 2, 3, or default: ${SECURITY_SCAN_COUNT_INPUT}" \
-            'Choose 1, 2, or 3 independent security scans and retry.'
+            "--security-scans must be 1 through 6, or default: ${SECURITY_SCAN_COUNT_INPUT}" \
+            'Choose 1 through 6 independent security scans and retry.'
         ;;
 esac
 if ((${#SECURITY_SCAN_SPECS[@]} > SECURITY_SCAN_COUNT - 1)); then
     security_scan_usage_error \
         'Too many security scan models were requested.' \
         "${#SECURITY_SCAN_SPECS[@]} --scan-model values for ${SECURITY_SCAN_COUNT} scans; scan A always uses --model." \
-        'Pass at most two --scan-model values and at most --security-scans minus one.'
+        'Pass at most five --scan-model values and at most --security-scans minus one.'
 fi
 # Independent security scans and their consolidation read scan reports that
 # the offline snapshot grants do not cover, so a harness without native reads
@@ -3722,7 +3877,7 @@ if ((SECURITY_SCAN_COUNT == 1)) &&
     security_scan_usage_error \
         'A consolidation model requires multiple security scans.' \
         'With one security scan the review worker performs the integrated security pass and nothing is consolidated.' \
-        'Pass --security-scans 2 or 3, or remove --consolidation-model.'
+        'Pass --security-scans 2 through 6, or remove --consolidation-model.'
 fi
 SECURITY_SCAN_MODELS=("${MODEL}")
 SECURITY_SCAN_EFFORTS=("${REASONING_EFFORT}")
@@ -3737,15 +3892,23 @@ if ((SECURITY_SCAN_COUNT > 1)); then
     done
     for ((security_scan_index = 1; security_scan_index < SECURITY_SCAN_COUNT; security_scan_index++)); do
         security_scan_spec="${SECURITY_SCAN_SPECS[security_scan_index - 1]-default}"
-        security_scan_label="$(printf '%s' "ABC" | cut -c "$((security_scan_index + 1))")"
+        security_scan_label="$(security_scan_label "${security_scan_index}")"
         if [[ "${security_scan_spec}" == default ]]; then
             if [[ -z "${security_scan_catalog}" ]]; then
                 security_scan_catalog="$(
                     rhyolite_harness_invoke harness_list_models 2>/dev/null
                 )" || security_scan_catalog=''
             fi
+            # Prefer a model that adds vendor or family diversity; once none
+            # is left, repeat the least-used suggested model.
             if ! security_scan_default_model="$(
                 rhyolite_select_diverse_model \
+                    "${HARNESS}" \
+                    "${security_scan_catalog}" \
+                    "${SECURITY_SCAN_MODELS[@]}" \
+                    "${security_scan_explicit_models[@]}"
+            )" && ! security_scan_default_model="$(
+                rhyolite_select_repeat_model \
                     "${HARNESS}" \
                     "${security_scan_catalog}" \
                     "${SECURITY_SCAN_MODELS[@]}" \
@@ -3753,25 +3916,26 @@ if ((SECURITY_SCAN_COUNT > 1)); then
             )"; then
                 security_scan_usage_error \
                     "No default model is available for security scan ${security_scan_label}." \
-                    "The offline ${HARNESS_DISPLAY_NAME} model catalog lists no suggested model that differs from the models already selected." \
+                    "The offline ${HARNESS_DISPLAY_NAME} model catalog lists no suggested security scan model." \
                     'Pass --scan-model with an exact model ID, or request fewer security scans.'
             fi
             security_scan_spec="${security_scan_default_model}"
         fi
         resolve_security_model_spec \
             "${security_scan_spec}" "security scan ${security_scan_label}"
-        for security_scan_existing in "${SECURITY_SCAN_MODELS[@]}"; do
-            if [[ "${security_scan_existing}" == "${RESOLVED_SECURITY_MODEL}" ]]; then
-                security_scan_usage_error \
-                    'Every security scan must use a different model.' \
-                    "Model ${RESOLVED_SECURITY_MODEL} was selected for more than one scan." \
-                    'Choose a distinct model, preferably from another vendor or family, for each scan.'
-            fi
-        done
         SECURITY_SCAN_MODELS+=("${RESOLVED_SECURITY_MODEL}")
         SECURITY_SCAN_EFFORTS+=("${RESOLVED_SECURITY_EFFORT}")
         SECURITY_SCAN_MEMBERSHIPS+=("${RESOLVED_SECURITY_MEMBERSHIP}")
     done
+    # Scans that share a model and reasoning effort, all with the same
+    # context tier, still run independently, but their findings overlap more.
+    while IFS= read -r security_scan_duplicate; do
+        [[ -n "${security_scan_duplicate}" ]] || continue
+        printf 'Warning: security scans %s use the same model and reasoning effort (%s at %s) and the same context tier; their findings are less independent.\n' \
+            "$(security_scan_label_list "${security_scan_duplicate}")" \
+            "${SECURITY_SCAN_MODELS[${security_scan_duplicate%% *}]}" \
+            "${SECURITY_SCAN_EFFORTS[${security_scan_duplicate%% *}]}" >&2
+    done < <(security_scan_duplicate_groups)
     if [[ -z "${CONSOLIDATION_MODEL_SPEC}" ||
         "${CONSOLIDATION_MODEL_SPEC}" == default ]]; then
         CONSOLIDATION_MODEL="${MODEL}"
@@ -3800,14 +3964,14 @@ if [[ -n "${MECHANICAL_MODEL_SPEC}" &&
 fi
 case "${MIN_SUCCESSFUL_SCANS_INPUT}" in
     ''|default)
-        # Three scans tolerate one failed scan by default; one or two scans
-        # require every scan.
+        # One or two scans require every scan; three or more require half of
+        # the scans, rounded up: 2 of 3 or 4, 3 of 5 or 6.
         MIN_SUCCESSFUL_SCANS="${SECURITY_SCAN_COUNT}"
-        if ((SECURITY_SCAN_COUNT == 3)); then
-            MIN_SUCCESSFUL_SCANS=2
+        if ((SECURITY_SCAN_COUNT >= 3)); then
+            MIN_SUCCESSFUL_SCANS=$(((SECURITY_SCAN_COUNT + 1) / 2))
         fi
         ;;
-    1|2|3)
+    [1-6])
         if ((MIN_SUCCESSFUL_SCANS_INPUT > SECURITY_SCAN_COUNT)); then
             security_scan_usage_error \
                 'The minimum successful security scans exceeds the scan count.' \
@@ -3819,8 +3983,18 @@ case "${MIN_SUCCESSFUL_SCANS_INPUT}" in
     *)
         security_scan_usage_error \
             'The minimum successful security scans value is invalid.' \
-            "--min-successful-scans must be 1, 2, 3, or default: ${MIN_SUCCESSFUL_SCANS_INPUT}" \
+            "--min-successful-scans must be 1 through 6, or default: ${MIN_SUCCESSFUL_SCANS_INPUT}" \
             'Choose a value from 1 through the security scan count.'
+        ;;
+esac
+case "${SECURITY_SCAN_CONCURRENCY_INPUT}" in
+    ''|default) SECURITY_SCAN_CONCURRENCY=3 ;;
+    [1-6]) SECURITY_SCAN_CONCURRENCY="${SECURITY_SCAN_CONCURRENCY_INPUT}" ;;
+    *)
+        security_scan_usage_error \
+            'The security scan concurrency is invalid.' \
+            "--scan-concurrency must be 1 through 6, or default: ${SECURITY_SCAN_CONCURRENCY_INPUT}" \
+            'Choose how many security scans may run at the same time, from 1 through 6.'
         ;;
 esac
 
@@ -6474,14 +6648,6 @@ PY
     done
 }
 
-security_scan_label() {
-    printf '%s' ABC | cut -c "$(($1 + 1))"
-}
-
-security_scan_slug() {
-    printf '%s' abc | cut -c "$(($1 + 1))"
-}
-
 # Validate the RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1 block in one reply.
 # It must classify every scan finding ID exactly once and, when the reply also
 # holds a report, come before that report's opening delimiter. With no scan
@@ -7439,7 +7605,7 @@ import sys
 (directory, count, minimum, protocol, ledger_protocol, ledger_status,
  ledger_path, ledger_request, ledger_diagnostic) = sys.argv[1:10]
 scans = []
-for slug in "abc"[: int(count)]:
+for slug in "abcdef"[: int(count)]:
     path = os.path.join(directory, f"scan-{slug}", "scan-state.json")
     try:
         with open(path, encoding="utf-8") as stream:
@@ -7496,6 +7662,19 @@ finalize_interrupted_security_scans() {
         scan_slug="$(security_scan_slug "${index}")"
         directory="${SECURITY_SCANS_DIRECTORY}/scan-${scan_slug}"
         [[ -d "${directory}" ]] || continue
+        # Each scan attempt records its Running state before it creates a
+        # runtime home or starts a worker, so a scan without a state file,
+        # such as one still waiting for a free slot, never started.
+        if [[ ! -e "${directory}/scan-state.json" ]]; then
+            write_security_scan_state "${directory}/scan-state.json" \
+                "$(security_scan_label "${index}")" \
+                "${SECURITY_SCAN_MODELS[index]}" \
+                "${SECURITY_SCAN_EFFORTS[index]}" Interrupted 0 0 '' '' \
+                "$(date -u +%Y-%m-%dT%H:%M:%SZ)" interrupted \
+                'The review was interrupted before this scan recorded any progress.' \
+                2>/dev/null || true
+            continue
+        fi
         preserve_interrupted_scan_output "${directory}" \
             "$(security_scan_label "${index}")" 2>/dev/null || true
         if [[ -f "${directory}/.runtime-home" ]] &&
@@ -7638,8 +7817,13 @@ run_security_scan_phase() {
     fi
     chmod 600 -- "${SECURITY_SCAN_REQUEST_PATH}"
 
-    review_progress "${slug}" 'security-scans' \
-        "${SECURITY_SCAN_COUNT} isolated scans started in parallel"
+    if ((SECURITY_SCAN_COUNT > SECURITY_SCAN_CONCURRENCY)); then
+        review_progress "${slug}" 'security-scans' \
+            "${SECURITY_SCAN_COUNT} isolated scans, at most ${SECURITY_SCAN_CONCURRENCY} at a time; each waiting scan starts when a running scan finishes"
+    else
+        review_progress "${slug}" 'security-scans' \
+            "${SECURITY_SCAN_COUNT} isolated scans started in parallel"
+    fi
     # Create every scan directory before starting any scan, so that a local
     # failure can never leave an already-started scan running unattended.
     for scan_index in "${!SECURITY_SCAN_MODELS[@]}"; do
@@ -7651,11 +7835,16 @@ run_security_scan_phase() {
         fi
     done
     RHYOLITE_SCAN_PIDS=()
+    RHYOLITE_SCAN_PHASE_ACTIVE=1
     for scan_index in "${!SECURITY_SCAN_MODELS[@]}"; do
         if [[ -n "${SECURITY_SCAN_REUSE_SHA256[scan_index]-}" ]]; then
             import_reused_security_scan "${scan_index}" || true
             continue
         fi
+        # At most the approved number of scans run at once; a waiting scan
+        # starts when a running scan finishes. An interrupt while waiting
+        # stops the running scans, and the waiting ones never start.
+        wait_for_security_scan_slot
         (run_one_security_scan "${scan_index}") &
         RHYOLITE_SCAN_PIDS+=("$!")
     done
@@ -7663,6 +7852,7 @@ run_security_scan_phase() {
         wait "${scan_pid}" || true
     done
     RHYOLITE_SCAN_PIDS=()
+    RHYOLITE_SCAN_PHASE_ACTIVE=0
 
     # Validated evidence stays outside the session root until the
     # consolidation review starts, so the network-enabled research worker,
@@ -12426,6 +12616,9 @@ process_repository() {
     local REVIEW_SNAPSHOT_RUNTIME_LOCK=''
     local RESEARCH_SNAPSHOT_RUNTIME_LOCK=''
     local -a RHYOLITE_SCAN_PIDS=()
+    # 1 while the scan phase may start scan subshells; the interrupt handler
+    # then also stops a scan started just before it ran.
+    local RHYOLITE_SCAN_PHASE_ACTIVE=0
     local SECURITY_SCANS_DIRECTORY="${result_path}/security-scans"
     local SECURITY_SCAN_REQUEST_PATH=''
     local SECURITY_SCAN_IDS_PATH=''

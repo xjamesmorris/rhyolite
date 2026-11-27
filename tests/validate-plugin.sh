@@ -9291,6 +9291,24 @@ EVENTS
         emit_mock_invalid_scan_report
         exit 0
     fi
+    # MOCK_SCAN_CONCURRENCY_DIRECTORY records how many scans run at once.
+    # Each scan waits up to 15 seconds for another running scan, so a pool
+    # that admits two scans at a time is observed doing so.
+    if [[ -n "${MOCK_SCAN_CONCURRENCY_DIRECTORY-}" ]]; then
+        : > "${MOCK_SCAN_CONCURRENCY_DIRECTORY}/running.$$"
+        for mock_scan_wait in $(seq 1 150); do
+            mock_scan_running="$(
+                find "${MOCK_SCAN_CONCURRENCY_DIRECTORY}" -name 'running.*' |
+                    wc -l
+            )"
+            printf '%s %s\n' "${mock_scan_wait}" "${mock_scan_running}" \
+                >> "${MOCK_SCAN_CONCURRENCY_DIRECTORY}/observed"
+            ((mock_scan_running < 2)) || break
+            sleep 0.1
+        done
+        sleep 0.3
+        rm -f -- "${MOCK_SCAN_CONCURRENCY_DIRECTORY}/running.$$"
+    fi
     emit_mock_scan_report
     exit 0
 fi
@@ -9319,7 +9337,7 @@ if grep -Fxq 'RHYOLITE SECURITY CONSOLIDATION LEDGER REQUEST' \
     else
         printf '%s\n' 'RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1'
         awk '
-            found && /^[A-C]-[0-9]+$/ { print $0 " | confirmed | Finding 1 in FINDINGS" }
+            found && /^[A-F]-[0-9]+$/ { print $0 " | confirmed | Finding 1 in FINDINGS" }
             $0 == "Scan finding IDs to classify:" { found = 1 }
         ' "${mock_worker_request}"
         printf '%s\n' 'END_RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1'
@@ -9340,7 +9358,7 @@ if grep -Fxq 'RHYOLITE_SECURITY_CONSOLIDATION_V1' "${mock_worker_request}" &&
     [[ "${MOCK_LEDGER_MODE-valid}" == valid ]]; then
     printf '%s\n' 'RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1'
     awk '
-        found && /^[A-C]-[0-9]+$/ { print $0 " | merged | Finding 1 in FINDINGS" }
+        found && /^[A-F]-[0-9]+$/ { print $0 " | merged | Finding 1 in FINDINGS" }
         $0 == "Scan finding IDs to classify:" { found = 1 }
     ' "${mock_worker_request}"
     printf '%s\n' 'END_RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1'
@@ -17651,10 +17669,10 @@ expect_security_scan_rejection() {
         fail "Security scan option case ${name} was not rejected with: ${summary}"
 }
 expect_security_scan_rejection count \
-    'The security scan count is invalid.' --security-scans 4
-expect_security_scan_rejection duplicate \
-    'Every security scan must use a different model.' \
-    --security-scans 2 --scan-model gpt-5.6-sol
+    'The security scan count is invalid.' --security-scans 7
+expect_security_scan_rejection concurrency \
+    'The security scan concurrency is invalid.' \
+    --security-scans 2 --scan-concurrency 7
 expect_security_scan_rejection single-consolidation \
     'A consolidation model requires multiple security scans.' \
     --security-scans 1 --consolidation-model claude-opus-5.5
@@ -17668,7 +17686,8 @@ expect_security_scan_rejection too-many \
 expect_security_scan_rejection too-many-derived \
     'Too many security scan models were requested.' \
     --scan-model claude-opus-5.5 --scan-model claude-fable-5.1 \
-    --scan-model gpt-6-sol
+    --scan-model gpt-6-sol --scan-model claude-opus-5.5 \
+    --scan-model claude-fable-5.1 --scan-model gpt-6-sol
 expect_security_scan_rejection empty-effort \
     'The security scan B model specification has an empty reasoning effort.' \
     --security-scans 2 --scan-model claude-opus-5.5:
@@ -17721,8 +17740,9 @@ PATH="${mock_bin}:${PATH}" "${RUNNER}" \
     --output-root "${security_scan_root}/output" \
     >"${security_scan_root}/single-plan.json" ||
     fail 'Default single-scan plan-only resolution failed.'
-# Three scans tolerate one failed scan by default; two scans require both.
-for security_scan_quorum_case in '3 2' '2 2'; do
+# Every scan of one or two must succeed by default; three or more scans
+# require half of them, rounded up.
+for security_scan_quorum_case in '3 2' '2 2' '4 2' '5 3' '6 3'; do
     read -r security_scan_quorum_count security_scan_quorum_expected \
         <<< "${security_scan_quorum_case}"
     PATH="${mock_bin}:${PATH}" "${RUNNER}" \
@@ -17730,7 +17750,8 @@ for security_scan_quorum_case in '3 2' '2 2'; do
         --security-scans "${security_scan_quorum_count}" \
         --plan-only --non-interactive \
         --output-root "${security_scan_root}/output" \
-        >"${security_scan_root}/quorum-default-plan.json" ||
+        >"${security_scan_root}/quorum-default-plan.json" \
+        2>"${security_scan_root}/quorum-default-plan.stderr" ||
         fail "Default quorum plan-only resolution failed for ${security_scan_quorum_count} scans."
     node -e '
 const plan = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
@@ -17766,6 +17787,75 @@ done
     --suggest-scan-models --model gpt-5.6-sol --scan-model claude-opus-5.5:high)" == \
     'claude-fable-5.1 anthropic' ]] ||
     fail 'Security scan suggestions did not exclude a chosen scan model.'
+# Once every suggested model is in use, the least-used one is suggested.
+[[ "$(PATH="${mock_bin}:${PATH}" "${RUNNER}" --harness copilot \
+    --suggest-scan-models --model gpt-5.6-sol --scan-model claude-opus-5.5 \
+    --scan-model claude-fable-5.1 --scan-model claude-opus-5.5)" == \
+    'gpt-5.6-sol openai' ]] ||
+    fail 'Security scan suggestions did not repeat the least-used model.'
+
+# Scans may share a model. Duplicates of model and effort warn once per
+# group and are listed in the plan; defaults repeat the least-used
+# suggested model once no other vendor or family is left; and the approved
+# concurrency limits the scans that run at once.
+PATH="${mock_bin}:${PATH}" "${RUNNER}" \
+    --repo https://github.com/octocat/Hello-World --scope 1 \
+    --security-scans 2 --scan-model gpt-5.6-sol \
+    --plan-only --non-interactive \
+    --output-root "${security_scan_root}/output" \
+    >"${security_scan_root}/duplicate-plan.json" \
+    2>"${security_scan_root}/duplicate-plan.stderr" ||
+    fail 'A plan with two scans on the same model was rejected.'
+grep -Fxq 'Warning: security scans A and B use the same model and reasoning effort (gpt-5.6-sol at max) and the same context tier; their findings are less independent.' \
+    "${security_scan_root}/duplicate-plan.stderr" ||
+    fail 'Two scans on the same model and effort did not warn.'
+for security_scan_concurrency in 2 ''; do
+    PATH="${mock_bin}:${PATH}" "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World --scope 1 \
+        --security-scans 6 \
+        ${security_scan_concurrency:+--scan-concurrency "${security_scan_concurrency}"} \
+        --plan-only --non-interactive \
+        --output-root "${security_scan_root}/output" \
+        >"${security_scan_root}/six-plan${security_scan_concurrency}.json" \
+        2>"${security_scan_root}/six-plan${security_scan_concurrency}.stderr" ||
+        fail 'Six-scan plan-only resolution failed.'
+done
+[[ "$(grep -c '^Warning: security scans ' "${security_scan_root}/six-plan2.stderr")" -eq 3 ]] &&
+    grep -Fxq 'Warning: security scans B and D use the same model and reasoning effort (claude-opus-5.5 at max) and the same context tier; their findings are less independent.' \
+        "${security_scan_root}/six-plan2.stderr" ||
+    fail 'Six scans did not warn once for each duplicate group.'
+node - "${security_scan_root}/duplicate-plan.json" \
+    "${security_scan_root}/six-plan2.json" "${security_scan_root}/six-plan.json" <<'JS'
+const fs = require("fs");
+const [duplicate, six, sixDefault] = process.argv.slice(2).map(
+  (file) => JSON.parse(fs.readFileSync(file, "utf8")));
+const pair = duplicate.SecurityScans;
+if (JSON.stringify(pair.Scans.map((scan) => [scan.Label, scan.Model])) !==
+      JSON.stringify([["A", duplicate.Model], ["B", duplicate.Model]]) ||
+    JSON.stringify(pair.Duplicates) !== JSON.stringify([["A", "B"]]) ||
+    pair.MaxConcurrentScans !== 2 ||
+    pair.MaxConcurrentWorkers !== 2 * duplicate.ThrottleLimit) {
+  throw new Error(`unexpected duplicate-scan plan: ${JSON.stringify(pair)}`);
+}
+const scans = six.SecurityScans;
+const writers = six.RefusalPolicy.ReportWriterCandidates;
+if (scans.Count !== 6 ||
+    JSON.stringify(scans.Scans.map((scan) => [scan.Label, scan.Model])) !==
+      JSON.stringify([["A", "gpt-5.6-sol"], ["B", "claude-opus-5.5"],
+        ["C", "claude-fable-5.1"], ["D", "claude-opus-5.5"],
+        ["E", "gpt-5.6-sol"], ["F", "claude-fable-5.1"]]) ||
+    JSON.stringify(scans.Duplicates) !==
+      JSON.stringify([["A", "E"], ["B", "D"], ["C", "F"]]) ||
+    scans.MinimumSuccessfulScans !== 3 || scans.MaxConcurrentScans !== 2 ||
+    scans.MaxConcurrentWorkers !== 2 * six.ThrottleLimit ||
+    sixDefault.SecurityScans.MaxConcurrentScans !== 3 ||
+    sixDefault.ApprovalHash === six.ApprovalHash ||
+    JSON.stringify(writers.map((item) => [item.Model, item.Source])) !==
+      JSON.stringify([["gpt-5.6-sol", "consolidation"],
+        ["claude-opus-5.5", "scan-b"], ["claude-fable-5.1", "scan-c"]])) {
+  throw new Error(`unexpected six-scan plan: ${JSON.stringify(scans)}`);
+}
+JS
 
 SECURITY_SCAN_CASE_SCOPE=1
 SECURITY_SCAN_CASE_DEFAULT_SCANS=(
@@ -17877,6 +17967,52 @@ if (state.Status !== "Completed" || summary.SuccessfulScans !== 3 ||
     fs.existsSync(path.join(repository, "security-scans", "consolidation-final-reply.txt")) ||
     fs.readdirSync(path.join(repository, "security-scans", "scan-a")).includes(".runtime-home")) {
   throw new Error(`unexpected multi-scan result: ${JSON.stringify(summary)}`);
+}
+JS
+
+# Six scans, at most two at a time: the defaults repeat suggested models once
+# no other vendor or family is left, every scan runs in its own session, the
+# pool never runs more than two scans at once, and the consolidation request
+# covers every scan's findings.
+security_scan_concurrency_directory="${security_scan_root}/six-concurrency"
+mkdir -p -- "${security_scan_concurrency_directory}"
+SECURITY_SCAN_CASE_SCANS=(--security-scans 6 --scan-concurrency 2)
+run_security_scan_case six \
+    "MOCK_SCAN_CONCURRENCY_DIRECTORY=${security_scan_concurrency_directory}"
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/six/stdout" >&2
+    fail "Six-scan run failed with exit ${SECURITY_SCAN_CASE_EXIT}."
+fi
+[[ "$(awk '{ print $2 }' "${security_scan_concurrency_directory}/observed" |
+    sort -n | tail -n 1)" -eq 2 ]] ||
+    fail 'The scan pool did not run exactly two of six scans at a time.'
+grep -Fq '6 isolated scans, at most 2 at a time; each waiting scan starts when a running scan finishes' \
+    "${security_scan_root}/six/stdout" &&
+    grep -Fq 'Warning: security scans C and F use the same model and reasoning effort (claude-fable-5.1 at max)' \
+        "${security_scan_root}/six/stdout" ||
+    fail 'The six-scan run did not report its scan pool or duplicate scans.'
+for security_scan_id in A-1 B-1 C-1 D-1 E-1 F-1; do
+    grep -Fxq "${security_scan_id}" "${mock_log}.review-request" ||
+        fail "The six-scan consolidation request lost finding ${security_scan_id}."
+done
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const repository = process.argv[2];
+const scans = path.join(repository, "security-scans");
+const state = JSON.parse(fs.readFileSync(path.join(repository, "state.json"), "utf8"));
+const summary = JSON.parse(fs.readFileSync(path.join(scans, "security-scans.json"), "utf8"));
+const sessions = new Set(summary.Scans.map((scan) => scan.SessionId));
+if (state.Status !== "Completed" || summary.Count !== 6 ||
+    summary.SuccessfulScans !== 6 || summary.MinimumSuccessfulScans !== 3 ||
+    summary.Scans.map((scan) => scan.Label).join("") !== "ABCDEF" ||
+    summary.Scans.some((scan) => scan.Status !== "Completed" || scan.FindingCount !== 1) ||
+    sessions.size !== 6 ||
+    summary.Ledger.Status !== "Validated" || summary.Ledger.Counts.merged !== 6 ||
+    ["a", "b", "c", "d", "e", "f"].some((slug) =>
+      !fs.existsSync(path.join(scans, "evidence", `scan-${slug}.txt`)))) {
+  throw new Error(`unexpected six-scan result: ${JSON.stringify(summary)}`);
 }
 JS
 
@@ -18453,7 +18589,9 @@ JS
 
 # Stopping the runner during parallel scans stops every scan worker, records
 # each scan as Interrupted, removes every scan runtime home, and keeps each
-# stopped scan's output only in its sanitized timeline.
+# stopped scan's output only in its sanitized timeline. With two slots for
+# three scans, scan C is still waiting for a slot, so it never starts and is
+# recorded as Interrupted without any worker output.
 security_scan_interrupt_root="${security_scan_root}/interrupt"
 security_scan_interrupt_pids="${security_scan_interrupt_root}/pids"
 mkdir -p -- "${security_scan_interrupt_pids}" "${security_scan_interrupt_root}/tmp"
@@ -18469,7 +18607,8 @@ MOCK_SCAN_BLOCK_PID_DIRECTORY="${security_scan_interrupt_pids}" \
     "${RUNNER}" \
         --repo https://github.com/octocat/Hello-World \
         --scope 1 \
-        --security-scans 2 \
+        --security-scans 3 \
+        --scan-concurrency 2 \
         --output-root "${security_scan_interrupt_root}/output" \
         --workspace-root "${security_scan_interrupt_root}/workspace" \
         --non-interactive \
@@ -18532,7 +18671,19 @@ for (const slug of ["a", "b"]) {
 if (state.Status !== "Interrupted" || summary.Ledger.Status !== "NotReached") {
   throw new Error(`interrupted multi-scan repository recorded ${state.Status}`);
 }
+const waiting = path.join(scans, "scan-c");
+const waitingState = JSON.parse(fs.readFileSync(path.join(waiting, "scan-state.json"), "utf8"));
+if (waitingState.Status !== "Interrupted" || waitingState.FailureClass !== "interrupted" ||
+    waitingState.Attempts !== 0 || waitingState.SessionId !== "" ||
+    waitingState.Diagnostic !== "The review was interrupted before this scan recorded any progress." ||
+    JSON.stringify(fs.readdirSync(waiting)) !== JSON.stringify(["scan-state.json"]) ||
+    summary.Scans.length !== 3 ||
+    summary.Scans.some((scan) => scan.Status !== "Interrupted")) {
+  throw new Error(`the waiting scan was not recorded as never started: ${JSON.stringify(summary)}`);
+}
 JS
+[[ ! -e "${security_scan_interrupt_pids}/claude-fable-5.1" ]] ||
+    fail 'A security scan that was waiting for a free slot started after the stop request.'
 
 while IFS= read -r -d '' path; do
     if head -c 3 "${path}" | grep -q $'^\xEF\xBB\xBF'; then

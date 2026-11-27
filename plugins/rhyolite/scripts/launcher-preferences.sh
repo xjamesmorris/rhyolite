@@ -869,7 +869,7 @@ rhyolite_security_scan_preference_path() {
 
 # Sets RHYOLITE_SCAN_PREFERENCE_STATUS (missing, invalid, mismatch, valid),
 # RHYOLITE_SCAN_PREFERENCE_COUNT, RHYOLITE_SCAN_PREFERENCE_MODELS (an array
-# of specs for scans B and C), and RHYOLITE_SCAN_PREFERENCE_CONSOLIDATION
+# of specs for scans B through F), and RHYOLITE_SCAN_PREFERENCE_CONSOLIDATION
 # (a spec, or empty for the review model).
 rhyolite_read_security_scan_preference() {
     local canonical_repository="$1"
@@ -923,7 +923,7 @@ rhyolite_read_security_scan_preference() {
                 lines[2] != "\"schemaVersion\": 1," ||
                 lines[3] !~ /^"canonicalRepository": ".*",$/ ||
                 lines[4] !~ /^"harness": "[a-z][a-z0-9-]*",$/ ||
-                lines[5] !~ /^"securityScans": [123],$/ ||
+                lines[5] !~ /^"securityScans": [1-6],$/ ||
                 lines[6] !~ /^"scanModels": "[A-Za-z0-9._:,-]*",$/ ||
                 lines[7] !~ /^"consolidationModel": "[A-Za-z0-9._:-]*",$/ ||
                 lines[8] !~ /^"updatedAt": "[0-9TZ:-]+"$/ ||
@@ -942,7 +942,7 @@ rhyolite_read_security_scan_preference() {
         rhyolite_read_json_string "${preference_path}" harness
     )" || stored_harness=''
     count="$(
-        sed -nE 's/^[[:space:]]*"securityScans": ([123]),[[:space:]]*$/\1/p' \
+        sed -nE 's/^[[:space:]]*"securityScans": ([1-6]),[[:space:]]*$/\1/p' \
             "${preference_path}"
     )"
     models="$(
@@ -994,7 +994,7 @@ rhyolite_write_security_scan_preference() {
     local spec models=''
 
     rhyolite_valid_harness_id "${harness}" || return 1
-    [[ "${count}" =~ ^[123]$ ]] || return 1
+    [[ "${count}" =~ ^[1-6]$ ]] || return 1
     (($# == count - 1)) || return 1
     for spec in "$@"; do
         rhyolite_valid_security_scan_model_spec "${spec}" || return 1

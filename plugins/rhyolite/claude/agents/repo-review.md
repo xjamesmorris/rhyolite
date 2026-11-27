@@ -103,9 +103,10 @@ repeated `Source=` or one `LocalSource=` plus one
 `LocalProviderConsent=`, single
 `Model=`, optional single `AllowUnlistedModel=true`, single
 `ReasoningEffort=`, single `ContextTier=`, optional single `Commit=`,
-optional single `SecurityScans=`, zero to two `ScanModel=` lines, optional
+optional single `SecurityScans=`, zero to five `ScanModel=` lines, optional
 single `ConsolidationModel=`, optional single `MinimumSuccessfulScans=`,
-optional single `ReuseScans=`, optional single `MechanicalModel=`, single
+optional single `ScanConcurrency=`, optional single `ReuseScans=`,
+optional single `MechanicalModel=`, single
 `RememberPreferences=`, and optional
 single `AutoDefaults=true`
 fields through the exact `END_RHYOLITE_LAUNCHER_SETUP_V1` line. Treat the
@@ -125,18 +126,22 @@ outside that catalog that runner planning must still accept), accept
 reasoning effort only as `high`, `xhigh`, or `max`, accept context tier only
 as `default` or `long_context`, require `RememberPreferences=true`, and skip
 the source, model, effort, context, and remember questions when the block is
-valid. When `SecurityScans=` is present, accept it only as `1`, `2`, or `3`,
-require exactly one fewer `ScanModel=` line than that count, require
-`ConsolidationModel=` exactly when the count is above `1`, accept each
-`ScanModel=` and `ConsolidationModel=` value only as
+valid. When `SecurityScans=` is present, accept it only as a whole number
+from `1` through `6`, require exactly one fewer `ScanModel=` line than that
+count, require `ConsolidationModel=` exactly when the count is above `1`,
+accept each `ScanModel=` and `ConsolidationModel=` value only as
 `<model>:<high|xhigh|max>`, and skip the security-scan questions; the
-launcher already validated those models.
+launcher already validated those models, and two scans may share a model.
 When `Commit=` is present, accept it only as a 40-character lowercase
 hexadecimal SHA with exactly one `Source=` line or one `LocalSource=`.
 For a local source, require `Commit=` and scope `1`; `AutoDefaults=true`
 does not supply disclosure consent. When
 `MinimumSuccessfulScans=` is present, accept it only with `SecurityScans=`
 above `1` and only as a whole number from `1` through that count. When
+`ScanConcurrency=` is present, accept it only with `SecurityScans=` above
+`1` and only as a whole number from `1` through `6`; it limits how many
+scans run at the same time. Never ask for a scan concurrency during setup.
+When
 `ReuseScans=` is present, accept it only with exactly one `Source=` line and
 `SecurityScans=` above `1`, and only as an absolute path made of letters,
 digits, spaces, and `._/@+=,:-` characters; it names an earlier run output
@@ -343,37 +348,48 @@ this confirmation until the user selects `Confirm runtime settings`.
 
 ### Multi-model security scans
 
-Each review can run one to three independent security scans of the same
+Each review can run one to six independent security scans of the same
 snapshot. Scan A always uses the approved review model, reasoning effort,
-and context tier. Scans B and C each use a different model, run in
-parallel in separate isolated sessions and runtime homes with the
-identical scan prompt, and never see each other's output. A consolidation
+and context tier. Scans B through F preferably each use a different model,
+run in separate isolated sessions and runtime homes with the identical
+scan prompt, at most three at a time unless the launcher supplied
+`ScanConcurrency=`, and never see each other's output. A consolidation
 pass then verifies, de-duplicates, and merges their findings into the
 single report. One scan keeps the integrated security pass. Rhyolite does
 not compare against external tools here.
 
 If `SecurityScans=` was not supplied by a valid launcher block, ask
-`Security scans` with these choices:
+`Security scans`, noting in the question that a free-text answer of `4`,
+`5`, or `6` selects that many scans, with these choices:
 
 - `2 scans - review model plus one other model (Recommended)`
 - `3 scans - review model plus two other models`
 - `1 scan - integrated security pass only`
 
-Map them to `2`, `3`, and `1`. For each extra scan, B and then C, run only
+Map them to `2`, `3`, and `1`, and a free-text answer that is exactly `4`,
+`5`, or `6` to that count. For each extra scan, B through F in order, run
+only
 `bash <RUNNER> --harness claude --suggest-scan-models --model <review model>`,
-adding `--scan-model <model>` for scan B when choosing scan C. It prints up
-to three `MODEL VENDOR` lines ordered for vendor and family diversity. Ask
-`Scan <label> model` with one choice per printed line, written
-`<MODEL> (<VENDOR>)`, marking the first `(Recommended)`, then
-`List available model IDs`. Never offer the review model or a model already
-chosen for another scan. Guide the user toward a different model family than
-the models already selected, because diverse models find different issues.
-Validate every answer like the review model, including the launcher-only
-unlisted-model rule, and use the review reasoning effort for each scan.
+adding one `--scan-model <model>` for each extra scan already chosen. It
+prints up to three `MODEL VENDOR` lines ordered for vendor and family
+diversity or, once no model adds diversity, one line with the least-used
+suggested model. Ask `Scan <label> model` with one choice per printed line,
+written `<MODEL> (<VENDOR>)`, adding `, already used by another scan` when
+the review or another scan already uses that model and marking the first
+choice `(Recommended)`, then `List available model IDs`. Guide the user
+toward a different model family than the models already selected, because
+diverse models find different issues, but accept a model that another scan
+already uses. Validate every answer like the review model, including the
+launcher-only unlisted-model rule, and use the review reasoning effort for
+each scan. When two or more scans would share a model and reasoning effort,
+and so also the context tier, warn that their findings are less independent
+and continue; the plan lists them as `Duplicates`.
 
 When the count is above `1` and `ConsolidationModel=` was not supplied, ask
 `Consolidation model` with `Review model (Recommended) - <review model>`
-followed by one `Scan <label> model - <model>` choice per extra scan. The
+followed by one `Scan <label> model - <model>` choice per extra scan whose
+model and effort no earlier choice already offers, keeping at most four
+choices; the free-text answer accepts any other model. The
 consolidation model defaults to the review model and uses the review
 reasoning effort.
 
@@ -561,12 +577,13 @@ After the answers are collected, do not start the review yet:
    `--reasoning-effort`, `--context`, `--output-root`, `--scope`, and
    `--no-open-html`. For scope `3`, pass `--provenance-lookback-months` with
    the chosen value. For scope `2` or `3`, pass the selected cookie mode with
-   `--research-cookies`. Pass `--security-scans <1|2|3>`; when the count is
+   `--research-cookies`. Pass `--security-scans <1-6>`; when the count is
    above `1`, pass one `--scan-model <model>:<effort>` per extra scan, B
-   before C, and `--consolidation-model <model>:<effort>`. Pass
+   through F in order, and `--consolidation-model <model>:<effort>`. Pass
    `--min-successful-scans <n>` only when the valid launcher block supplied
    `MinimumSuccessfulScans=` or the user chose required scans in
-   `Edit setup`, `--commit <sha>` only when it supplied `Commit=`,
+   `Edit setup`, `--scan-concurrency <n>` only when it supplied
+   `ScanConcurrency=`, `--commit <sha>` only when it supplied `Commit=`,
    `--mechanical-model <model>:<effort>` only when it supplied
    `MechanicalModel=`, and
    `--reuse-scans '<folder>'`, as one single-quoted word, only when it
@@ -599,9 +616,13 @@ After the answers are collected, do not start the review yet:
    mechanical model, reasoning effort, and catalog membership. For
    `SecurityScans`, show the count, each scan's label, model, reasoning
    effort, and catalog membership, the minimum successful scans, the
+   scans that run at once (`MaxConcurrentScans`), each `Duplicates` group
+   with the warning that those scans share a model, reasoning effort, and
+   context tier, so their findings are less independent, the
    consolidation model, and, for each scan with `Reuse`, the earlier run ID,
    scan label, finding count, and report SHA-256; state that the scans run
-   in parallel in isolated sessions with an identical prompt, that more
+   in isolated sessions with an identical prompt, the others waiting for a
+   free slot, that more
    scans use proportionally more usage, that the review fails when fewer
    than the minimum scans succeed, not counting scans that the model
    provider declined, that a scan session that ends without a valid scan
@@ -657,14 +678,23 @@ and commit if switching to a remote URL.
 For `Model or reasoning effort`, ask a follow-up with `Model`,
 `Reasoning effort`, and `Security scans`; `Security scans` re-asks the scan
 count, extra scan models, consolidation model, and, when the count is above
-`1`, `Required scans` with `2 of 3 scans - tolerate one failed scan (Recommended)`,
-`3 of 3 scans - every scan must succeed`, and `1 of 3 scans` for three
-scans, or `2 of 2 scans - every scan must succeed (Recommended)` and
-`1 of 2 scans` for two, passing the chosen number with
-`--min-successful-scans`; a count of `1` clears the required scans and any
-`ReuseScans=` value, and a review-model change re-asks any scan model that
-now equals it. A `Source` edit clears any `Commit=` and `ReuseScans=` value,
-because both apply only to the original single repository. For `Scope or research`, ask a follow-up with `Scope`
+`1`, `Required scans`: `2 of 2 scans - every scan must succeed (Recommended)`
+and `1 of 2 scans` for two scans;
+`2 of 3 scans - tolerate one failed scan (Recommended)`,
+`3 of 3 scans - every scan must succeed`, and `1 of 3 scans` for three;
+and for four to six scans
+`2 of 4 scans - tolerate two failed scans (Recommended)`,
+`3 of 5 scans - tolerate two failed scans (Recommended)`, or
+`3 of 6 scans - tolerate three failed scans (Recommended)`, followed by
+`<N> of <N> scans - every scan must succeed` and `1 of <N> scans`, with a
+free-text whole number from `1` through the count selecting any other
+value. Pass the chosen number with
+`--min-successful-scans`; a count of `1` clears the required scans, any
+`ScanConcurrency=` value, and any `ReuseScans=` value, and a review-model
+change re-asks any scan model that now equals it, where keeping it is
+allowed with the duplicate warning. A `Source` edit clears any `Commit=` and
+`ReuseScans=` value, because both apply only to the original single
+repository. For `Scope or research`, ask a follow-up with `Scope`
 and, when the current scope is `2` or `3`, `Research cookies`, plus
 `Provenance lookback months` when the current scope is `3`. Re-ask only the
 selected field, preserve the others, repeat the runtime-settings

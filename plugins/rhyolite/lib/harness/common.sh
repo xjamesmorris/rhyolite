@@ -746,3 +746,38 @@ rhyolite_select_diverse_model() {
     done
     return 1
 }
+
+# When no listed suggestion adds diversity, print the listed suggestion that
+# the selected models use least often, first in suggestion order on a tie, so
+# repeated scans spread across the suggested models.
+#   rhyolite_select_repeat_model <harness> <catalog> [selected-model ...]
+rhyolite_select_repeat_model() {
+    local harness="$1"
+    local catalog="$2"
+    shift 2
+    local suggestions candidate selected listed best=''
+    local best_count=-1 count
+    local -A uses=()
+
+    suggestions="$(rhyolite_security_scan_model_suggestions "${harness}")" ||
+        return 1
+    for selected in "$@"; do
+        [[ -n "${selected}" ]] || continue
+        uses["${selected}"]=$((${uses[${selected}]-0} + 1))
+    done
+    while IFS= read -r candidate; do
+        [[ -n "${candidate}" ]] || continue
+        listed=0
+        while IFS= read -r selected; do
+            [[ "${selected}" == "${candidate}" ]] && listed=1 && break
+        done <<< "${catalog}"
+        ((listed)) || continue
+        count="${uses[${candidate}]-0}"
+        if ((best_count < 0 || count < best_count)); then
+            best="${candidate}"
+            best_count="${count}"
+        fi
+    done <<< "${suggestions}"
+    [[ -n "${best}" ]] || return 1
+    printf '%s\n' "${best}"
+}

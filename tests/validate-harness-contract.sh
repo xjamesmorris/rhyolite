@@ -7525,21 +7525,78 @@ assert_scan_launcher_block launcher-scan-single 'gpt-5.6-sol:max ' \
     SecurityScans=1
 
 run_scan_launcher launcher-scan-count "${launcher_scan_state}" \
-    --security-scans 4
+    --security-scans 7
 assert_scan_launcher_rejected launcher-scan-count \
     'The requested security scan count is invalid.'
+# Scans may share a model: the same model and effort gets a warning, and the
+# launcher checks each distinct model and effort only once.
 run_scan_launcher launcher-scan-duplicate "${launcher_scan_state}" \
+    --scan-model gpt-5.6-sol
+assert_scan_launcher_block launcher-scan-duplicate 'gpt-5.6-sol:max ' \
+    SecurityScans=2 \
+    ScanModel=gpt-5.6-sol:max \
+    ConsolidationModel=gpt-5.6-sol:max
+assert_contains "${launcher_scan_stderr}" \
+    'Warning: security scans A and B use the same model and reasoning effort (gpt-5.6-sol at max) and the same context tier; their findings are less independent.' \
+    'Launcher duplicate scan warning'
+run_scan_launcher launcher-scan-same-model "${launcher_scan_state}" \
     --scan-model gpt-5.6-sol:high
-assert_scan_launcher_rejected launcher-scan-duplicate \
-    'Every security scan must use a different model.'
+assert_scan_launcher_block launcher-scan-same-model \
+    'gpt-5.6-sol:max gpt-5.6-sol:high ' \
+    SecurityScans=2 \
+    ScanModel=gpt-5.6-sol:high \
+    ConsolidationModel=gpt-5.6-sol:max
+assert_not_contains "${launcher_scan_stderr}" 'Warning: security scans' \
+    'Launcher scans that differ in effort'
+# Six scans: default models add another vendor or family first and then
+# repeat the least-used suggested model, with one warning per duplicate
+# group; an explicit quorum and concurrency reach the setup block.
+run_scan_launcher launcher-scan-six "${launcher_scan_state}" \
+    --security-scans 6 --scan-concurrency 2 --min-successful-scans 4
+assert_scan_launcher_block launcher-scan-six \
+    'gpt-5.6-sol:max claude-opus-5.5:max claude-fable-5.1:max ' \
+    SecurityScans=6 \
+    ScanModel=claude-opus-5.5:max \
+    ScanModel=claude-fable-5.1:max \
+    ScanModel=claude-opus-5.5:max \
+    ScanModel=gpt-5.6-sol:max \
+    ScanModel=claude-fable-5.1:max \
+    ConsolidationModel=gpt-5.6-sol:max \
+    MinimumSuccessfulScans=4 \
+    ScanConcurrency=2
+for launcher_duplicate_warning in \
+    'A and E use the same model and reasoning effort (gpt-5.6-sol at max)' \
+    'B and D use the same model and reasoning effort (claude-opus-5.5 at max)' \
+    'C and F use the same model and reasoning effort (claude-fable-5.1 at max)'; do
+    assert_contains "${launcher_scan_stderr}" \
+        "Warning: security scans ${launcher_duplicate_warning}" \
+        'Launcher six-scan duplicate warnings'
+done
+assert_contains "${launcher_scan_stderr}" \
+    'Security scans: 6 (scan A gpt-5.6-sol:max; claude-opus-5.5:max, claude-fable-5.1:max, claude-opus-5.5:max, gpt-5.6-sol:max, claude-fable-5.1:max); consolidation gpt-5.6-sol:max; up to 2 run at a time.' \
+    'Launcher six-scan summary'
+run_scan_launcher launcher-scan-concurrency-single "${launcher_scan_state}" \
+    --security-scans 1 --scan-concurrency 4
+assert_scan_launcher_block launcher-scan-concurrency-single 'gpt-5.6-sol:max ' \
+    SecurityScans=1
+run_scan_launcher launcher-scan-concurrency-invalid "${launcher_scan_state}" \
+    --scan-concurrency 7
+assert_scan_launcher_rejected launcher-scan-concurrency-invalid \
+    'The requested security scan concurrency is invalid.'
 run_scan_launcher launcher-scan-single-consolidation "${launcher_scan_state}" \
     --security-scans 1 --consolidation-model claude-opus-5.5
 assert_scan_launcher_rejected launcher-scan-single-consolidation \
     'A consolidation model requires multiple security scans.'
 run_scan_launcher launcher-scan-too-many "${launcher_scan_state}" \
     --scan-model claude-opus-5.5 --scan-model claude-fable-5.1 \
-    --scan-model gpt-6-sol
+    --scan-model gpt-6-sol --scan-model claude-opus-5.5 \
+    --scan-model claude-fable-5.1 --scan-model gpt-6-sol
 assert_scan_launcher_rejected launcher-scan-too-many \
+    'Too many security scan models were requested.'
+run_scan_launcher launcher-scan-too-many-for-count "${launcher_scan_state}" \
+    --security-scans 2 --scan-model claude-opus-5.5 \
+    --scan-model claude-fable-5.1
+assert_scan_launcher_rejected launcher-scan-too-many-for-count \
     'Too many security scan models were requested.'
 run_scan_launcher launcher-scan-low-effort "${launcher_scan_state}" \
     --scan-model claude-opus-5.5:low
@@ -7601,7 +7658,7 @@ assert_scan_launcher_block launcher-scan-quorum-commit-reuse \
     MinimumSuccessfulScans=2 \
     "ReuseScans=$(realpath -e -- "${launcher_reuse_folder}")"
 run_scan_launcher launcher-scan-quorum-invalid "${launcher_scan_state}" \
-    --min-successful-scans 4
+    --min-successful-scans 7
 assert_scan_launcher_rejected launcher-scan-quorum-invalid \
     'The requested minimum successful security scans is invalid.'
 run_scan_launcher launcher-scan-quorum-count "${launcher_scan_state}" \
@@ -7663,8 +7720,49 @@ assert_scan_launcher_block launcher-scan-remembered-override \
     ConsolidationModel=claude-opus-5.5:max \
     AutoDefaults=true
 
+# A remembered model that repeats another scan's model is kept once no model
+# that adds diversity is left, and otherwise gives way to such a model.
+rhyolite_write_security_scan_preference \
+    https://example.com/owner/repository.git \
+    copilot \
+    4 \
+    '' \
+    "${launcher_scan_remembered_state}/rhyolite/launcher" \
+    claude-opus-5.5:max \
+    claude-fable-5.1:max \
+    claude-fable-5.1:high ||
+    fail 'Could not seed a four-scan launcher preference.'
+run_scan_launcher launcher-scan-remembered-repeat \
+    "${launcher_scan_remembered_state}" --auto-defaults
+assert_scan_launcher_block launcher-scan-remembered-repeat \
+    'gpt-5.6-sol:max claude-opus-5.5:max claude-fable-5.1:max claude-fable-5.1:high ' \
+    SecurityScans=4 \
+    ScanModel=claude-opus-5.5:max \
+    ScanModel=claude-fable-5.1:max \
+    ScanModel=claude-fable-5.1:high \
+    ConsolidationModel=gpt-5.6-sol:max \
+    AutoDefaults=true
+rhyolite_write_security_scan_preference \
+    https://example.com/owner/repository.git \
+    copilot \
+    3 \
+    '' \
+    "${launcher_scan_remembered_state}/rhyolite/launcher" \
+    claude-opus-5.5:max \
+    claude-opus-5.5:high ||
+    fail 'Could not seed a repeated-model launcher preference.'
+run_scan_launcher launcher-scan-remembered-diverse \
+    "${launcher_scan_remembered_state}" --auto-defaults
+assert_scan_launcher_block launcher-scan-remembered-diverse \
+    'gpt-5.6-sol:max claude-opus-5.5:max claude-fable-5.1:max ' \
+    SecurityScans=3 \
+    ScanModel=claude-opus-5.5:max \
+    ScanModel=claude-fable-5.1:max \
+    ConsolidationModel=gpt-5.6-sol:max \
+    AutoDefaults=true
+
 # The interactive pickers offer remembered choices first, otherwise suggest
-# models from other vendors or families, and reject a model already used.
+# models from other vendors or families, and accept a model already used.
 launcher_prompt_library="${fixture_root}/launcher-scan-prompts.sh"
 sed '/^main "\$@"$/d' "${LAUNCHER}" > "${launcher_prompt_library}"
 cat >> "${launcher_prompt_library}" <<'SH'
@@ -7696,6 +7794,14 @@ assert_scan_prompt launcher-scan-count-remembered '' 3 \
     prompt_for_security_scan_count 3 gpt-5.6-sol
 assert_contains "${fixture_root}/launcher-scan-count-remembered.stderr" \
     '  1. Keep previously used (3)' 'Remembered scan count picker'
+assert_scan_prompt launcher-scan-count-six 5 6 \
+    prompt_for_security_scan_count '' gpt-5.6-sol
+assert_contains "${fixture_root}/launcher-scan-count-six.stderr" \
+    '  5. Six scans - 6' 'Six-scan count picker'
+assert_scan_prompt launcher-scan-count-remembered-single 7 1 \
+    prompt_for_security_scan_count 3 gpt-5.6-sol
+assert_contains "${fixture_root}/launcher-scan-count-remembered-single.stderr" \
+    '  7. One integrated security pass - 1' 'Remembered single-pass picker'
 assert_scan_prompt launcher-scan-model-fresh '' claude-opus-5.5 \
     prompt_for_scan_model 'Security scan B model' '' 0 1 gpt-5.6-sol
 assert_contains "${fixture_root}/launcher-scan-model-fresh.stderr" \
@@ -7713,12 +7819,12 @@ assert_scan_prompt launcher-scan-model-remembered '' claude-fable-5.1:high \
 assert_contains "${fixture_root}/launcher-scan-model-remembered.stderr" \
     '  1. Keep previously used (claude-fable-5.1:high)' \
     'Remembered scan model picker'
-assert_scan_prompt launcher-scan-model-duplicate $'4\ngpt-5.6-sol\n2' \
-    claude-fable-5.1 \
+assert_scan_prompt launcher-scan-model-duplicate $'4\ngpt-5.6-sol' \
+    gpt-5.6-sol \
     prompt_for_scan_model 'Security scan B model' '' 0 1 gpt-5.6-sol
-assert_contains "${fixture_root}/launcher-scan-model-duplicate.stderr" \
-    'Model gpt-5.6-sol is already used by another scan; choose a different model.' \
-    'Scan model picker duplicate rejection'
+assert_not_contains "${fixture_root}/launcher-scan-model-duplicate.stderr" \
+    'choose a different model' \
+    'Scan model picker accepts a model that another scan uses'
 assert_scan_prompt launcher-scan-model-catalog $'3\n1:high' gpt-6-sol:high \
     prompt_for_scan_model 'Security scan B model' '' 0 1 gpt-5.6-sol
 assert_contains "${fixture_root}/launcher-scan-model-catalog.stderr" \
@@ -7726,13 +7832,22 @@ assert_contains "${fixture_root}/launcher-scan-model-catalog.stderr" \
 assert_contains "${fixture_root}/launcher-scan-model-catalog.stderr" \
     'Select model number, or NUMBER:EFFORT [back]: ' \
     'Scan model picker catalog prompt'
-if env PATH="${launcher_mock_bin}:/usr/bin:/bin" \
-    bash "${launcher_prompt_library}" "${PLUGIN_ROOT}" \
-        prompt_for_scan_model 'Security scan C model' '' 0 1 \
-        gpt-6-sol gpt-5.6-sol claude-opus-5.5 claude-fable-5.1 \
-    </dev/null >/dev/null 2>&1; then
-    fail 'The scan model picker selected a model at end of input with none to offer.'
-fi
+# Once every suggested model is in use, the picker offers the least-used
+# suggestion, marked as a repeat, and end of input selects it.
+assert_scan_prompt launcher-scan-model-repeat '' claude-opus-5.5 \
+    prompt_for_scan_model 'Security scan C model' '' 0 1 \
+    gpt-6-sol gpt-5.6-sol claude-opus-5.5 claude-fable-5.1
+assert_contains "${fixture_root}/launcher-scan-model-repeat.stderr" \
+    '  1. claude-opus-5.5 (Recommended) - vendor anthropic, already used by another scan' \
+    'Scan model picker repeat suggestion'
+[[ "$(
+    env PATH="${launcher_mock_bin}:/usr/bin:/bin" \
+        bash "${launcher_prompt_library}" "${PLUGIN_ROOT}" \
+            prompt_for_scan_model 'Security scan C model' '' 0 1 \
+            gpt-6-sol gpt-5.6-sol claude-opus-5.5 claude-fable-5.1 \
+        </dev/null 2>/dev/null
+)" == claude-opus-5.5 ]] ||
+    fail 'The scan model picker did not select the repeat suggestion at end of input.'
 assert_scan_prompt launcher-scan-consolidation '' gpt-5.6-sol:max \
     prompt_for_consolidation_model gpt-5.6-sol:max '' 0
 assert_contains "${fixture_root}/launcher-scan-consolidation.stderr" \

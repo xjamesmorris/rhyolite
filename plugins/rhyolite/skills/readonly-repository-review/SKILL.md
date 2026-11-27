@@ -374,19 +374,23 @@ END SECURITY PASS RETURN SELF-CHECK
 No single model run is a sufficient security review: independent runs of
 different models on the same commit report materially different defects,
 and one run can confidently clear an area that another shows to be broken.
-The trusted runner can therefore run up to three isolated security-only
-scans per repository in parallel, each with a different approved model,
-before the main review. `--security-scans 1` (the direct-runner default)
-keeps the integrated security pass. With two or three scans, scan A uses the
-approved review model and scans B and C use other models, preferably from
-another vendor or model family. Each scan gets its own session, runtime
+The trusted runner can therefore run up to six isolated security-only
+scans per repository, preferably each with a different approved model,
+before the main review, at most three at a time unless the approved
+`--scan-concurrency` says otherwise. `--security-scans 1` (the
+direct-runner default) keeps the integrated security pass. With two to six
+scans, scan A uses the approved review model and scans B through F use
+other models, preferably from another vendor or model family; scans that
+share a model and reasoning effort, and so also the context tier, are
+allowed with a warning that their findings are less independent, and the
+plan lists them as `Duplicates`. Each scan gets its own session, runtime
 home, and the identical `RHYOLITE_SECURITY_SCAN_V1` request rendered from
 `security-scan-prompt.txt`, with the same read-only tools as the review
 worker and no research tools; no scan sees another scan's output.
 
 Multi-model security scan mode: when the trusted request begins with the
-exact line `RHYOLITE_SECURITY_SCAN_V1`, this session is one of up to three
-isolated, parallel security-only scans that received an identical request.
+exact line `RHYOLITE_SECURITY_SCAN_V1`, this session is one of up to six
+isolated security-only scans that received an identical request.
 Perform only the dedicated security pass described below, with the same
 coverage, depth, and evidence standard, and return only the exact
 `REPOSITORY SECURITY SCAN REVIEW REPORT` contract that the request defines,
@@ -419,8 +423,9 @@ Consolidation method, in the review worker's own words and evidence:
 
 The runner validates every scan report, relabels its findings with
 scan-prefixed IDs such as `A-3`, and enforces the approval-bound
-`MinimumSuccessfulScans` (default: two of three scans, otherwise every
-scan); a missed quorum fails the repository before consolidation. A scan
+`MinimumSuccessfulScans` (default: every scan of one or two, two of three
+or four, and three of five or six); a missed quorum fails the repository
+before consolidation. A scan
 that ends with a transient model-service failure or a blocked automatic
 model fallback is relaunched once with a fresh session. A scan whose session
 ends normally without a valid scan report is asked once, in the same
@@ -434,7 +439,7 @@ SHA-256 digest is approval-bound, and the runner verifies it again instead
 of running that scan. The
 consolidation worker runs on the approved consolidation model with the
 canonical review request plus the `consolidation-prompt.txt` addendum. Scan
-models stay anonymous there, labelled only A, B, and C, so the consolidator
+models stay anonymous there, labelled only A through F, so the consolidator
 judges evidence rather than vendors. The runner requires a valid
 `RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1` ledger that classifies every scan
 finding ID exactly once as `confirmed`, `merged`, `refined`, or `rejected`.
@@ -763,12 +768,13 @@ Before invoking the runner:
     `AllowUnlistedModel=true`, and then pass it to every plan-only and
     execution call. For scope `2` or `3`,
     pass the approved cookie mode with `--research-cookies`. Pass
-    `--security-scans <1|2|3>`; when the count is above `1`, pass one
-    `--scan-model <model>:<effort>` per extra scan, B before C, and
-    `--consolidation-model <model>:<effort>`. Pass
+    `--security-scans <1-6>`; when the count is above `1`, pass one
+    `--scan-model <model>:<effort>` per extra scan, B through F in order,
+    and `--consolidation-model <model>:<effort>`. Pass
     `--min-successful-scans <n>` only when the valid launcher block supplied
     `MinimumSuccessfulScans=` or the user chose required scans in
-    `Edit setup`, `--commit <sha>` only when it supplied `Commit=`,
+    `Edit setup`, `--scan-concurrency <n>` only when it supplied
+    `ScanConcurrency=`, `--commit <sha>` only when it supplied `Commit=`,
     `--mechanical-model <model>:<effort>` only when it supplied
     `MechanicalModel=`, and
     `--reuse-scans '<folder>'`, as one single-quoted word, only when it
@@ -803,7 +809,9 @@ Before invoking the runner:
     confidence edit runs on the model writing the report or on the named
     mechanical model, reasoning effort, and catalog membership. For
     `SecurityScans`, show every scan's label, model, reasoning effort, and
-    catalog membership, the minimum successful scans, the consolidation
+    catalog membership, the minimum successful scans, the scans that run at
+    once (`MaxConcurrentScans`), each `Duplicates` group with the warning
+    that their findings are less independent, the consolidation
     model, the same-session report request (`ScanReportRecovery`), and, for
     each scan with `Reuse`, the earlier run ID, scan label, finding count,
     and report SHA-256, and state that more scans use proportionally more AI
@@ -871,12 +879,19 @@ Before invoking the runner:
     Editing research cookies is available only for scopes `2` and `3`; scope
     `1` keeps it `NOT SELECTED`. Editing `Security scans` re-asks the count,
     extra scan models, consolidation model, and, for more than one scan, the
-    required scans: `2 of 3 scans - tolerate one failed scan (Recommended)`,
-    `3 of 3 scans - every scan must succeed`, and `1 of 3 scans` for three
-    scans, or `2 of 2 scans - every scan must succeed (Recommended)` and
-    `1 of 2 scans` for two. A count of `1` clears the required scans and any
-    `ReuseScans=` value, and a `Source` edit clears any `Commit=` and
-    `ReuseScans=` value.
+    required scans, the runner default first:
+    `2 of 2 scans - every scan must succeed (Recommended)` and
+    `1 of 2 scans` for two scans;
+    `2 of 3 scans - tolerate one failed scan (Recommended)`,
+    `3 of 3 scans - every scan must succeed`, and `1 of 3 scans` for three;
+    and for four to six scans
+    `2 of 4 scans - tolerate two failed scans (Recommended)`,
+    `3 of 5 scans - tolerate two failed scans (Recommended)`, or
+    `3 of 6 scans - tolerate three failed scans (Recommended)`, then
+    `<N> of <N> scans - every scan must succeed` and the remaining
+    `<n> of <N> scans` choices. A count of `1` clears the required scans,
+    any `ScanConcurrency=` value, and any `ReuseScans=` value, and a
+    `Source` edit clears any `Commit=` and `ReuseScans=` value.
 23. If the user selects `Explain scope`, explain scopes again without
     losing answers, then repeat the same focused choice. Exact `help`,
     `status`, `explain scopes`, and `Change scope` still must not
