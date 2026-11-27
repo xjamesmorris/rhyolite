@@ -748,7 +748,14 @@ start the review yet. Instead:
    first iteration, that a failed briefing stops every scan's iterations
    while their completed iterations stay evidence, that every scan stops
    early when a briefing finds the scans exhausted and the round added no
-   finding, and `MaxScanSessions` and `MaxBriefingSessions`. For
+   finding, and `MaxScanSessions` and `MaxBriefingSessions`. When
+   `SecurityScans.LaneFailureAnalysis` is present, state that when a scan,
+   iteration, lane review, or briefing fails, one advisory session with
+   read-only snapshot tools, on its model and reasoning effort and within
+   its `TimeoutSeconds`, analyses the runner's sanitized failure records,
+   that Rhyolite writes `security-scans/lane-failure-analysis.md` with
+   record-based next steps either way, and that the analysis never changes
+   the outcome. For
    `RefusalPolicy`, state that a provider refusal is reported, that the
    refusing model is never retried for the repository, that no model
    outside the plan ever answers, that a declined scan is skipped and

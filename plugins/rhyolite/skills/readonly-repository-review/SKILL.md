@@ -444,6 +444,17 @@ round added no finding. Iterative scans cannot reuse scan reports yet, and
 a harness that reads the snapshot only through the offline snapshot
 transport keeps the integrated security pass.
 
+Failed-lane analysis: when a scan, iteration, lane review, or briefing
+fails, the trusted runner writes `security-scans/lane-failure-analysis.md`
+from its own records and adds one advisory root-cause analysis that a fresh
+session on the consolidation model, with the read-only tools of a lane
+review, writes from the failed sessions' sanitized records. In this
+failed-lane analysis mode, when the trusted request begins with the exact
+line `RHYOLITE_SECURITY_LANE_FAILURE_ANALYSIS_V1`, analyse only why the
+appended scan sessions failed, open snapshot files only to check a record,
+and return only the exact `RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1` report
+that the request defines. The analysis never changes the review's outcome.
+
 Consolidation method, in the review worker's own words and evidence:
 
 1. Run the complete dedicated security pass first; scan evidence never
@@ -867,7 +878,12 @@ Before invoking the runner:
     effort, the early-stop rule, that every scan's next iteration receives
     the same briefing with only its own earlier reports, so the scans are
     less independent after their first iteration, and `MaxScanSessions`
-    and `MaxBriefingSessions`.
+    and `MaxBriefingSessions`. When `SecurityScans.LaneFailureAnalysis` is
+    present, state that a failed scan, iteration, lane review, or briefing
+    gets one advisory analysis of the runner's sanitized failure records on
+    its model, effort, and `TimeoutSeconds`, written with
+    record-based next steps to `security-scans/lane-failure-analysis.md`,
+    and that it never changes the outcome.
     When
     `ModelCatalogMembership` is `unlisted`, state that the model is outside
     Copilot's offline catalog, that Copilot verifies its availability when

@@ -4,6 +4,19 @@
 
 ### Added
 
+- Failed-lane analysis: with two to six scans, when a scan, an iteration, a
+  lane review, or a cross-lane briefing fails, Rhyolite writes
+  `security-scans/lane-failure-analysis.md`. It lists each failed subject,
+  its failed sessions and their records, and record-based next steps, then
+  an advisory root-cause analysis that one fresh session on the
+  consolidation model, with the read-only snapshot tools of a lane review,
+  writes from the failed sessions' sanitized records. Rhyolite validates
+  that analysis, renders the whole file as inert text, and never lets it
+  change the review's outcome; the record-based parts are written even when
+  the analysis cannot run. The
+  effective plan shows the approval-bound `SecurityScans.LaneFailureAnalysis`,
+  `security-scans.json` adds `LaneFailureAnalysis`, and a failed
+  repository's `failure-analysis.md` points to the file.
 - Cross-lane iterative scans: `--iteration-mode cross-lane`, with
   `--scan-iterations 2` or `3`, runs the scan lanes in rounds. After each
   round, one briefing on the consolidation model reviews every lane's

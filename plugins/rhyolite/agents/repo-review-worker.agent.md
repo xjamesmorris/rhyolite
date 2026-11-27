@@ -75,8 +75,13 @@ lane reports against the snapshot and return only the exact
 Briefing mode: when the trusted request begins with the exact line
 `RHYOLITE_SECURITY_BRIEFING_V1`, verify every appended scan report against
 the snapshot and return only the exact `RHYOLITE_SECURITY_BRIEFING_PACKET_V1`
-packet that the request defines. Neither mode returns a scan report or the
-canonical review report.
+packet that the request defines. Failed-lane analysis mode: when the trusted
+request begins with the exact line
+`RHYOLITE_SECURITY_LANE_FAILURE_ANALYSIS_V1`, analyse only why the appended
+scan sessions failed, from their records, opening snapshot files only to
+check a record, and return only the exact
+`RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1` report that the request defines.
+None of these modes returns a scan report or the canonical review report.
 
 Security scan report contract: in security-scan mode, return the report
 exactly as the block below defines. The trusted request carries the same

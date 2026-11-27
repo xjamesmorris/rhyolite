@@ -555,10 +555,30 @@ supported and must not drive new work.
   `security-scans/briefing-<n>/`. A model that the provider declines in any
   scan, iteration, lane review, or briefing is recorded in
   `security-scans/declined-models.txt`, and no later session of that
-  repository sends it a request. A stop request
-  records the running iteration, lane review, or briefing as `Interrupted`
-  without changing a completed one. Iterative scans reject `--reuse-scans`
-  and are unavailable on the offline snapshot transport.
+  repository sends it a request. A stop request records the running
+  iteration, lane review, or briefing as `Interrupted` without changing a
+  completed one; every scan-phase session's stop handler marks the phase as
+  stopping before it exits, because the runner signals a process tree
+  child-first, so no waiting scan, iteration, or briefing starts after a
+  stop request. Iterative scans reject `--reuse-scans` and are unavailable
+  on the offline snapshot transport.
+- The failed-lane analysis is approval-bound as
+  `SecurityScans.LaneFailureAnalysis` (null with one scan). After the scan
+  phase, when a scan, iteration, lane review, or cross-lane briefing
+  failed, the runner writes `security-scans/lane-failure-analysis.md`: the
+  failed subjects and record-based next steps, then one advisory
+  root-cause analysis, a session on the consolidation model with the
+  read-only snapshot tools and enforcement of a lane review, whose request
+  from `security-lane-failure-prompt.txt`
+  (`RHYOLITE_SECURITY_LANE_FAILURE_ANALYSIS_V1`) carries only the failed
+  sessions' bounded, sanitized records. The runner validates its
+  `RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1` report (sections in order, a
+  root cause with High, Medium, or Low confidence for every failed subject
+  and no other, at most 20000 characters) and renders the file as inert
+  Markdown. The analysis never changes the outcome, follows the scan
+  relaunch, refusal, and declined-model rules, runs for at most 600 seconds
+  capped by the session timeout, skips declined and interrupted sessions,
+  and is recorded in `security-scans.json` as `LaneFailureAnalysis`.
 - Scope 3 keeps direct model/effort/harness attribution direct-evidence-only.
   Heuristic model candidates are separate non-attribution about repository
   assets, never people. Prefer family-level identification, cite

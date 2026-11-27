@@ -674,6 +674,15 @@
   or briefing is recorded once per repository, and no later scan,
   iteration, lane review, briefing, report writer, or research worker of
   that repository sends it a request.
+- The failed-lane analysis carries the failed scan sessions' records,
+  which can hold text that models wrote after reading untrusted repository
+  content, into one more model session. That session runs like a lane
+  review, with read-only snapshot tools, on an approved model under the
+  same enforcement, and before any research, so it never sees research
+  evidence. The runner bounds and takes those records only from its own
+  sanitized artifacts, validates the report's structure and subjects,
+  renders the file as inert text, treats it as advisory, and never sends it
+  to another model.
 
 ### Provider refusals
 
@@ -740,6 +749,9 @@
   can steer every lane, and agreement between lanes after the first round
   is weaker evidence; the consolidation request says so. The default
   per-lane mode keeps lanes independent.
+- A failure record shaped by poisoned repository content can mislead the
+  advisory failed-lane analysis. Its record-based parts come from the
+  runner, the analysis never changes the outcome, and a person reviews it.
 - A repository can provoke content refusals in some models, which removes
   their scans or moves the report to another approved model. Rhyolite
   discloses every refusal and handover and never weakens the remaining

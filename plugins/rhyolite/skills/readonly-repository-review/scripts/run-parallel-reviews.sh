@@ -12,6 +12,7 @@ SECURITY_ITERATION_PROMPT_PATH="${SKILL_ROOT}/security-iteration-prompt.txt"
 SECURITY_CROSS_LANE_ITERATION_PROMPT_PATH="${SKILL_ROOT}/security-cross-lane-iteration-prompt.txt"
 SECURITY_BRIEFING_PROMPT_PATH="${SKILL_ROOT}/security-briefing-prompt.txt"
 SECURITY_LANE_REVIEW_PROMPT_PATH="${SKILL_ROOT}/security-lane-review-prompt.txt"
+SECURITY_LANE_FAILURE_PROMPT_PATH="${SKILL_ROOT}/security-lane-failure-prompt.txt"
 CONSOLIDATION_PROMPT_PATH="${SKILL_ROOT}/consolidation-prompt.txt"
 RESEARCH_POLICY_DEFAULT="${SKILL_ROOT}/research-policy.json"
 RESEARCH_EVENT_INTEGER_CONTRACT="${SKILL_ROOT}/research-event-integers.json"
@@ -125,6 +126,14 @@ SECURITY_ITERATION_PROTOCOL='RHYOLITE_SECURITY_SCAN_ITERATION_V1'
 SECURITY_LANE_REVIEW_PROTOCOL='RHYOLITE_SECURITY_LANE_REVIEW_V1'
 SECURITY_ITERATION_PACKET_PROTOCOL='RHYOLITE_SECURITY_ITERATION_PACKET_V1'
 SECURITY_ITERATION_PACKET_CHARACTER_LIMIT=16000
+# Failed-lane root-cause analysis: when a scan, iteration, lane review, or
+# briefing failed, one advisory, tool-less session on the consolidation model
+# analyses the runner's sanitized failure records. It never changes the
+# outcome.
+SECURITY_LANE_FAILURE_PROTOCOL='RHYOLITE_SECURITY_LANE_FAILURE_ANALYSIS_V1'
+SECURITY_LANE_FAILURE_REPORT_PROTOCOL='RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1'
+SECURITY_LANE_FAILURE_TIMEOUT_SECONDS=600
+SECURITY_LANE_FAILURE_REPORT_CHARACTER_LIMIT=20000
 # --reuse-scans: validated reports of completed scans from an earlier run of
 # the same repository and commit, reused by scan index when the harness,
 # context tier, scan protocol, model, and effort match. Each digest is
@@ -2072,7 +2081,7 @@ security_scans_json() {
                 "${SECURITY_LEDGER_REQUEST_LIMIT}"
         )"
     fi
-    printf '],"ReuseSource":%s,"MinimumSuccessfulScans":%s,"MaxConcurrentScans":%s,"Duplicates":%s,"MaxConcurrentWorkers":%s,"ScanTimeoutMinutes":%s,"Iterations":%s,"Consolidation":%s}' \
+    printf '],"ReuseSource":%s,"MinimumSuccessfulScans":%s,"MaxConcurrentScans":%s,"Duplicates":%s,"MaxConcurrentWorkers":%s,"ScanTimeoutMinutes":%s,"Iterations":%s,"LaneFailureAnalysis":%s,"Consolidation":%s}' \
         "${reuse_source}" \
         "${MIN_SUCCESSFUL_SCANS}" \
         "$(security_scan_max_concurrent)" \
@@ -2080,7 +2089,39 @@ security_scans_json() {
         "$((THROTTLE_LIMIT * $(security_scan_max_concurrent)))" \
         "${SESSION_TIMEOUT_MINUTES}" \
         "$(security_scan_iterations_json)" \
+        "$(security_lane_failure_analysis_json)" \
         "${consolidation}"
+}
+
+# The time limit of the failed-lane analysis session: its own limit, capped
+# by the approved session timeout.
+security_lane_failure_timeout_seconds() {
+    local limit=$((SESSION_TIMEOUT_MINUTES * 60))
+
+    ((limit < SECURITY_LANE_FAILURE_TIMEOUT_SECONDS)) ||
+        limit="${SECURITY_LANE_FAILURE_TIMEOUT_SECONDS}"
+    printf '%s' "${limit}"
+}
+
+# The approval-bound failed-lane analysis: when a scan, iteration, lane
+# review, or briefing failed, one advisory session on the consolidation model,
+# with the read-only snapshot tools of a lane review, analyses the runner's
+# sanitized failure records, and the runner writes
+# security-scans/lane-failure-analysis.md. It never changes the outcome.
+security_lane_failure_analysis_json() {
+    if ((SECURITY_SCAN_COUNT == 1)); then
+        printf 'null'
+        return 0
+    fi
+    printf '{"Protocol":"%s","ReportProtocol":"%s","Trigger":"failed-scan-iteration-lane-review-or-briefing","Model":"%s","ReasoningEffort":"%s","ModelCatalogMembership":"%s","Tools":"read-only-snapshot","Inputs":"sanitized-failure-records","TimeoutSeconds":%s,"MaxSessions":%s,"ReportCharacterLimit":%s,"Advisory":true}' \
+        "${SECURITY_LANE_FAILURE_PROTOCOL}" \
+        "${SECURITY_LANE_FAILURE_REPORT_PROTOCOL}" \
+        "$(json_escape "${CONSOLIDATION_MODEL}")" \
+        "$(json_escape "${CONSOLIDATION_REASONING_EFFORT}")" \
+        "$(json_escape "${CONSOLIDATION_MODEL_CATALOG_MEMBERSHIP}")" \
+        "$(security_lane_failure_timeout_seconds)" \
+        "$((1 + SECURITY_SCAN_RELAUNCH_LIMIT))" \
+        "${SECURITY_LANE_FAILURE_REPORT_CHARACTER_LIMIT}"
 }
 
 # The approval-bound iteration policy. A lane is one scan and all of its
@@ -2162,7 +2203,14 @@ wait_for_security_scan_slot() {
                 running=$((running + 1))
             fi
         done
-        ((running < SECURITY_SCAN_CONCURRENCY)) && return 0
+        if ((running < SECURITY_SCAN_CONCURRENCY)); then
+            # The runner signals a process tree child-first, so a scan
+            # session can stop, and free its slot, before this process
+            # receives its own signal. Each stop handler marks the scan phase
+            # as stopping before it exits, so no new session starts then.
+            [[ ! -e "${SECURITY_SCANS_DIRECTORY}/.stopping" ]] || return 1
+            return 0
+        fi
         sleep 1
     done
 }
@@ -2275,6 +2323,8 @@ security_scans_text() {
         printf '  %-18s %s per repository (%s security scans, then 1 consolidation review); AI credit use grows with each session\n' \
             'Model sessions:' "$((SECURITY_SCAN_COUNT + 1))" "${SECURITY_SCAN_COUNT}"
     fi
+    printf '  %-18s %s\n' 'Failure analysis:' \
+        "when a scan, iteration, lane review, or briefing fails, one advisory session on ${CONSOLIDATION_MODEL} at ${CONSOLIDATION_REASONING_EFFORT}, with read-only snapshot tools and at most $(security_lane_failure_timeout_seconds) seconds, analyses the runner's sanitized failure records; it never changes the outcome"
 }
 
 # Approved models that may write the canonical report, in handover order:
@@ -6917,6 +6967,7 @@ PY
 # harness recorded in the scan session. Reused is null, or the approved
 # record of the earlier run whose validated report this scan reused.
 write_security_scan_state() {
+    [[ -n "$1" ]] || return 1
     printf '{"Label":"%s","Model":"%s","ReasoningEffort":"%s","Status":"%s","FindingCount":%s,"Attempts":%s,"SessionId":"%s","StartedAt":"%s","CompletedAt":"%s","FailureClass":"%s","Diagnostic":"%s","ReportRequest":"%s","Compactions":%s,"Reused":%s}\n' \
         "$2" "$(json_escape "$3")" "$(json_escape "$4")" "$5" "$6" "$7" \
         "$(json_escape "$8")" "$9" "${10}" "${11}" "$(json_escape "${12}")" \
@@ -6986,6 +7037,7 @@ preserve_interrupted_scan_output() {
 # scan's output only in sanitized form before exiting.
 security_scan_interrupted() {
     trap '' INT TERM HUP
+    : > "${SECURITY_SCANS_DIRECTORY}/.stopping" 2>/dev/null || true
     if [[ -n "${RHYOLITE_ACTIVE_CHILD_PID-}" ]]; then
         terminate_process_tree "${RHYOLITE_ACTIVE_CHILD_PID}"
     fi
@@ -7130,7 +7182,11 @@ security_scan_failure_text() {
             printf "the harness rejected the scan model's reasoning effort"
             ;;
         timeout)
-            printf 'the scan exceeded the approved session timeout'
+            if [[ "${scan_reply_kind-}" == analysis ]]; then
+                printf 'the analysis exceeded its approved time limit'
+            else
+                printf 'the scan exceeded the approved session timeout'
+            fi
             ;;
         model-service)
             printf 'the model service failed and one fresh relaunch did not recover the scan'
@@ -7155,6 +7211,12 @@ security_scan_failure_text() {
             ;;
         missing-briefing)
             printf 'the briefing returned no complete RHYOLITE_SECURITY_BRIEFING_PACKET_V1 packet'
+            ;;
+        missing-analysis)
+            printf 'the analysis returned no complete RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1 report'
+            ;;
+        invalid-analysis)
+            printf 'the analysis report did not satisfy its contract'
             ;;
         invalid-briefing)
             printf 'the briefing packet did not satisfy the packet contract'
@@ -7511,8 +7573,14 @@ run_security_scan_attempt() {
     local session_suffix="-${RUN_ID}"
     local session_name exit_status=0 ready=1
     local scan_attempt_started_epoch
+    # A bounded advisory session, the failed-lane analysis, has its own time
+    # limit.
+    local time_limit="${SESSION_TIMEOUT_MINUTES}m"
     local -a arguments=()
     local -a environment=()
+
+    [[ -z "${scan_time_limit_seconds-}" ]] ||
+        time_limit="${scan_time_limit_seconds}s"
 
     SCAN_ATTEMPT_EXIT=1
     SCAN_ATTEMPT_WORKER_STATUS=1
@@ -7601,12 +7669,12 @@ run_security_scan_attempt() {
     fi
 
     review_progress "${scan_subject}" 'security-scan' \
-        "scan ${scan_label} attempt ${scan_attempt} started; ${MODEL} at ${REASONING_EFFORT}"
+        "${scan_progress_label:-scan ${scan_label}} attempt ${scan_attempt} started; ${MODEL} at ${REASONING_EFFORT}"
     scan_attempt_started_epoch="$(date +%s)"
     "${WORKER_PARENT_DEATH_PREFIX[@]}" timeout \
         --signal=TERM \
         --kill-after=30s \
-        "${SESSION_TIMEOUT_MINUTES}m" \
+        "${time_limit}" \
         env \
         "${environment[@]}" \
         "${HARNESS_CLI_NAME}" "${arguments[@]}" \
@@ -7659,6 +7727,8 @@ run_security_scan_attempt() {
         if [[ "${scan_reply_kind:-report}" == packet ]]; then
             # A lane review returns a packet; it gets no same-session request.
             security_lane_review_accept_packet "${reply_sanitized}" || true
+        elif [[ "${scan_reply_kind:-report}" == analysis ]]; then
+            security_lane_failure_accept_report "${reply_sanitized}" || true
         elif security_scan_accept_report "${reply_sanitized}"; then
             SCAN_ATTEMPT_REPORT_REQUEST='NotNeeded'
         else
@@ -8391,7 +8461,10 @@ run_cross_lane_security_rounds() {
         pids=()
         for scan_index in "${!SECURITY_SCAN_MODELS[@]}"; do
             ((active[scan_index])) || continue
-            wait_for_security_scan_slot
+            if ! wait_for_security_scan_slot; then
+                stop_all='interrupted'
+                break
+            fi
             (run_one_security_scan "${scan_index}" "${round}") &
             RHYOLITE_SCAN_PIDS+=("$!")
             pids[scan_index]="$!"
@@ -8429,6 +8502,10 @@ run_cross_lane_security_rounds() {
                 "${findings[scan_index]}" 2>> "${error_path}" || true
         done
         RHYOLITE_SCAN_PIDS=()
+        [[ -z "${stop_all}" && ! -e "${SECURITY_SCANS_DIRECTORY}/.stopping" ]] || {
+            stop_all='interrupted'
+            break
+        }
         ((round < SECURITY_SCAN_ITERATIONS && any_completed)) || break
         (run_security_briefing "${round}") &
         briefing_pid=$!
@@ -8695,6 +8772,28 @@ if iterations > 1 and mode == "cross-lane":
         if lane["StopReason"] == "unknown" and any(
                 state.get("Status") == "Interrupted" for state in briefings):
             lane["StopReason"] = "interrupted"
+# The advisory failed-lane analysis, when a scan, iteration, lane review, or
+# briefing failed.
+failure_analysis = None
+analysis_directory = os.path.join(directory, "lane-failure-analysis")
+subjects = None
+try:
+    with open(os.path.join(analysis_directory, "subjects.json"), encoding="utf-8") as stream:
+        subjects = [item["Name"] for item in json.load(stream)]
+except (OSError, ValueError, KeyError, TypeError):
+    subjects = None
+if subjects is not None:
+    state = load(os.path.join(analysis_directory, "review-state.json")) or {
+        "Status": "NotStarted"}
+    failure_analysis = {key: state.get(key) for key in (
+        "Status", "Model", "ReasoningEffort", "Attempts", "SessionId",
+        "StartedAt", "CompletedAt", "FailureClass", "Diagnostic")}
+    failure_analysis["Subjects"] = subjects
+    failure_analysis["Advisory"] = True
+    failure_analysis["Document"] = (
+        "lane-failure-analysis.md"
+        if os.path.isfile(os.path.join(directory, "lane-failure-analysis.md"))
+        else None)
 ledger = {"Protocol": ledger_protocol, "Status": ledger_status,
           "Request": ledger_request, "Diagnostic": ledger_diagnostic[:600]}
 if ledger_path and os.path.isfile(ledger_path):
@@ -8714,6 +8813,7 @@ summary = {
     "IterationMode": mode if iterations > 1 else "single",
     "Briefings": briefings,
     "Scans": scans,
+    "LaneFailureAnalysis": failure_analysis,
     "Ledger": ledger,
 }
 target = os.path.join(directory, "security-scans.json")
@@ -8840,6 +8940,13 @@ finalize_interrupted_security_scans() {
             "${CONSOLIDATION_REASONING_EFFORT}" \
             "${directory}/review-state.json"
     done
+    directory="${SECURITY_SCANS_DIRECTORY}/lane-failure-analysis"
+    if [[ -d "${directory}" && ! -L "${directory}" ]]; then
+        finalize_interrupted_security_directory "${directory}" \
+            'lane failure analysis' "${CONSOLIDATION_MODEL}" \
+            "${CONSOLIDATION_REASONING_EFFORT}" \
+            "${directory}/review-state.json"
+    fi
     # In cross-lane mode the repository process records each lane when it
     # stops, so a lane without a record was still active.
     if ((SECURITY_SCAN_ITERATIONS > 1)) &&
@@ -8848,6 +8955,7 @@ finalize_interrupted_security_scans() {
             write_interrupted_cross_lane_state "${index}" 2>/dev/null || true
         done
     fi
+    rm -f -- "${SECURITY_SCANS_DIRECTORY}/.stopping"
     write_security_scans_summary NotReached '' NotReached \
         'The review was interrupted before consolidation.' || true
 }
@@ -9012,6 +9120,518 @@ PY
     esac
 }
 
+# Collect the failed subjects of the scan phase from security-scans.json: a
+# failed scan, a lane whose iteration failed or could not be prepared or whose
+# lane review failed, and a failed cross-lane briefing. Declined and
+# interrupted sessions are not failures to analyse. Writes the subjects as
+# JSON and the bounded, already sanitized records of their sessions as the
+# request text; returns 3 when nothing failed.
+#   collect_security_lane_failures <subjects-json> <records>
+collect_security_lane_failures() {
+    python3 - "${SECURITY_SCANS_DIRECTORY}" "$1" "$2" <<'PY'
+import json
+import os
+import sys
+
+directory, subjects_path, records_path = sys.argv[1:4]
+FAILED_STOPS = {"iteration-failed", "iteration-not-prepared",
+                "lane-review-failed"}
+STATE_KEYS = ("Label", "Model", "ReasoningEffort", "Status", "Attempts",
+              "FailureClass", "Diagnostic", "ReportRequest", "Compactions",
+              "StartedAt", "CompletedAt")
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as stream:
+            value = json.load(stream)
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def tail(relative, name, limit):
+    path = os.path.join(directory, relative, name)
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8", errors="replace") as stream:
+        text = stream.read().strip("\n")
+    if not text.strip():
+        return None
+    if len(text) > limit:
+        text = "[earlier text omitted]\n" + text[-limit:]
+    return text
+
+
+def describe(state):
+    return "{} at {}".format(state.get("Model", ""),
+                             state.get("ReasoningEffort", ""))
+
+
+summary = load(os.path.join(directory, "security-scans.json")) or {}
+iterations = summary.get("Iterations", 1)
+subjects = []
+for scan in summary.get("Scans", []):
+    label = str(scan.get("Label", ""))
+    if len(label) != 1 or label not in "ABCDEF":
+        continue
+    slug = label.lower()
+    lane = scan.get("Lane")
+    if lane is None:
+        if scan.get("Status") == "Failed":
+            subjects.append({
+                "Name": f"Scan {label}", "Model": describe(scan),
+                "Ending": "the scan failed", "StopReason": "",
+                "LaneFolder": "",
+                "Sessions": [{"Folder": f"scan-{slug}",
+                              "Session": f"scan {label}", "State": scan}]})
+        continue
+    stop = lane.get("StopReason")
+    if stop not in FAILED_STOPS:
+        continue
+    sessions = []
+    for number, state in enumerate(lane.get("Iterations", []), start=1):
+        if state.get("Status") != "Completed":
+            folder = (f"scan-{slug}" if number == 1
+                      else f"scan-{slug}/iteration-{number}")
+            sessions.append({"Folder": folder,
+                             "Session": f"scan {label} iteration {number}",
+                             "State": state})
+    for review in lane.get("LaneReviews", []):
+        if review.get("Status") != "Completed":
+            number = review.get("AfterIteration")
+            sessions.append({
+                "Folder": f"scan-{slug}/lane-review-{number}",
+                "Session": f"scan {label} lane review after iteration {number}",
+                "State": review})
+    subjects.append({
+        "Name": f"Scan {label}", "Model": describe(scan),
+        "Ending": "completed {} of {} iterations; stop reason {}".format(
+            lane.get("CompletedIterations", 0), iterations, stop),
+        "StopReason": stop,
+        "LaneFolder": f"scan-{slug}" if stop == "iteration-not-prepared" else "",
+        "Sessions": sessions})
+for briefing in summary.get("Briefings", []):
+    if briefing.get("Status") != "Failed":
+        continue
+    number = briefing.get("AfterRound")
+    subjects.append({
+        "Name": f"Round {number} briefing", "Model": describe(briefing),
+        "Ending": "the briefing failed, so every scan stopped iterating",
+        "StopReason": "briefing-failed", "LaneFolder": "",
+        "Sessions": [{"Folder": f"briefing-{number}",
+                      "Session": f"briefing after round {number}",
+                      "State": briefing}]})
+if not subjects:
+    sys.exit(3)
+
+lines = ["", "Failed subjects:"]
+lines += [subject["Name"] for subject in subjects]
+for subject in subjects:
+    lines += ["", f"Subject: {subject['Name']}",
+              f"Model: {subject['Model']}",
+              f"How it ended: {subject['Ending']}"]
+    if subject["LaneFolder"]:
+        errors = tail(subject["LaneFolder"], "errors.txt", 6000)
+        if errors:
+            lines += [f"Lane errors in security-scans/{subject['LaneFolder']}/errors.txt, end:",
+                      errors]
+    for session in subject["Sessions"]:
+        state = {key: session["State"].get(key) for key in STATE_KEYS}
+        folder = session["Folder"]
+        lines += ["", f"Session: {session['Session']}, records in security-scans/{folder}/",
+                  "State record: " + json.dumps(state, sort_keys=True)]
+        outcome = tail(folder, "outcome.json", 3000)
+        if outcome:
+            lines += ["Classified outcome: " + " ".join(outcome.split())]
+        for name, title, limit in (
+                ("errors.txt", "Errors", 6000),
+                ("analysis-timeline.txt", "Timeline", 8000),
+                ("final-reply.txt", "Final reply", 3000)):
+            text = tail(folder, name, limit)
+            if text:
+                lines += [f"{title}, end:", text]
+        attempts = os.path.join(directory, folder, "attempts")
+        if os.path.isdir(attempts) and not os.path.islink(attempts):
+            for attempt in sorted(os.listdir(attempts)):
+                text = tail(os.path.join(folder, "attempts", attempt),
+                            "errors.txt", 2000)
+                if text:
+                    lines += [f"Errors of relaunched attempt {attempt}, end:",
+                              text]
+with open(subjects_path, "w", encoding="utf-8") as stream:
+    json.dump(subjects, stream, indent=2)
+    stream.write("\n")
+with open(records_path, "w", encoding="utf-8") as stream:
+    stream.write("\n".join(lines) + "\n")
+os.chmod(subjects_path, 0o600)
+os.chmod(records_path, 0o600)
+PY
+}
+
+# Validate the RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1 report in the first
+# candidate file that holds a valid one, write it to <output>, and print the
+# number of failed subjects; otherwise print the first candidate's diagnostic
+# and return 1. Every failed subject needs a ROOT CAUSES line with a High,
+# Medium, or Low confidence, and no line may name another subject.
+#   validate_security_lane_failure_report <output> <subjects-json>
+#       <candidate>...
+validate_security_lane_failure_report() {
+    python3 - "${SECURITY_LANE_FAILURE_REPORT_CHARACTER_LIMIT}" "$@" <<'PY'
+import json
+import re
+import sys
+
+limit = int(sys.argv[1])
+output_path, subjects_path = sys.argv[2:4]
+candidates = sys.argv[4:]
+START = "RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1"
+END = "END_" + START
+MISSING = f"The reply does not contain a {START} report."
+SECTIONS = ["SUMMARY", "ROOT CAUSES", "EVIDENCE", "NEXT STEPS",
+            "PRESERVED WORK"]
+LEVELS = ("high", "medium", "low")
+DELIMITER = re.compile(r"^={80,}$")
+BULLET = re.compile(r"^(?:[-*]|[0-9]+[.)])\s+")
+
+
+def clean(value):
+    return value.strip().strip("`*").strip()
+
+
+with open(subjects_path, encoding="utf-8") as stream:
+    subjects = [item["Name"] for item in json.load(stream)]
+names = {name.lower(): name for name in subjects}
+
+
+def check(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            lines = stream.read().splitlines()
+    except OSError:
+        return None, MISSING
+    starts = [i for i, line in enumerate(lines) if clean(line) == START]
+    if not starts:
+        return None, MISSING
+    start = starts[-1]
+    ends = [i for i in range(start + 1, len(lines)) if clean(lines[i]) == END]
+    if not ends:
+        return None, f"The report has no {END} line after its start."
+    body = [line.rstrip() for line in lines[start + 1:ends[0]]]
+    report = "\n".join([START] + body + [END]) + "\n"
+    if len(report) > limit:
+        return None, f"The report has {len(report)} characters; the limit is {limit}."
+    positions = []
+    for section in SECTIONS:
+        found = [i for i, line in enumerate(body) if clean(line) == section]
+        if len(found) != 1:
+            return None, f"The report must contain the section {section} exactly once."
+        positions.append(found[0])
+    if positions != sorted(positions):
+        return None, "The report sections are not in the required order."
+    if any(line.strip() for line in body[:positions[0]]):
+        return None, "The report has text before its SUMMARY section."
+    for name, first, last in zip(SECTIONS, positions, positions[1:] + [len(body)]):
+        if not any(line.strip() for line in body[first + 1:last]):
+            return None, f"The report section {name} is empty."
+    for line in body:
+        stripped = line.strip()
+        if DELIMITER.match(stripped):
+            return None, "The report contains a line of 80 or more = characters."
+        if len(stripped) > 1 and stripped.startswith("|") and stripped.endswith("|"):
+            return None, "The report contains a Markdown table line."
+    covered = set()
+    first, last = positions[1], positions[2]
+    for line in body[first + 1:last]:
+        if not line.strip():
+            continue
+        fields = [clean(field) for field in BULLET.sub("", line.strip()).split("|")]
+        if len(fields) < 3 or not all(fields):
+            return None, "Every ROOT CAUSES line must read <failed subject> | <root cause> | <High, Medium, or Low>."
+        level = fields[-1].lower()
+        if level.endswith(" confidence"):
+            level = level[: -len(" confidence")].strip()
+        if fields[0].lower() not in names:
+            return None, f"A ROOT CAUSES line names a subject that did not fail: {fields[0][:80]}."
+        if level not in LEVELS:
+            return None, f"A ROOT CAUSES line has no High, Medium, or Low confidence: {fields[-1][:40]}."
+        covered.add(names[fields[0].lower()])
+    missing = [name for name in subjects if name not in covered]
+    if missing:
+        return None, "The ROOT CAUSES section has no line for: " + ", ".join(missing) + "."
+    return report, ""
+
+
+first_problem = ""
+for candidate in candidates:
+    report, problem = check(candidate)
+    if report:
+        with open(output_path, "w", encoding="utf-8") as stream:
+            stream.write(report)
+        print(len(subjects))
+        sys.exit(0)
+    first_problem = first_problem or problem
+print(first_problem or MISSING)
+sys.exit(1)
+PY
+}
+
+# Accept the failed-lane analysis report from the sanitized final reply,
+# falling back to the timeline. On success sets SCAN_ATTEMPT_EXIT to 0 and
+# LANE_REVIEW_STATE; otherwise sets SCAN_ATTEMPT_PROBLEM to missing-analysis
+# or invalid-analysis and SCAN_ATTEMPT_DIAGNOSTIC, and returns 1.
+security_lane_failure_accept_report() {
+    local reply="$1"
+    local result
+
+    rm -f -- "${scan_report}"
+    if result="$(
+        validate_security_lane_failure_report "${scan_report}" \
+            "${scan_packet_ids_path}" "${reply}" "${scan_timeline}"
+    )"; then
+        chmod 600 -- "${scan_report}"
+        LANE_REVIEW_STATE="${result} failed $(
+            ((result == 1)) && printf 'subject' || printf 'subjects'
+        )"
+        SCAN_ATTEMPT_PROBLEM=''
+        SCAN_ATTEMPT_DIAGNOSTIC=''
+        SCAN_ATTEMPT_EXIT=0
+        SCAN_ATTEMPT_COUNT=0
+        return 0
+    fi
+    rm -f -- "${scan_report}"
+    SCAN_ATTEMPT_PROBLEM='invalid-analysis'
+    [[ "${result}" != 'The reply does not contain'* ]] ||
+        SCAN_ATTEMPT_PROBLEM='missing-analysis'
+    printf 'Lane failure analysis validation failed: %s\n' "${result}" \
+        >> "${scan_error}"
+    SCAN_ATTEMPT_DIAGNOSTIC="${result}"
+    return 1
+}
+
+# Run the failed-lane analysis as a background subshell of the repository
+# process: one advisory session on the consolidation model, with the read-only
+# snapshot tools of a lane review, under the scan relaunch, refusal, and
+# declined-model rules and its own time limit.
+run_security_lane_failure_analysis() {
+    local MODEL="${CONSOLIDATION_MODEL}"
+    local REASONING_EFFORT="${CONSOLIDATION_REASONING_EFFORT}"
+    local scan_label='lane failure analysis' scan_slug='rca'
+    local scan_directory="${SECURITY_SCANS_DIRECTORY}/lane-failure-analysis"
+    local scan_state="${scan_directory}/review-state.json"
+    local scan_error='' scan_timeline='' scan_transcript=''
+    local scan_report="${scan_directory}/analysis.txt" scan_agent_state=''
+    local scan_subject="${slug}/lane-failure-analysis"
+    local scan_request_path="${scan_directory}/request.txt"
+    local scan_session_tag='rca' scan_reply_kind='analysis'
+    local scan_packet_kind='analysis'
+    local scan_packet_ids_path="${scan_directory}/subjects.json"
+    local scan_time_limit_seconds=''
+    local scan_progress_label='lane failure analysis'
+    local scan_started_at='' scan_session_id='' scan_attempt=1
+    local scan_state_final=1
+    local runtime_harness_home='' scan_lock=''
+    local RHYOLITE_ACTIVE_CHILD_PID=''
+    local SCAN_ATTEMPT_EXIT=1 SCAN_ATTEMPT_WORKER_STATUS=1
+    local SCAN_ATTEMPT_OUTCOME='unknown' SCAN_ATTEMPT_PROBLEM=''
+    local SCAN_ATTEMPT_COUNT=0 SCAN_ATTEMPT_DIAGNOSTIC=''
+    local SCAN_ATTEMPT_REPORT_REQUEST='NotReached' SCAN_ATTEMPT_COMPACTIONS=0
+    local LANE_REVIEW_STATE=''
+
+    set +e
+    trap 'security_scan_interrupted' INT TERM HUP
+    trap 'security_scan_cleanup_home >/dev/null 2>&1 || true' EXIT
+    scan_time_limit_seconds="$(security_lane_failure_timeout_seconds)"
+    security_scan_bind_paths
+    run_security_review_loop 'lane failure analysis' \
+        'lane failure analysis' \
+        'only the record-based part of lane-failure-analysis.md was written' \
+        security-lane-failure-analysis 'root causes for'
+    exit "$?"
+}
+
+# Write security-scans/lane-failure-analysis.md as an inert Markdown
+# document: the failed subjects and next steps from the runner's own records,
+# then the validated advisory analysis or why it is missing.
+#   write_security_lane_failure_document <successful> <required>
+write_security_lane_failure_document() {
+    local plain="${SECURITY_SCANS_DIRECTORY}/lane-failure-analysis/document.txt"
+
+    python3 - "${SECURITY_SCANS_DIRECTORY}" "${repository}" "${commit}" \
+        "${RUN_RESULTS}" "$1" "$2" "${SECURITY_SCAN_COUNT}" \
+        "${SECURITY_SCAN_ITERATIONS}" "${plain}" <<'PY' || return 1
+import datetime
+import json
+import os
+import sys
+
+(directory, repository, commit, run_folder, successful, required, count,
+ iterations, plain) = sys.argv[1:10]
+analysis_directory = os.path.join(directory, "lane-failure-analysis")
+STEPS = {
+    "model-service": "A model service failed, and one fresh relaunch did not recover the session. Rerun later; when several scans failed together, a lower --scan-concurrency reduces rate limits.",
+    "fallback-blocked": "The harness tried to switch to another model, which Rhyolite blocked. Rerun later, or choose another model or reasoning effort for that scan.",
+    "timeout": "A session exceeded its time limit. Allow more time with --timeout-minutes, or run fewer iterations per scan.",
+    "effort-unsupported": "The harness rejected a reasoning effort. Choose a supported effort, never below high, for that model.",
+    "model-unavailable": "The harness rejected a model as unavailable to this account. Choose another model for that scan.",
+    "approved-model-enforcement": "A session recorded a model, reasoning effort, or subagent outside the approved plan, so Rhyolite rejected it. Rerun; when it repeats, report it with the named records.",
+    "missing-report": "A scan ended without a valid scan report. Rerun, or choose another model for that scan.",
+    "invalid-report": "A scan ended without a valid scan report. Rerun, or choose another model for that scan.",
+    "missing-packet": "A lane review returned no valid packet. Rerun, or choose another consolidation model.",
+    "invalid-packet": "A lane review returned no valid packet. Rerun, or choose another consolidation model.",
+    "missing-briefing": "A cross-lane briefing returned no valid packet. Rerun, choose another consolidation model, or use per-lane iterations.",
+    "invalid-briefing": "A cross-lane briefing returned no valid packet. Rerun, choose another consolidation model, or use per-lane iterations.",
+    "harness": "Rhyolite could not prepare, verify, or clean up a session. Read the named errors.txt, and report a Rhyolite defect when it repeats.",
+    "iteration-not-prepared": "Rhyolite could not prepare a lane's next iteration. Read the lane's errors.txt, and report a Rhyolite defect when it repeats.",
+}
+DEFAULT_STEP = "A session ended without a result. Read the named errors.txt and analysis-timeline.txt."
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as stream:
+            return json.load(stream)
+    except (OSError, ValueError):
+        return None
+
+
+subjects = load(os.path.join(analysis_directory, "subjects.json")) or []
+state = load(os.path.join(analysis_directory, "review-state.json")) or {}
+lines = [f"Repository: {repository}", f"Commit: {commit}",
+         "Written: " + datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+         "",
+         "Rhyolite wrote the first two parts of this file from its own records.",
+         "The root-cause analysis at the end is advisory model output; it never",
+         "changes the review's outcome.",
+         "", "FAILED SUBJECTS"]
+steps = []
+for subject in subjects:
+    lines.append(f"{subject['Name']} ({subject['Model']}): {subject['Ending']}.")
+    if subject.get("StopReason") == "iteration-not-prepared":
+        steps.append(STEPS["iteration-not-prepared"])
+    for session in subject.get("Sessions", []):
+        record = session.get("State", {})
+        failure = record.get("FailureClass") or "unknown"
+        lines.append("  {} {} ({}): {}. Records: security-scans/{}/".format(
+            session["Session"], str(record.get("Status", "Unknown")).lower(),
+            failure, record.get("Diagnostic") or "no diagnostic recorded",
+            session["Folder"]))
+        steps.append(STEPS.get(failure, DEFAULT_STEP))
+successful, required = int(successful), int(required)
+lines += ["", "NEXT STEPS FROM RHYOLITE'S RECORDS"]
+if successful < required:
+    steps.insert(0, f"Only {successful} of {count} scans completed, and the approved plan requires {required}, so the review stopped before consolidation. Lower --min-successful-scans only when fewer independent scans are acceptable.")
+if int(iterations) == 1 and successful > 0:
+    steps.append(f"To keep the completed scans, approve a new plan of the same commit with --reuse-scans {run_folder}.")
+steps.append("Completed scans and iterations remain consolidation evidence, and every failed session's records remain in the folders named above.")
+unique = []
+for step in steps:
+    if step not in unique:
+        unique.append(step)
+lines += [f"{number}. {step}" for number, step in enumerate(unique, start=1)]
+lines += ["", "ROOT-CAUSE ANALYSIS"]
+report_path = os.path.join(analysis_directory, "analysis.txt")
+if state.get("Status") == "Completed" and os.path.isfile(report_path):
+    lines.append("Advisory; written by {} at {} from the records named above.".format(
+        state.get("Model", ""), state.get("ReasoningEffort", "")))
+    with open(report_path, encoding="utf-8") as stream:
+        lines += ["", stream.read().rstrip("\n")]
+else:
+    lines.append("The advisory analysis did not complete: {}. See security-scans/lane-failure-analysis/errors.txt.".format(
+        state.get("Diagnostic") or "it recorded no final state"))
+with open(plain, "w", encoding="utf-8") as stream:
+    stream.write("\n".join(lines) + "\n")
+os.chmod(plain, 0o600)
+PY
+    write_safe_markdown_document 'Rhyolite Failed-Lane Analysis' "${plain}" \
+        "${SECURITY_SCANS_DIRECTORY}/lane-failure-analysis.md" &&
+        chmod 600 -- "${SECURITY_SCANS_DIRECTORY}/lane-failure-analysis.md" &&
+        rm -f -- "${plain}"
+}
+
+# Record one scan-phase line in the repository errors and in
+# scan-phase-errors.txt, which the review worker's errors start from.
+security_scan_phase_error() {
+    printf '%s\n' "$1" |
+        tee -a -- "${SECURITY_SCANS_DIRECTORY}/scan-phase-errors.txt" \
+        >> "${error_path}"
+}
+
+# After the scans: when a scan, iteration, lane review, or briefing failed,
+# run one advisory, tool-less root-cause analysis on the consolidation model
+# and write security-scans/lane-failure-analysis.md. It never changes the
+# outcome, and the scan phase continues whatever happens here.
+#   run_security_lane_failure_phase <successful> <required>
+run_security_lane_failure_phase() {
+    local directory="${SECURITY_SCANS_DIRECTORY}/lane-failure-analysis"
+    local status=0 analysis_pid subjects
+
+    ((SECURITY_SCAN_COUNT > 1)) || return 0
+    write_security_scans_summary NotReached '' NotReached \
+        'Consolidation has not started.' 2>> "${error_path}" || true
+    mkdir -m 700 -- "${directory}" 2>> "${error_path}" || return 0
+    collect_security_lane_failures "${directory}/subjects.json" \
+        "${directory}/records.txt" 2>> "${error_path}" || status=$?
+    if ((status != 0)); then
+        rm -rf -- "${directory}"
+        ((status == 3)) ||
+            security_scan_phase_error 'The records of the failed scan sessions could not be collected for the failed-lane analysis.'
+        return 0
+    fi
+    subjects="$(
+        python3 - "${directory}/subjects.json" <<'PY'
+import json
+import sys
+
+names = [item["Name"] for item in json.load(open(sys.argv[1], encoding="utf-8"))]
+print(", ".join(names))
+PY
+    )"
+    if rhyolite_harness_invoke harness_render_request \
+        "${SECURITY_LANE_FAILURE_PROMPT_PATH}" \
+        "${directory}/request-header.txt" \
+        "${repository}" \
+        "${review_path}" \
+        "${commit}" \
+        "${REVIEW_DATE}" \
+        "${PRIOR_ART_START_DATE}" \
+        0 \
+        "${PROVENANCE_LOOKBACK_MONTHS}" \
+        "${PROVENANCE_START_DATE}" \
+        "${SCOPE_NAME}" \
+        "${SECURITY_SCANS_DIRECTORY}" \
+        "${repository_metadata}" \
+        '' '' disabled disabled disabled \
+        >/dev/null 2>> "${error_path}" &&
+        cat -- "${directory}/request-header.txt" "${directory}/records.txt" \
+            > "${directory}/request.txt" &&
+        chmod 600 -- "${directory}/request.txt" &&
+        rm -f -- "${directory}/request-header.txt" "${directory}/records.txt"; then
+        review_progress "${slug}" 'security-scans' \
+            "failed-lane analysis of ${subjects} started; advisory, on ${CONSOLIDATION_MODEL} at ${CONSOLIDATION_REASONING_EFFORT}"
+        (run_security_lane_failure_analysis) &
+        analysis_pid=$!
+        RHYOLITE_SCAN_PIDS=("${analysis_pid}")
+        wait "${analysis_pid}" || true
+        RHYOLITE_SCAN_PIDS=()
+    else
+        security_scan_phase_error 'The failed-lane analysis request could not be rendered; only the record-based part of lane-failure-analysis.md was written.'
+    fi
+    if write_security_lane_failure_document "$1" "$2" 2>> "${error_path}"; then
+        security_scan_phase_error "Failed-lane analysis: security-scans/lane-failure-analysis.md explains why ${subjects} failed and lists next steps; its root-cause analysis is advisory."
+    else
+        security_scan_phase_error 'The failed-lane analysis document could not be written.'
+    fi
+    # A refusal of the analysis declines the consolidation model for the
+    # rest of this repository, like any other refusal.
+    if [[ -s "${directory}/refusal.jsonl" && ! -L "${directory}/refusal.jsonl" ]]; then
+        cat -- "${directory}/refusal.jsonl" \
+            >> "${PROVIDER_REFUSALS_PATH}" 2>> "${error_path}" || true
+        chmod 600 -- "${PROVIDER_REFUSALS_PATH}" 2>/dev/null || true
+        REFUSED_MODELS["${CONSOLIDATION_MODEL}"]=1
+    fi
+}
+
 # Run every approved security scan of one repository in parallel, wait for
 # all of them, enforce MinimumSuccessfulScans, and prepare the read-only scan
 # evidence and the consolidation addendum. A scan that the model provider
@@ -9025,7 +9645,7 @@ run_security_scan_phase() {
     local status_lines='' evidence_lines='' finding_ids scan_diagnostic
     local evidence_label evidence_name lane_status='' declined_model
     local refusal_record review_prompt_path briefing briefings_completed=0
-    local authentication_variable_list
+    local stop_wait authentication_variable_list
     local successful=0 refused=0 required refused_note=''
     local -a scan_state_fields=()
 
@@ -9146,7 +9766,7 @@ run_security_scan_phase() {
             # scan starts when a running scan finishes. An interrupt while
             # waiting stops the running scans, and the waiting ones never
             # start.
-            wait_for_security_scan_slot
+            wait_for_security_scan_slot || break
             (run_one_security_scan "${scan_index}") &
             RHYOLITE_SCAN_PIDS+=("$!")
         done
@@ -9154,7 +9774,29 @@ run_security_scan_phase() {
             wait "${scan_pid}" || true
         done
     fi
+    # Every launched scan has ended.
     RHYOLITE_SCAN_PIDS=()
+    # A stopped scan session kept every scan that had not started from
+    # starting; each is recorded as never started. When the whole review is
+    # stopping, this process's own signal arrives right after its children's,
+    # so its handler normally takes over during this short wait, while the
+    # scan phase is still marked active and it finalizes the scans.
+    if [[ -e "${SECURITY_SCANS_DIRECTORY}/.stopping" ]]; then
+        for ((stop_wait = 0; stop_wait < 20; stop_wait++)); do
+            sleep 0.1
+        done
+        for scan_index in "${!SECURITY_SCAN_MODELS[@]}"; do
+            scan_directory="${SECURITY_SCANS_DIRECTORY}/scan-$(security_scan_slug "${scan_index}")"
+            [[ -e "${scan_directory}/scan-state.json" ]] && continue
+            scan_label="$(security_scan_label "${scan_index}")"
+            ((SECURITY_SCAN_ITERATIONS == 1)) || scan_label+='1'
+            finalize_interrupted_security_directory "${scan_directory}" \
+                "${scan_label}" "${SECURITY_SCAN_MODELS[scan_index]}" \
+                "${SECURITY_SCAN_EFFORTS[scan_index]}" \
+                "${scan_directory}/scan-state.json"
+        done
+        rm -f -- "${SECURITY_SCANS_DIRECTORY}/.stopping"
+    fi
     RHYOLITE_SCAN_PHASE_ACTIVE=0
 
     # Validated evidence stays outside the session root until the
@@ -9288,6 +9930,7 @@ run_security_scan_phase() {
     if ((refused)); then
         refused_note=" after excluding ${refused} scan$( ((refused == 1)) || printf s) that the model provider declined"
     fi
+    run_security_lane_failure_phase "${successful}" "${required}"
     if ((successful < required)); then
         write_security_scans_summary NotReached '' NotReached \
             'Too few security scans completed for consolidation.'

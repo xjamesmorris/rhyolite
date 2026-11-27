@@ -1191,14 +1191,34 @@ for packet_contract in \
             grep -Fq "rejects a packet longer than $(sed -n "s/^${packet_limit}=//p" "${RUNNER}") characters." ||
         fail "The ${packet_marker} contract drifted from the runner packet validator."
 done
+# The failed-lane analysis request names its skill mode, and its report
+# contract matches the runner's validator.
+lane_failure_prompt="${SKILL_ROOT}/security-lane-failure-prompt.txt"
+[[ "$(
+    sed -n '/^RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1$/,/^END_RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1$/p' \
+        "${lane_failure_prompt}" | grep -E '^[A-Z][A-Z ]+$' | paste -sd '|'
+)" == 'SUMMARY|ROOT CAUSES|EVIDENCE|NEXT STEPS|PRESERVED WORK' ]] &&
+    grep -Fq 'SECTIONS = ["SUMMARY", "ROOT CAUSES", "EVIDENCE", "NEXT STEPS",' "${RUNNER}" &&
+    grep -Fq '            "PRESERVED WORK"]' "${RUNNER}" &&
+    [[ "$(head -n 1 -- "${lane_failure_prompt}")" == "$(
+        sed -n "s/^SECURITY_LANE_FAILURE_PROTOCOL='\\(.*\\)'$/\\1/p" "${RUNNER}"
+    )" ]] &&
+    [[ "$(tail -n 1 -- "${lane_failure_prompt}")" == 'Failure records:' ]] &&
+    grep -Fxq 'Use the /readonly-repository-review skill in its failed-lane analysis mode.' \
+        "${lane_failure_prompt}" &&
+    tr '\n' ' ' < "${lane_failure_prompt}" | sed -E 's/[[:space:]]+/ /g' |
+        grep -Fq "rejects a report longer than $(sed -n 's/^SECURITY_LANE_FAILURE_REPORT_CHARACTER_LIMIT=//p' "${RUNNER}") characters." ||
+    fail 'The failed-lane analysis contract drifted from the runner validator.'
 for iteration_mode_file in "${SKILL}" "${WORKER_AGENT}" \
     "${PLUGIN_ROOT}/claude/agents/repo-review-worker.md"; do
     grep -Fq 'RHYOLITE_SECURITY_SCAN_ITERATION_V1' "${iteration_mode_file}" &&
         grep -Fq 'RHYOLITE_SECURITY_LANE_REVIEW_V1' "${iteration_mode_file}" &&
         grep -Fq 'RHYOLITE_SECURITY_ITERATION_PACKET_V1' "${iteration_mode_file}" &&
         grep -Fq 'RHYOLITE_SECURITY_BRIEFING_V1' "${iteration_mode_file}" &&
-        grep -Fq 'RHYOLITE_SECURITY_BRIEFING_PACKET_V1' "${iteration_mode_file}" ||
-        fail "The iterative scan and lane review modes are not described: ${iteration_mode_file}"
+        grep -Fq 'RHYOLITE_SECURITY_BRIEFING_PACKET_V1' "${iteration_mode_file}" &&
+        grep -Fq 'RHYOLITE_SECURITY_LANE_FAILURE_ANALYSIS_V1' "${iteration_mode_file}" &&
+        grep -Fq 'RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1' "${iteration_mode_file}" ||
+        fail "The iterative scan, lane review, briefing, and failed-lane analysis modes are not described: ${iteration_mode_file}"
 done
 grep -Fq 'SECTIONS = ["SCAN CONTEXT", "SECURITY FINDINGS", "COVERAGE", "LIMITATIONS"]' "${RUNNER}" &&
     [[ "${scan_report_contract}" == *$'\nSCAN CONTEXT\nSECURITY FINDINGS\nCOVERAGE\nLIMITATIONS\n'* ]] ||
@@ -9239,6 +9259,50 @@ emit_mock_invalid_scan_report() {
         'Check the sum for overflow before comparing.' \
         '================================================================================'
 }
+# The failed-lane analysis names one root cause per failed subject;
+# MOCK_LANE_FAILURE_MODE=invalid omits the last subject's, =fail ends the
+# session with an error, and MOCK_LANE_FAILURE_BLOCK_PID_DIRECTORY blocks it
+# until it is stopped. Its records can quote other requests, so it is
+# recognized by its first line.
+if [[ "$(head -n 1 -- "${mock_worker_request}")" == \
+    RHYOLITE_SECURITY_LANE_FAILURE_ANALYSIS_V1 ]]; then
+    mv -f -- "${mock_worker_request}" "${MOCK_LOG}.lane-failure-request"
+    if [[ -n "${MOCK_LANE_FAILURE_BLOCK_PID_DIRECTORY-}" ]]; then
+        printf '%s\n' "$$" > "${MOCK_LANE_FAILURE_BLOCK_PID_DIRECTORY}/analysis"
+        sleep 300 &
+        wait "$!"
+        exit 96
+    fi
+    if [[ "${MOCK_LANE_FAILURE_MODE-valid}" == fail ]]; then
+        printf 'mock failed-lane analysis failure\n' >&2
+        exit 1
+    fi
+    mapfile -t mock_lane_failure_subjects < <(
+        sed -n '/^Failed subjects:$/,/^$/p' "${MOCK_LOG}.lane-failure-request" |
+            sed '1d;/^$/d'
+    )
+    if [[ "${MOCK_LANE_FAILURE_MODE-valid}" == invalid ]]; then
+        unset 'mock_lane_failure_subjects[-1]'
+    fi
+    printf '%s\n' \
+        'RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1' \
+        'SUMMARY' \
+        'Mock analysis: the failed sessions recorded worker failures.' \
+        'ROOT CAUSES'
+    for mock_lane_failure_subject in "${mock_lane_failure_subjects[@]}"; do
+        printf '%s | %s | %s\n' "${mock_lane_failure_subject}" \
+            'The worker ended without a valid result.' 'Medium'
+    done
+    printf '%s\n' \
+        'EVIDENCE' \
+        'The errors.txt records | show the worker failure.' \
+        'NEXT STEPS' \
+        '1. Rerun the review.' \
+        'PRESERVED WORK' \
+        'Completed scans remain consolidation evidence.' \
+        'END_RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1'
+    exit 0
+fi
 # A parallel security-only scan answers with one scan report and exits.
 if grep -Fxq 'RHYOLITE_SECURITY_SCAN_V1' "${mock_worker_request}"; then
     # A later iteration of one scan carries the iteration addendum; its
@@ -17939,6 +18003,7 @@ const plan = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
 const scans = plan.SecurityScans;
 if (scans.Mode !== "integrated" || scans.Count !== 1 ||
     scans.ScanRelaunchLimit !== 0 || scans.Consolidation !== null ||
+    scans.LaneFailureAnalysis !== null ||
     JSON.stringify(scans.ScanReportRecovery) !==
       JSON.stringify({ Mode: "same-session-continuation", Available: false, AttemptLimit: 0 }) ||
     scans.Scans.length !== 1 || scans.Scans[0].Model !== plan.Model) {
@@ -18056,6 +18121,16 @@ node - "${security_scan_root}/iterations-3-plan.json" \
 const fs = require("fs");
 const [iterative, single, crossLane] = process.argv.slice(2).map(
   (file) => JSON.parse(fs.readFileSync(file, "utf8")));
+const analysis = iterative.SecurityScans.LaneFailureAnalysis;
+if (analysis?.Protocol !== "RHYOLITE_SECURITY_LANE_FAILURE_ANALYSIS_V1" ||
+    analysis.ReportProtocol !== "RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1" ||
+    analysis.Model !== "claude-fable-5.1" || analysis.Tools !== "read-only-snapshot" ||
+    analysis.TimeoutSeconds !== 600 || analysis.MaxSessions !== 2 ||
+    analysis.ReportCharacterLimit !== 20000 || analysis.Advisory !== true ||
+    JSON.stringify(single.SecurityScans.LaneFailureAnalysis) !==
+      JSON.stringify(analysis)) {
+  throw new Error(`unexpected failed-lane analysis policy: ${JSON.stringify(analysis)}`);
+}
 const shared = crossLane.SecurityScans.Iterations;
 if (shared.Mode !== "cross-lane" || shared.Count !== 3 ||
     shared.LaneReview !== null ||
@@ -18120,7 +18195,8 @@ run_security_scan_case() {
         "${mock_log}.ledger-request" "${mock_log}".refused-* \
         "${mock_log}".scan-report-request.* \
         "${mock_log}".iteration-request.* "${mock_log}".lane-review-request.* \
-        "${mock_log}".declined-relaunch.* "${mock_log}".briefing-request.*
+        "${mock_log}".declined-relaunch.* "${mock_log}".briefing-request.* \
+        "${mock_log}.lane-failure-request"
     set +e
     env "${case_environment[@]}" \
         RHYOLITE_WORKER_RETRY_DELAY_SECONDS=0 \
@@ -18186,6 +18262,12 @@ grep -Fxq 'RHYOLITE_SECURITY_CONSOLIDATION_V1' "${mock_log}.review-request" &&
     fail 'Consolidation request lost its scan evidence, finding IDs, or model blinding.'
 [[ ! -e "${mock_log}.ledger-request" ]] ||
     fail 'A valid initial ledger still triggered a ledger request.'
+[[ ! -e "${mock_log}.lane-failure-request" &&
+    ! -e "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/lane-failure-analysis" &&
+    ! -e "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/lane-failure-analysis.md" ]] &&
+    grep -Fq '"LaneFailureAnalysis": null' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/security-scans.json" ||
+    fail 'A run without a failed scan ran a failed-lane analysis.'
 node - "${SECURITY_SCAN_CASE_REPOSITORY}" "${security_scan_root}/success/workspace" <<'JS'
 const fs = require("fs");
 const path = require("path");
@@ -18369,6 +18451,15 @@ grep -Fq 'Security scan A lane review after iteration 1 (gpt-5.6-sol at max) did
     fail 'A failed lane review was not recorded or its scan evidence was lost.'
 [[ ! -e "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/scan-a/lane-review-1/packet.txt" ]] ||
     fail 'A rejected lane review packet was kept as a packet.'
+[[ "$(
+    sed -n '/^Failed subjects:$/,/^$/p' "${mock_log}.lane-failure-request" |
+        sed '1d;/^$/d' | paste -sd '|'
+)" == 'Scan A|Scan B' ]] &&
+    grep -Fxq 'How it ended: completed 1 of 2 iterations; stop reason lane-review-failed' \
+        "${mock_log}.lane-failure-request" &&
+    grep -Fxq 'Session: scan A lane review after iteration 1, records in security-scans/scan-a/lane-review-1/' \
+        "${mock_log}.lane-failure-request" ||
+    fail 'Failed lane reviews were not analysed per lane.'
 
 # Cross-lane iterations run in rounds: after each round one briefing reviews
 # every scan's work, and every scan's next iteration receives the identical
@@ -18479,6 +18570,13 @@ grep -Fq 'The cross-lane briefing after round 1 (gpt-5.6-sol at max) did not com
         "${mock_log}.review-request" &&
     ! grep -Fq 'Shared briefings:' "${mock_log}.review-request" ||
     fail 'A failed briefing was not recorded or the scans kept iterating.'
+[[ "$(
+    sed -n '/^Failed subjects:$/,/^$/p' "${mock_log}.lane-failure-request" |
+        sed '1d;/^$/d' | paste -sd '|'
+)" == 'Round 1 briefing' ]] &&
+    grep -Fxq 'Session: briefing after round 1, records in security-scans/briefing-1/' \
+        "${mock_log}.lane-failure-request" ||
+    fail 'A failed cross-lane briefing was not analysed.'
 
 # In scope 2 every scan finishes before research starts, so no scan session
 # can see research evidence (the mock fails a scan that can), and research
@@ -18590,6 +18688,52 @@ if (state.Status !== "Completed" || scan.Status !== "Failed" ||
   throw new Error(`unexpected quorum scan states: ${JSON.stringify([scan, stopped])}`);
 }
 JS
+# The failed scan gets one advisory root-cause analysis on the consolidation
+# model, from only the failed subject's sanitized records; it never changes
+# the outcome, and every session ended cleanly.
+security_lane_failure_request="${mock_log}.lane-failure-request"
+grep -Fq 'Failure analysis:' "${security_scan_root}/quorum/stdout" &&
+    [[ "$(head -n 1 -- "${security_lane_failure_request}")" == \
+        'RHYOLITE_SECURITY_LANE_FAILURE_ANALYSIS_V1' ]] &&
+    [[ "$(
+        sed -n '/^Failed subjects:$/,/^$/p' "${security_lane_failure_request}" |
+            sed '1d;/^$/d'
+    )" == 'Scan B' ]] &&
+    grep -Fxq 'Session: scan B, records in security-scans/scan-b/' \
+        "${security_lane_failure_request}" &&
+    grep -Fq '"FailureClass": "model-service"' "${security_lane_failure_request}" &&
+    grep -Fxq 'Errors of relaunched attempt 1, end:' \
+        "${security_lane_failure_request}" &&
+    ! grep -Fq 'Session: scan C' "${security_lane_failure_request}" &&
+    grep -Fq 'Read-only source snapshot: ' "${security_lane_failure_request}" &&
+    grep -Fq 'Failed-lane analysis: security-scans/lane-failure-analysis.md explains why Scan B failed and lists next steps; its root-cause analysis is advisory.' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/errors.txt" ||
+    fail 'The failed-lane analysis request, plan line, or pointer is wrong.'
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const scans = path.join(process.argv[2], "security-scans");
+const summary = JSON.parse(fs.readFileSync(path.join(scans, "security-scans.json"), "utf8"));
+const analysis = summary.LaneFailureAnalysis;
+const document = fs.readFileSync(path.join(scans, "lane-failure-analysis.md"), "utf8");
+const body = document.split("\n").slice(2);
+if (analysis?.Status !== "Completed" ||
+    JSON.stringify(analysis.Subjects) !== JSON.stringify(["Scan B"]) ||
+    analysis.Model !== "gpt-5.6-sol" || analysis.Advisory !== true ||
+    analysis.Document !== "lane-failure-analysis.md" ||
+    !document.startsWith("# Rhyolite Failed-Lane Analysis\n\n    Repository: https://github.com/octocat/Hello-World\n") ||
+    body.some((line) => line && !line.startsWith("    ")) ||
+    !document.includes("    Scan B (claude-opus-5.5 at max): the scan failed.") ||
+    !document.includes("A model service failed, and one fresh relaunch did not recover the session.") ||
+    !document.includes("--reuse-scans ") ||
+    !document.includes("    Mock analysis: the failed sessions recorded worker failures.") ||
+    !document.includes("    Scan B | The worker ended without a valid result. | Medium") ||
+    !fs.existsSync(path.join(scans, "lane-failure-analysis", "analysis.txt")) ||
+    fs.existsSync(path.join(scans, "lane-failure-analysis", "records.txt")) ||
+    fs.existsSync(path.join(scans, "lane-failure-analysis", ".runtime-home"))) {
+  throw new Error(`unexpected failed-lane analysis: ${JSON.stringify(analysis)}`);
+}
+JS
 
 # Below the approved quorum, consolidation never starts and the repository
 # fails with a model-free failure analysis of the scan phase.
@@ -18621,6 +18765,11 @@ if (state.Status !== "ReviewFailed" || summary.SuccessfulScans !== 2 ||
   throw new Error(`scan quorum failure was not finalized truthfully: ${JSON.stringify(analysis)}`);
 }
 JS
+grep -Fq 'Only 2 of 3 scans completed, and the approved plan requires 3, so the review stopped before consolidation.' \
+    "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/lane-failure-analysis.md" &&
+    grep -Fq 'Read security-scans/lane-failure-analysis.md' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/failure-analysis.md" ||
+    fail 'The failed-lane analysis of a failed scan quorum does not explain the stop.'
 
 # --reuse-scans: a later plan reuses the validated reports of the completed
 # scans A and C of that failed run. It pins the earlier commit, binds each
@@ -18747,6 +18896,46 @@ PATH="${mock_bin}:${PATH}" "${RUNNER}" \
     grep -Fq 'approved plan changed; regenerate and reconfirm' \
         "${security_scan_root}/reuse-tampered.stderr" ||
     fail 'A reused scan report that changed after approval did not invalidate the approved plan.'
+
+# An invalid failed-lane analysis is recorded as failed and leaves only the
+# record-based part of the document; the review itself still completes.
+run_security_scan_case lane-failure-invalid \
+    MOCK_SCAN_FAIL_MODEL=claude-opus-5.5 MOCK_LANE_FAILURE_MODE=invalid
+[[ "${SECURITY_SCAN_CASE_EXIT}" -eq 0 ]] ||
+    fail "An invalid failed-lane analysis failed the review (exit ${SECURITY_SCAN_CASE_EXIT})."
+grep -Fq 'Lane failure analysis validation failed: The report section ROOT CAUSES is empty.' \
+    "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/lane-failure-analysis/errors.txt" &&
+    grep -Fq 'The advisory analysis did not complete: the analysis report did not satisfy its contract.' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/lane-failure-analysis.md" &&
+    grep -Fq '    FAILED SUBJECTS' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/lane-failure-analysis.md" &&
+    [[ ! -e "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/lane-failure-analysis/analysis.txt" ]] &&
+    grep -Fq '"Status":"Failed"' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/lane-failure-analysis/review-state.json" &&
+    grep -Fq '"FailureClass":"invalid-analysis"' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/lane-failure-analysis/review-state.json" ||
+    fail 'An invalid failed-lane analysis was accepted or not recorded.'
+
+# The analysis never sends a request to a model that the provider declined
+# for this repository: here the consolidation model declined scan B.
+SECURITY_SCAN_CASE_SCANS=(
+    --security-scans 3
+    --scan-model claude-opus-5.5
+    --scan-model claude-fable-5.1
+    --consolidation-model claude-opus-5.5
+)
+run_security_scan_case lane-failure-declined \
+    MOCK_REFUSE_SCAN_MODELS=claude-opus-5.5 \
+    MOCK_SCAN_FAIL_MODEL=claude-fable-5.1
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+[[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]] ||
+    fail 'A run with one completed scan of the two required succeeded.'
+[[ ! -e "${mock_log}.lane-failure-request" ]] &&
+    grep -Fq 'the model provider declined this model for another security scan session of this repository, so the lane failure analysis was skipped without sending a request' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/lane-failure-analysis.md" &&
+    grep -Fq '    Scan C (claude-fable-5.1 at max): the scan failed.' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/lane-failure-analysis.md" ||
+    fail 'The failed-lane analysis sent a request to a declined model or lost its record-based part.'
 
 # Scan C's context is compacted and it answers in its own layout, as in run
 # 20261026-170519. The runner asks the same session once, with the exact
@@ -19312,6 +19501,73 @@ if (summary.Ledger.Status !== "NotReached") {
 }
 JS
 done
+
+# Stopping the runner during the failed-lane analysis records it as
+# Interrupted, stops its worker, and removes its runtime home.
+security_lane_failure_interrupt_root="${security_scan_root}/lane-failure-interrupt"
+security_lane_failure_interrupt_pids="${security_lane_failure_interrupt_root}/pids"
+mkdir -p -- "${security_lane_failure_interrupt_pids}" \
+    "${security_lane_failure_interrupt_root}/tmp"
+MOCK_LANE_FAILURE_BLOCK_PID_DIRECTORY="${security_lane_failure_interrupt_pids}" \
+    MOCK_SCAN_FAIL_MODEL=claude-opus-5.5 \
+    MOCK_LOG="${mock_log}" \
+    MOCK_GIT_LOG="${mock_git_log}" \
+    COPILOT_GITHUB_TOKEN=mock-token \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${security_lane_failure_interrupt_root}/tmp" \
+    GIT_CEILING_DIRECTORIES="${fixture_root}:/poisoned/ceiling" \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=/poisoned/objects \
+    PATH="${mock_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World \
+        --scope 1 \
+        "${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}" \
+        --output-root "${security_lane_failure_interrupt_root}/output" \
+        --workspace-root "${security_lane_failure_interrupt_root}/workspace" \
+        --non-interactive \
+        --no-open-html >"${security_lane_failure_interrupt_root}/stdout" 2>&1 &
+security_lane_failure_interrupt_runner=$!
+for attempt in $(seq 1 120); do
+    [[ -f "${security_lane_failure_interrupt_pids}/analysis" ]] && break
+    kill -0 "${security_lane_failure_interrupt_runner}" 2>/dev/null || break
+    sleep 0.5
+done
+[[ -f "${security_lane_failure_interrupt_pids}/analysis" ]] || {
+    kill "${security_lane_failure_interrupt_runner}" 2>/dev/null || true
+    cat -- "${security_lane_failure_interrupt_root}/stdout" >&2
+    fail 'The failed-lane analysis interrupt fixture did not reach a blocked analysis.'
+}
+kill -TERM "${security_lane_failure_interrupt_runner}"
+set +e
+wait "${security_lane_failure_interrupt_runner}"
+security_lane_failure_interrupt_exit=$?
+set -e
+if kill -0 "$(cat -- "${security_lane_failure_interrupt_pids}/analysis")" 2>/dev/null; then
+    kill -KILL "$(cat -- "${security_lane_failure_interrupt_pids}/analysis")" 2>/dev/null || true
+    fail 'Stopping the runner left the failed-lane analysis worker running.'
+fi
+[[ "${security_lane_failure_interrupt_exit}" -eq 143 ]] ||
+    fail "The runner interrupted during the failed-lane analysis exited ${security_lane_failure_interrupt_exit}, expected 143."
+if find "${security_lane_failure_interrupt_root}/tmp" -mindepth 1 -maxdepth 1 \
+    -name 'rhyolite-*' -print -quit | grep -q .; then
+    fail 'Stopping the runner left a failed-lane analysis runtime home behind.'
+fi
+node - "$(
+    find "${security_lane_failure_interrupt_root}/output" -mindepth 1 -maxdepth 1 -type d | head -n 1
+)" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const scans = path.join(process.argv[2], "github--octocat--hello-world", "security-scans");
+const state = JSON.parse(fs.readFileSync(
+  path.join(scans, "lane-failure-analysis", "review-state.json"), "utf8"));
+const summary = JSON.parse(fs.readFileSync(path.join(scans, "security-scans.json"), "utf8"));
+if (state.Status !== "Interrupted" || state.FailureClass !== "interrupted" ||
+    summary.LaneFailureAnalysis?.Status !== "Interrupted" ||
+    JSON.stringify(summary.LaneFailureAnalysis.Subjects) !== JSON.stringify(["Scan B"]) ||
+    fs.existsSync(path.join(scans, "lane-failure-analysis", ".runtime-home"))) {
+  throw new Error(`the interrupted failed-lane analysis was not recorded truthfully: ${JSON.stringify(state)}`);
+}
+JS
 
 while IFS= read -r -d '' path; do
     if head -c 3 "${path}" | grep -q $'^\xEF\xBB\xBF'; then

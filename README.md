@@ -1041,6 +1041,35 @@ instead, in rounds:
   the plan's `MaxBriefingSessions` is twice that count. A round waits for
   every lane, so a slow lane delays the next round.
 
+### Failed-lane analysis
+
+With two to six scans, when a scan, an iteration, a lane review, or a
+cross-lane briefing fails, Rhyolite writes
+`security-scans/lane-failure-analysis.md` before the review continues or
+stops:
+
+- The first two parts come from Rhyolite's own records: each failed
+  subject with its model and how it ended, each failed session's failure
+  class, diagnostic, and records folder, and next steps for those failure
+  classes, including `--reuse-scans` for the completed scans.
+- The last part is one advisory root-cause analysis on the consolidation
+  model, in a fresh session with the read-only snapshot tools of a lane
+  review. It reads the failed sessions' bounded, sanitized records (state,
+  errors, classified outcome, and the end of the timeline and final reply),
+  opens snapshot files only to check a record, and returns a summary, a
+  root cause with a High, Medium, or Low confidence for every failed
+  subject, evidence, next steps, and the work that remains. Rhyolite
+  validates that report and renders the whole file as inert text.
+- The analysis never changes the review's outcome. It runs for at most 600
+  seconds, capped by the session timeout, gets the scans' one fresh
+  relaunch after a transient failure, and never sends a request to a model
+  that the provider declined for the repository; when it cannot run or
+  fails, the record-based parts are still written.
+- Declined and interrupted sessions are not analysed. `security-scans.json`
+  records the analysis as `LaneFailureAnalysis`, the repository errors name
+  the file, a failed repository's `failure-analysis.md` points to it, and
+  the plan shows the approval-bound `SecurityScans.LaneFailureAnalysis`.
+
 ### Provider refusals
 
 A model provider can decline a request (a content refusal), most often on
@@ -1335,6 +1364,11 @@ Each repository output directory creates:
   - `briefing-<n>/`, in cross-lane mode, one per round but the last: the
     briefing's request, `packet.txt`, `finding-ids.txt`, sanitized
     timeline, transcript, errors, and `review-state.json`.
+  - `lane-failure-analysis.md`, when a scan, iteration, lane review, or
+    briefing failed: see [Failed-lane analysis](#failed-lane-analysis). Its
+    session's request, `subjects.json`, validated `analysis.txt`, sanitized
+    timeline, transcript, errors, and `review-state.json` are under
+    `lane-failure-analysis/`.
   - `evidence/`: each completed scan report with its findings relabelled
     `A-1`, `B-2`, and so on (`A1-1`, `A2-1`, and so on with iterations),
     exactly as the consolidation review read it.

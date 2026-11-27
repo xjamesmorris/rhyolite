@@ -4528,7 +4528,10 @@ def _():
                if refused_scans else "")
             + ": " + ("; ".join(details) or "no scan detail was recorded") + ".",
             actions,
-            ["Inspect security-scans/scan-*/errors.txt, analysis-timeline.txt, and scan-state.json for the failed scans."])
+            (["Read security-scans/lane-failure-analysis.md: Rhyolite's record-based next steps and an advisory root-cause analysis of the failed scans."]
+             if isinstance(security_scans.get("LaneFailureAnalysis"), dict)
+             and security_scans["LaneFailureAnalysis"].get("Document") else [])
+            + ["Inspect security-scans/scan-*/errors.txt, analysis-timeline.txt, and scan-state.json for the failed scans."])
 
 
 @rule("security-consolidation")
