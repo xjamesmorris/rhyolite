@@ -1107,6 +1107,38 @@ evidence standard:
   request, the note, and the session records, and `security-scans.json`
   adds `Lane.Coaching` and a `Coaching` summary.
 
+Rhyolite also tracks which coaching seems to help, per model and
+configuration:
+
+- After a validated consolidation ledger, every iterative run writes
+  `security-scans/coaching-outcomes.json`: for each lane boundary, whether
+  the lane was coached, the techniques, and what its next iteration
+  produced. A next iteration is productive when the consolidation review
+  confirmed, merged, or refined at least one of its findings; rejected
+  findings are counted separately, so coaching that raises output only by
+  raising rejections shows up.
+- When the approved plan remembers preferences, as every launcher run does,
+  Rhyolite adds those outcomes as counts to a user-only learnings store,
+  `<launcher state>/coaching/learnings.json` (by default
+  `~/.local/state/rhyolite/launcher/coaching/learnings.json`), grouped by
+  harness, coached model, reasoning effort, context tier, and iteration
+  mode, and split by coaching outcome, technique, pessimism, and
+  cheerleader. It stores only fixed tokens, counts, and approved model IDs:
+  never repository names, paths, findings, or model-written text, and it is
+  never sent to a model. The plan discloses it as `Coaching.Learnings`.
+- `./rhyolite-summary --coaching-learnings --format text` reports the
+  store: coached against uncoached boundaries, and each technique against
+  the other coached boundaries, per group. A label of helpful or unhelpful
+  needs at least 10 boundaries on each side and a two-sided Fisher exact
+  test whose Holm-Bonferroni adjusted p-value, across the group's tests, is
+  below 0.05; otherwise it says insufficient data or no clear difference.
+  Boundaries are not randomized, and the boundaries of one run share a
+  repository, so treat a label as a hypothesis to test. Runs with
+  `--cheerleader-model none` supply the uncoached comparison. To start
+  over, move the store aside.
+- [docs/COACHING-EVIDENCE.md](docs/COACHING-EVIDENCE.md) records the
+  sources, the method, and significant learnings from live runs.
+
 ### Failed-lane analysis
 
 With two to six scans, when a scan, an iteration, a lane review, or a
@@ -1577,6 +1609,10 @@ guessed.
 root. HTML output escapes review content, has no scripts or remote assets, and
 uses a restrictive content-security policy. Markdown, text, and HTML place
 horizontal separators above and below the review table.
+
+`--coaching-learnings` reports the user-only lane coaching learnings store
+instead of review output, as JSON, Markdown, or text on stdout only; see
+[Lane coaching](#lane-coaching).
 
 ## Security and privacy
 

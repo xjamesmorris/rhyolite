@@ -704,6 +704,15 @@
   the request's rules, tools, evidence standard, or report contract. The
   per-lane coaching log holds only fixed tokens, counts, and approved model
   IDs, never model-written text.
+- The coaching learnings store persists across runs, outside any run output
+  folder, only when the approved plan remembers preferences. It lives in a
+  private folder of the launcher state, is written atomically under a
+  lock, accepts only schema-valid fixed tokens, counts, and approved model
+  IDs, is never changed when invalid, and is never read into any model
+  request, so repository content cannot travel through it into a later
+  review, and a local source's path and content never reach it. Its counts
+  do reveal which models and configurations the user ran, how often, and
+  how productive their iterations were.
 
 ### Provider refusals
 

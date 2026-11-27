@@ -593,6 +593,130 @@ if '"review_count": 3' not in text:
     raise SystemExit("bare Enter did not select the first discovered output root")
 PY
 
+# --coaching-learnings reports the user-only coaching learnings store: a
+# missing store is not an error, labels need ten boundaries on each side and
+# a two-sided Fisher exact test whose Holm-Bonferroni adjusted p-value
+# across the group's tests is below 0.05, and an invalid or insecure store
+# fails without a report. In the second group, the coaching test's raw
+# p-value is below 0.05 but its adjusted one is not.
+learnings_state="${FIXTURE_ROOT}/learnings state"
+learnings_store="${learnings_state}/rhyolite/launcher/coaching/learnings.json"
+XDG_STATE_HOME="${learnings_state}" "${SUMMARY}" --coaching-learnings \
+    > "${FIXTURE_ROOT}/learnings-missing.json" ||
+    fail 'A missing coaching learnings store failed the report.'
+XDG_STATE_HOME="${learnings_state}" "${SUMMARY}" --coaching-learnings \
+    --format text > "${FIXTURE_ROOT}/learnings-missing.txt"
+assert_contains "${FIXTURE_ROOT}/learnings-missing.txt" \
+    'No coaching learnings are recorded yet.' 'Missing coaching learnings text'
+mkdir -p -- "$(dirname -- "${learnings_store}")"
+chmod 700 -- "${learnings_state}" "${learnings_state}/rhyolite" \
+    "${learnings_state}/rhyolite/launcher" "$(dirname -- "${learnings_store}")"
+python3 - "${learnings_store}" <<'PY'
+import json
+import sys
+
+def counts(boundaries, productive, accepted, rejected):
+    return {"Boundaries": boundaries, "Productive": productive,
+            "Accepted": accepted, "Rejected": rejected}
+
+store = {
+    "Kind": "rhyolite-coaching-learnings", "Schema": 1,
+    "UpdatedAt": "2026-11-27T12:00:00Z", "RecordedRepositoryRuns": 7,
+    "Groups": [{
+        "Harness": "copilot", "LaneModel": "claude-opus-5.5",
+        "LaneReasoningEffort": "max", "ContextTier": "long_context",
+        "IterationMode": "per-lane",
+        "NotTriggered": counts(14, 9, 12, 1),
+        "Uncoached": counts(12, 2, 3, 1),
+        "Coached": counts(24, 17, 20, 2),
+        "Techniques": {"premise-check": counts(12, 12, 13, 0),
+                       "articulate-blocker": counts(12, 5, 7, 2),
+                       "isolate-behavior": counts(12, 8, 9, 1)},
+        "Pessimism": {"medium": counts(24, 17, 20, 2)},
+        "Cheerleaders": {"gpt-5.6-sol:max": counts(24, 17, 20, 2)},
+    }, {
+        "Harness": "claude", "LaneModel": "claude-fable-5.1",
+        "LaneReasoningEffort": "high", "ContextTier": "default",
+        "IterationMode": "cross-lane",
+        "NotTriggered": counts(0, 0, 0, 0),
+        "Uncoached": counts(12, 3, 3, 0),
+        "Coached": counts(20, 14, 15, 1),
+        "Techniques": {"precise-question": counts(10, 7, 8, 0)},
+        "Pessimism": {},
+        "Cheerleaders": {},
+    }],
+}
+with open(sys.argv[1], "w", encoding="utf-8") as stream:
+    json.dump(store, stream)
+PY
+chmod 600 -- "${learnings_store}"
+XDG_STATE_HOME="${learnings_state}" "${SUMMARY}" --coaching-learnings \
+    > "${FIXTURE_ROOT}/learnings.json" ||
+    fail 'A valid coaching learnings store failed the report.'
+python3 - "${FIXTURE_ROOT}/learnings-missing.json" "${FIXTURE_ROOT}/learnings.json" <<'PY'
+import json
+import sys
+
+missing, report = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:3])
+group = report["Groups"][0]
+techniques = {item["Technique"]: item for item in group["Techniques"]}
+assert missing["Status"] == "missing" and missing["Groups"] == [], missing
+assert report["Kind"] == "rhyolite-coaching-learnings-report", report
+assert report["Status"] == "valid" and report["RecordedRepositoryRuns"] == 7, report
+assert report["Method"]["MinimumBoundaries"] == 10, report["Method"]
+assert group["Coaching"]["Label"] == "helpful", group["Coaching"]
+assert group["Coaching"]["PValue"] == 0.0039, group["Coaching"]
+assert group["Coaching"]["AdjustedPValue"] == 0.0157, group["Coaching"]
+assert group["TestsInGroup"] == 4, group
+assert techniques["premise-check"]["Label"] == "helpful", techniques
+assert techniques["premise-check"]["PValue"] == 0.0046, techniques
+assert techniques["premise-check"]["AdjustedPValue"] == 0.0157, techniques
+assert techniques["premise-check"]["BaselineBoundaries"] == 12, techniques
+assert techniques["premise-check"]["BaselineProductive"] == 5, techniques
+assert techniques["articulate-blocker"]["Label"] == "unhelpful", techniques
+assert techniques["isolate-behavior"]["Label"] == "no clear difference", techniques
+assert techniques["isolate-behavior"]["AdjustedPValue"] == 1.0, techniques
+corrected = report["Groups"][1]
+assert corrected["TestsInGroup"] == 2, corrected
+assert corrected["Coaching"]["PValue"] == 0.0269, corrected["Coaching"]
+assert corrected["Coaching"]["AdjustedPValue"] == 0.0538, corrected["Coaching"]
+assert corrected["Coaching"]["Label"] == "no clear difference", corrected["Coaching"]
+assert report["Method"]["Correction"].startswith("Holm-Bonferroni"), report["Method"]
+PY
+XDG_STATE_HOME="${learnings_state}" "${SUMMARY}" --coaching-learnings \
+    --format md > "${FIXTURE_ROOT}/learnings.md"
+assert_contains "${FIXTURE_ROOT}/learnings.md" \
+    '## copilot | claude-opus-5.5 at max | long_context | per-lane' \
+    'Coaching learnings Markdown group heading'
+assert_contains "${FIXTURE_ROOT}/learnings.md" \
+    '  - premise-check: 12, 12 productive (100%) vs 12, 5 (42%): helpful (p=0.0046, Holm-adjusted 0.0157)' \
+    'Coaching learnings Markdown technique line'
+for learnings_rejected in html output-root; do
+    learnings_arguments=(--coaching-learnings --format html)
+    [[ "${learnings_rejected}" == html ]] ||
+        learnings_arguments=(--coaching-learnings --output-root "${OUTPUT_ROOT}")
+    if XDG_STATE_HOME="${learnings_state}" "${SUMMARY}" \
+        "${learnings_arguments[@]}" >/dev/null 2>"${FIXTURE_ROOT}/learnings-rejected.err"; then
+        fail "The coaching learnings report accepted ${learnings_rejected}."
+    fi
+done
+printf '%s\n' '{"Kind": "something else"}' > "${learnings_store}"
+if XDG_STATE_HOME="${learnings_state}" "${SUMMARY}" --coaching-learnings \
+    >/dev/null 2>"${FIXTURE_ROOT}/learnings-invalid.err"; then
+    fail 'An invalid coaching learnings store was reported.'
+fi
+assert_contains "${FIXTURE_ROOT}/learnings-invalid.err" \
+    'The coaching learnings store is invalid' 'Invalid coaching learnings store'
+rm -f -- "${learnings_store}"
+ln -s "${FIXTURE_ROOT}/learnings.json" "${learnings_store}"
+if XDG_STATE_HOME="${learnings_state}" "${SUMMARY}" --coaching-learnings \
+    >/dev/null 2>"${FIXTURE_ROOT}/learnings-link.err"; then
+    fail 'A symbolic-link coaching learnings store was reported.'
+fi
+assert_contains "${FIXTURE_ROOT}/learnings-link.err" \
+    'The coaching learnings store is not a private file of the current user.' \
+    'Symbolic-link coaching learnings store'
+
 expected_version="$(tr -d '\r\n' < "${ROOT}/VERSION")"
 root_version="$("${ROOT_SUMMARY}" --version)"
 [[ "${root_version}" == \

@@ -221,7 +221,9 @@ supported and must not drive new work.
   Rhyolite output root. Human-readable renderers bracket the review table with
   horizontal separators and omit confidence; canonical JSON retains it. The
   interactive directory picker treats bare Enter as the first displayed
-  candidate.
+  candidate. `--coaching-learnings` instead reports the user-only lane
+  coaching learnings store as JSON, Markdown, or text on stdout, validating
+  it with the schema block that the runner uses verbatim.
 - The launcher exports narrow trusted immediate-start and harness markers so
   the display-only `sessionStart` helper replaces the ordinary load line with
   the launcher plaque and the prompt hook suppresses launcher/internal
@@ -632,6 +634,22 @@ supported and must not drive new work.
   approved model IDs, and `security-scans.json` adds `Lane.Coaching` and
   `Coaching`. Both iteration prompts carry the standing psychological-safety
   paragraph and ask the lane to say under LIMITATIONS where it got stuck.
+  After a validated consolidation ledger, every iterative run writes
+  `security-scans/coaching-outcomes.json`, judging each boundary's next
+  iteration by the ledger (productive when at least one of its findings was
+  confirmed, merged, or refined; rejections counted separately). When the
+  approved plan remembers preferences (`Coaching.Learnings.Record`), the
+  runner adds those outcomes under a `flock` lock to the user-only store
+  `<launcher state>/coaching/learnings.json` (folder 0700, file 0600, no
+  symbolic links), as counts per harness, coached model, effort, context
+  tier, and iteration mode, split by coaching outcome, technique, pessimism,
+  and cheerleader; it never changes an invalid store and never sends the
+  store to a model. The runner and `rhyolite-summary` share the store's
+  schema as one verbatim block between the `BEGIN RHYOLITE COACHING
+  LEARNINGS SCHEMA V1` and `END` comment markers. Labels need at least 10
+  boundaries on each side and a two-sided Fisher exact test whose
+  Holm-Bonferroni adjusted p-value, across the coaching test and the
+  technique tests of the group, is below 0.05.
 - Scope 3 keeps direct model/effort/harness attribution direct-evidence-only.
   Heuristic model candidates are separate non-attribution about repository
   assets, never people. Prefer family-level identification, cite

@@ -1252,6 +1252,15 @@ for coaching_trigger in $(
         grep -Fq "\`${coaching_trigger}\`" "${coaching_prompt}" ||
         fail "The coaching signal ${coaching_trigger} is not explained to the coach."
 done
+# The runner that writes the coaching learnings store and the summary
+# utility that reports it validate the store with one identical schema block.
+coaching_schema_block() {
+    sed -n '/^# BEGIN RHYOLITE COACHING LEARNINGS SCHEMA V1$/,/^# END RHYOLITE COACHING LEARNINGS SCHEMA V1$/p' "$1"
+}
+[[ -n "$(coaching_schema_block "${RUNNER}")" &&
+    "$(coaching_schema_block "${RUNNER}")" ==         "$(coaching_schema_block "${RHYOLITE_SUMMARY}")" &&
+    "$(grep -c '^# BEGIN RHYOLITE COACHING LEARNINGS SCHEMA V1$' "${RUNNER}")" == 1 ]] ||
+    fail 'The coaching learnings schema block drifted between the runner and rhyolite-summary.'
 # Every later iteration's request explains the optional coaching note and
 # gives the lane the standing psychological-safety guidance.
 for coaching_iteration_prompt in "${SKILL_ROOT}/security-iteration-prompt.txt" \
@@ -18353,7 +18362,13 @@ const off = uncoached.SecurityScans.Iterations.Coaching;
 if (override?.Model !== "claude-opus-5.5" || override.ReasoningEffort !== "high" ||
     override.MaxSessions !== 4 ||
     JSON.stringify(off) !== JSON.stringify(
-      { Enabled: false, Triggers: triggers, SignalRecord: "coaching-log.jsonl" }) ||
+      { Enabled: false, Triggers: triggers, SignalRecord: "coaching-log.jsonl",
+        Learnings: coaching.Learnings }) ||
+    JSON.stringify(coaching.Learnings) !== JSON.stringify({
+      Outcomes: "coaching-outcomes.json", Record: false,
+      Basis: "remember-preferences",
+      Store: "launcher-state/coaching/learnings.json",
+      Contents: "counts-by-harness-model-effort-context-mode-coaching-technique-pessimism-and-cheerleader" }) ||
     coached.ApprovalHash === uncoached.ApprovalHash) {
   throw new Error(`unexpected coaching override: ${JSON.stringify([override, off])}`);
 }
@@ -18842,7 +18857,97 @@ if (summary.Coaching?.Enabled !== true || summary.Coaching.Boundaries !== 4 ||
     summary.Ledger.Status !== "Validated") {
   throw new Error(`unexpected coaching result: ${JSON.stringify(summary)}`);
 }
+const outcomes = JSON.parse(fs.readFileSync(path.join(scans, "coaching-outcomes.json"), "utf8"));
+const coached = outcomes.Boundaries.filter((item) => item.Lane === "B");
+const quiet = outcomes.Boundaries.filter((item) => item.Lane === "A");
+if (outcomes.Kind !== "rhyolite-coaching-outcomes" || outcomes.Schema !== 1 ||
+    outcomes.Harness !== "copilot" || outcomes.IterationMode !== "per-lane" ||
+    outcomes.CoachingEnabled !== true || outcomes.Boundaries.length !== 4 ||
+    coached.some((item) => item.Coaching !== "completed" ||
+      item.Next.Status !== "Completed" || item.Next.FindingCount !== 0 ||
+      item.Next.Accepted !== 0 || item.Next.Productive !== false) ||
+    quiet.some((item) => item.Coaching !== "not-triggered" ||
+      item.Next.FindingCount !== 1 || item.Next.Accepted !== 1 ||
+      item.Next.Productive !== true) ||
+    JSON.stringify(outcomes).includes("Mock coaching") ||
+    (fs.statSync(path.join(scans, "coaching-outcomes.json")).mode & 0o777) !== 0o600) {
+  throw new Error(`unexpected coaching outcomes: ${JSON.stringify(outcomes)}`);
+}
 JS
+
+# With remembered preferences, each iterative run adds its coaching outcomes,
+# as counts by harness, coached model, effort, context tier, and iteration
+# mode only, to the user-only coaching learnings store under the launcher
+# state; a second run adds to the same counts, and an invalid store is never
+# changed.
+security_coaching_state="${security_scan_root}/coaching-learnings-state"
+for security_coaching_learnings_case in coaching-learnings coaching-learnings-again; do
+    SECURITY_SCAN_CASE_SCANS=(
+        --security-scans 2 --scan-iterations 2
+        --cheerleader-model claude-fable-5.1:high
+    )
+    run_security_scan_case "${security_coaching_learnings_case}" \
+        MOCK_SCAN_EMPTY_MODEL=claude-opus-5.5 \
+        XDG_STATE_HOME="${security_coaching_state}" \
+        -- --remember-preferences
+    SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+    [[ "${SECURITY_SCAN_CASE_EXIT}" -eq 0 ]] &&
+        grep -Fq 'Coaching learnings: ' \
+            "${security_scan_root}/${security_coaching_learnings_case}/stdout" &&
+        grep -Fq '| coaching-learnings | 2 lane boundaries added to the coaching learnings store' \
+            "${security_scan_root}/${security_coaching_learnings_case}/stdout" ||
+        fail "The ${security_coaching_learnings_case} run did not record its coaching learnings."
+done
+security_coaching_store="${security_coaching_state}/rhyolite/launcher/coaching/learnings.json"
+[[ "$(stat -c '%a' -- "${security_coaching_store}")" == 600 &&
+    "$(stat -c '%a' -- "${security_coaching_state}/rhyolite/launcher/coaching")" == 700 ]] ||
+    fail 'The coaching learnings store is not private to the user.'
+node - "${security_coaching_store}" <<'JS'
+const fs = require("fs");
+const store = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const counts = (boundaries, productive, accepted) =>
+  JSON.stringify({ Accepted: accepted, Boundaries: boundaries, Productive: productive, Rejected: 0 });
+const lane = (model) => store.Groups.find((group) => group.LaneModel === model);
+const coached = lane("claude-opus-5.5");
+const quiet = lane("gpt-5.6-sol");
+if (store.Kind !== "rhyolite-coaching-learnings" || store.Schema !== 1 ||
+    store.RecordedRepositoryRuns !== 2 || store.Groups.length !== 2 ||
+    coached.Harness !== "copilot" || coached.LaneReasoningEffort !== "max" ||
+    coached.ContextTier !== "long_context" || coached.IterationMode !== "per-lane" ||
+    JSON.stringify(coached.Coached) !== counts(2, 0, 0) ||
+    JSON.stringify(coached.Uncoached) !== counts(0, 0, 0) ||
+    JSON.stringify(coached.Techniques["articulate-blocker"]) !== counts(2, 0, 0) ||
+    JSON.stringify(coached.Techniques["premise-check"]) !== counts(2, 0, 0) ||
+    JSON.stringify(coached.Pessimism.medium) !== counts(2, 0, 0) ||
+    JSON.stringify(coached.Cheerleaders["claude-fable-5.1:high"]) !== counts(2, 0, 0) ||
+    JSON.stringify(quiet.NotTriggered) !== counts(2, 2, 2) ||
+    JSON.stringify(quiet.Coached) !== counts(0, 0, 0) ||
+    /hello-world|octocat|Mock coaching|\/tmp|fixture/i.test(JSON.stringify(store))) {
+  throw new Error(`unexpected coaching learnings store: ${JSON.stringify(store)}`);
+}
+JS
+XDG_STATE_HOME="${security_coaching_state}" "${RHYOLITE_SUMMARY}" \
+    --coaching-learnings --format text \
+    >"${security_scan_root}/coaching-learnings-report.txt" &&
+    grep -Fxq 'copilot | claude-opus-5.5 at max | long_context | per-lane' \
+        "${security_scan_root}/coaching-learnings-report.txt" &&
+    grep -Fq 'Coaching: coached 2, 0 productive (0%, n/a of findings rejected); uncoached 0, 0 productive (n/a, n/a rejected): insufficient data (needs 10 on each side)' \
+        "${security_scan_root}/coaching-learnings-report.txt" ||
+    fail 'The coaching learnings report did not read the recorded store.'
+printf '%s\n' '{"Kind": "something else"}' > "${security_coaching_store}"
+security_coaching_invalid_digest="$(sha256sum -- "${security_coaching_store}")"
+SECURITY_SCAN_CASE_SCANS=(--security-scans 2 --scan-iterations 2)
+run_security_scan_case coaching-learnings-invalid \
+    MOCK_SCAN_EMPTY_MODEL=claude-opus-5.5 \
+    XDG_STATE_HOME="${security_coaching_state}" \
+    -- --remember-preferences
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+[[ "${SECURITY_SCAN_CASE_EXIT}" -eq 0 ]] &&
+    [[ "$(sha256sum -- "${security_coaching_store}")" == \
+        "${security_coaching_invalid_digest}" ]] &&
+    grep -Fq "Coaching learnings were not updated: The coaching learnings store is invalid (its top-level fields are not the schema's); it was not changed." \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/errors.txt" ||
+    fail 'An invalid coaching learnings store was changed or stopped the review.'
 
 # With coaching off, no coaching session runs, yet every lane still records
 # its coaching signals, so coached and uncoached iterations can be compared.

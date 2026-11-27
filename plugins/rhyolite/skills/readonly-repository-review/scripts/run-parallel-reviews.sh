@@ -2252,13 +2252,14 @@ security_coaching_json() {
     local inputs='own-lane-validated-reports-and-latest-packet'
 
     if ((SECURITY_COACHING_ENABLED == 0)); then
-        printf '{"Enabled":false,"Triggers":%s,"SignalRecord":"coaching-log.jsonl"}' \
-            "$(json_token_array "${SECURITY_COACHING_TRIGGERS}")"
+        printf '{"Enabled":false,"Triggers":%s,"SignalRecord":"coaching-log.jsonl","Learnings":%s}' \
+            "$(json_token_array "${SECURITY_COACHING_TRIGGERS}")" \
+            "$(security_coaching_learnings_json)"
         return 0
     fi
     [[ "${SECURITY_ITERATION_MODE}" != cross-lane ]] ||
         inputs='own-lane-validated-reports-and-shared-briefing'
-    printf '{"Enabled":true,"Protocol":"%s","NoteProtocol":"%s","Guide":"security-lane-cheerleader","Model":"%s","ReasoningEffort":"%s","ModelCatalogMembership":"%s","Tools":"read-only-snapshot","Inputs":"%s","Triggers":%s,"NotesPerLaneBoundary":1,"MaxSessions":%s,"RelaunchLimit":%s,"TimeoutSeconds":%s,"NoteCharacterLimit":%s,"EncouragementCharacterLimit":%s,"MaxTechniquesPerNote":%s,"Techniques":%s,"Delivery":"appended-to-the-lane-next-iteration-request","SignalRecord":"coaching-log.jsonl","OnFailure":"next-iteration-runs-without-a-note","OnRefusal":"refusal-policy-model-not-used-again-for-the-repository","Advisory":true}' \
+    printf '{"Enabled":true,"Protocol":"%s","NoteProtocol":"%s","Guide":"security-lane-cheerleader","Model":"%s","ReasoningEffort":"%s","ModelCatalogMembership":"%s","Tools":"read-only-snapshot","Inputs":"%s","Triggers":%s,"NotesPerLaneBoundary":1,"MaxSessions":%s,"RelaunchLimit":%s,"TimeoutSeconds":%s,"NoteCharacterLimit":%s,"EncouragementCharacterLimit":%s,"MaxTechniquesPerNote":%s,"Techniques":%s,"Delivery":"appended-to-the-lane-next-iteration-request","SignalRecord":"coaching-log.jsonl","OnFailure":"next-iteration-runs-without-a-note","OnRefusal":"refusal-policy-model-not-used-again-for-the-repository","Learnings":%s,"Advisory":true}' \
         "${SECURITY_COACHING_PROTOCOL}" \
         "${SECURITY_COACHING_NOTE_PROTOCOL}" \
         "$(json_escape "${CHEERLEADER_MODEL}")" \
@@ -2272,7 +2273,17 @@ security_coaching_json() {
         "${SECURITY_COACHING_NOTE_CHARACTER_LIMIT}" \
         "${SECURITY_COACHING_ENCOURAGEMENT_CHARACTER_LIMIT}" \
         "${SECURITY_COACHING_MAX_TECHNIQUES}" \
-        "$(json_token_array "${SECURITY_COACHING_TECHNIQUES}")"
+        "$(json_token_array "${SECURITY_COACHING_TECHNIQUES}")" \
+        "$(security_coaching_learnings_json)"
+}
+
+# After a validated consolidation ledger, every iterative run writes
+# security-scans/coaching-outcomes.json; when the approved plan remembers
+# preferences, the runner also adds the outcomes, as counts only, to the
+# user-only coaching learnings store under the launcher state.
+security_coaching_learnings_json() {
+    printf '{"Outcomes":"coaching-outcomes.json","Record":%s,"Basis":"remember-preferences","Store":"launcher-state/coaching/learnings.json","Contents":"counts-by-harness-model-effort-context-mode-coaching-technique-pessimism-and-cheerleader"}' \
+        "$(json_boolean "${REMEMBER_PREFERENCES}")"
 }
 
 # The approval-bound iteration policy. A lane is one scan and all of its
@@ -2499,6 +2510,13 @@ security_scans_text() {
     elif ((SECURITY_SCAN_ITERATIONS > 1)); then
         printf '  %-18s %s\n' 'Coaching:' \
             "off (--cheerleader-model none); the runner still records each scan's coaching signals"
+    fi
+    if ((SECURITY_SCAN_ITERATIONS > 1 && REMEMBER_PREFERENCES)); then
+        printf '  %-18s %s\n' 'Coaching learnings:' \
+            "this run's coaching outcomes are added, as counts by model and configuration only, to the user-only learnings store under the launcher state; rhyolite-summary --coaching-learnings reports them"
+    elif ((SECURITY_SCAN_ITERATIONS > 1)); then
+        printf '  %-18s %s\n' 'Coaching learnings:' \
+            "this run writes coaching-outcomes.json; the learnings store is updated only when preferences are remembered"
     fi
     printf '  %-18s %s\n' 'Failure analysis:' \
         "when a scan, iteration, lane review, or briefing fails, one advisory session on ${CONSOLIDATION_MODEL} at ${CONSOLIDATION_REASONING_EFFORT}, with read-only snapshot tools and at most $(security_lane_failure_timeout_seconds) seconds, analyses the runner's sanitized failure records; it never changes the outcome"
@@ -9247,6 +9265,351 @@ security_lane_coach() {
     fi
     security_lane_record_coaching "${after}" "${outcome}" \
         2>> "${lane_directory}/errors.txt" || true
+    return 0
+}
+
+# Coaching outcomes and learnings: what each lane boundary's next iteration
+# produced, judged by the validated consolidation ledger, written per run to
+# security-scans/coaching-outcomes.json, and, when the approved plan
+# remembers preferences, added as counts to the user-only coaching learnings
+# store under the launcher state, so effective coaching techniques can be
+# compared per model and configuration across runs. Only fixed tokens,
+# counts, and approved model IDs are recorded: never repository names,
+# paths, findings, or model-written text.
+#   write_security_coaching_outcomes <ledger-json> <output>
+write_security_coaching_outcomes() {
+    python3 - "${SECURITY_SCANS_DIRECTORY}" "$1" "$2" \
+        "${SECURITY_SCAN_COUNT}" "${SECURITY_SCAN_ITERATIONS}" \
+        "${SECURITY_ITERATION_MODE}" "${HARNESS}" "${CONTEXT_TIER}" \
+        "${SECURITY_COACHING_ENABLED}" <<'PY'
+import json
+import os
+import sys
+
+(directory, ledger_path, output_path, count, iterations, mode, harness,
+ context, enabled) = sys.argv[1:10]
+count, iterations = int(count), int(iterations)
+ACCEPTED = ("confirmed", "merged", "refined")
+RECORD_KEYS = ("Lane", "AfterIteration", "NextIteration", "Mode", "Triggers",
+               "LatestFindingCount", "LaneFindingCount", "LaneState",
+               "ReportRequest", "Compactions", "Coaching", "Techniques",
+               "Pessimism", "LaneModel", "LaneReasoningEffort",
+               "CheerleaderModel", "CheerleaderReasoningEffort")
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as stream:
+            value = json.load(stream)
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+ledger = load(ledger_path) or {}
+classes = {}
+for entry in ledger.get("Entries", []):
+    if isinstance(entry, dict) and isinstance(entry.get("Id"), str):
+        classes[entry["Id"]] = str(entry.get("Classification", ""))
+boundaries = []
+for slug in "abcdef"[:count]:
+    lane = os.path.join(directory, f"scan-{slug}")
+    try:
+        with open(os.path.join(lane, "coaching-log.jsonl"), encoding="utf-8") as stream:
+            lines = stream.read().splitlines()
+    except OSError:
+        continue
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        after = record.get("AfterIteration")
+        if not isinstance(after, int) or not 1 <= after < iterations:
+            continue
+        following = after + 1
+        state = load(os.path.join(lane, f"iteration-{following}", "scan-state.json")) or {}
+        status = state.get("Status") if isinstance(state.get("Status"), str) else "NotRun"
+        prefix = f"{slug.upper()}{following}-"
+        identifiers = [key for key in classes if key.startswith(prefix)]
+        accepted = sum(1 for key in identifiers if classes[key] in ACCEPTED)
+        rejected = sum(1 for key in identifiers if classes[key] == "rejected")
+        entry = {key: record.get(key) for key in RECORD_KEYS}
+        entry["Next"] = {
+            "Iteration": following,
+            "Status": status,
+            "FindingCount": state.get("FindingCount", 0)
+            if status == "Completed" and isinstance(state.get("FindingCount"), int) else 0,
+            "Accepted": accepted,
+            "Rejected": rejected,
+            "Productive": status == "Completed" and accepted > 0,
+        }
+        boundaries.append(entry)
+outcomes = {
+    "Kind": "rhyolite-coaching-outcomes",
+    "Schema": 1,
+    "Harness": harness,
+    "ContextTier": context,
+    "IterationMode": mode,
+    "CoachingEnabled": enabled == "1",
+    "Outcome": "productive when the consolidation ledger confirmed, merged, or refined at least one finding of the next iteration",
+    "Boundaries": boundaries,
+}
+with open(output_path, "w", encoding="utf-8") as stream:
+    json.dump(outcomes, stream, indent=2)
+    stream.write("\n")
+os.chmod(output_path, 0o600)
+PY
+}
+
+# Add this repository's coaching outcomes to the user-only coaching
+# learnings store when the approved plan remembers preferences. The store
+# lives in a 0700 folder under the launcher state and holds only counts per
+# harness, coached model, reasoning effort, context tier, and iteration
+# mode, split by coaching outcome, technique, pessimism, and cheerleader. An
+# invalid store is never changed. Prints the number of boundaries added.
+#   record_security_coaching_learnings <outcomes-json>
+record_security_coaching_learnings() {
+    local outcomes="$1"
+    local launcher_home anchor store_directory store lock
+
+    launcher_home="$(rhyolite_launcher_home)"
+    anchor="$(rhyolite_preference_anchor "${launcher_home}")"
+    store_directory="${launcher_home%/}/coaching"
+    rhyolite_prepare_secure_user_directory "${anchor}" "${store_directory}" &&
+        chmod 700 -- "${launcher_home}" "${store_directory}" &&
+        rhyolite_secure_user_path "${anchor}" "${store_directory}" || {
+        printf '%s\n' 'The coaching learnings folder is not a private folder of the current user.'
+        return 1
+    }
+    store="${store_directory}/learnings.json"
+    lock="${store_directory}/learnings.lock"
+    [[ ! -L "${lock}" && ! -L "${store}" ]] || {
+        printf '%s\n' 'The coaching learnings store or its lock is a symbolic link.'
+        return 1
+    }
+    (
+        umask 077
+        exec 9>> "${lock}" || exit 1
+        flock -w 60 9 || {
+            printf '%s\n' 'The coaching learnings store stayed locked for 60 seconds.'
+            exit 1
+        }
+        python3 - "${store}" "${outcomes}" \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'PY'
+import json
+import os
+import re
+import sys
+
+store_path, outcomes_path, now = sys.argv[1:4]
+
+# BEGIN RHYOLITE COACHING LEARNINGS SCHEMA V1
+LEARNINGS_KIND = "rhyolite-coaching-learnings"
+LEARNINGS_SCHEMA = 1
+LEARNINGS_MAX_GROUPS = 500
+LEARNINGS_MAX_KEYS = 64
+LEARNINGS_MAX_BYTES = 1048576
+LEARNINGS_STATS = ("Boundaries", "Productive", "Accepted", "Rejected")
+LEARNINGS_LEVELS = ("low", "medium", "high")
+LEARNINGS_EFFORTS = ("high", "xhigh", "max")
+LEARNINGS_CONTEXTS = ("default", "long_context")
+LEARNINGS_MODES = ("per-lane", "cross-lane")
+LEARNINGS_TOP = ("Kind", "Schema", "UpdatedAt", "RecordedRepositoryRuns",
+                 "Groups")
+LEARNINGS_GROUP = ("Harness", "LaneModel", "LaneReasoningEffort",
+                   "ContextTier", "IterationMode", "NotTriggered",
+                   "Uncoached", "Coached", "Techniques", "Pessimism",
+                   "Cheerleaders")
+LEARNINGS_TOKEN = re.compile(r"[a-z][a-z0-9-]{0,40}")
+LEARNINGS_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+LEARNINGS_HARNESS = re.compile(r"[a-z][a-z0-9-]{0,31}")
+LEARNINGS_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+
+
+def learnings_counts():
+    return {key: 0 for key in LEARNINGS_STATS}
+
+
+def learnings_counts_valid(value):
+    return (isinstance(value, dict) and set(value) == set(LEARNINGS_STATS)
+            and all(type(value[key]) is int and value[key] >= 0
+                    for key in LEARNINGS_STATS)
+            and value["Productive"] <= value["Boundaries"])
+
+
+def learnings_spec_valid(value):
+    if not isinstance(value, str):
+        return False
+    model, _, effort = value.rpartition(":")
+    return bool(LEARNINGS_MODEL.fullmatch(model)) and effort in LEARNINGS_EFFORTS
+
+
+def learnings_configuration(harness, model, effort, context, mode):
+    """The group key of one configuration, or None when any part is not a
+    fixed token or an approved model ID."""
+    if (isinstance(harness, str) and LEARNINGS_HARNESS.fullmatch(harness)
+            and isinstance(model, str) and LEARNINGS_MODEL.fullmatch(model)
+            and effort in LEARNINGS_EFFORTS and context in LEARNINGS_CONTEXTS
+            and mode in LEARNINGS_MODES):
+        return (harness, model, effort, context, mode)
+    return None
+
+
+def learnings_problem(store):
+    """Describe the first schema problem of a learnings store, or ''."""
+    if not isinstance(store, dict) or tuple(sorted(store)) != tuple(sorted(LEARNINGS_TOP)):
+        return "its top-level fields are not the schema's"
+    if store["Kind"] != LEARNINGS_KIND or store["Schema"] != LEARNINGS_SCHEMA:
+        return "its kind or schema is not rhyolite-coaching-learnings schema 1"
+    if not isinstance(store["UpdatedAt"], str) or not LEARNINGS_TIME.fullmatch(store["UpdatedAt"]):
+        return "its UpdatedAt is not a UTC time"
+    if type(store["RecordedRepositoryRuns"]) is not int or store["RecordedRepositoryRuns"] < 0:
+        return "its RecordedRepositoryRuns is not a count"
+    groups = store["Groups"]
+    if not isinstance(groups, list) or len(groups) > LEARNINGS_MAX_GROUPS:
+        return "its Groups is not a list within the limit"
+    seen = set()
+    for group in groups:
+        if not isinstance(group, dict) or tuple(sorted(group)) != tuple(sorted(LEARNINGS_GROUP)):
+            return "a group's fields are not the schema's"
+        key = learnings_configuration(
+            group["Harness"], group["LaneModel"], group["LaneReasoningEffort"],
+            group["ContextTier"], group["IterationMode"])
+        if key is None or key in seen:
+            return "a group's configuration is invalid or repeated"
+        seen.add(key)
+        if not all(learnings_counts_valid(group[name])
+                   for name in ("NotTriggered", "Uncoached", "Coached")):
+            return "a group's counts are invalid"
+        for name, valid_key in (
+                ("Techniques", lambda value: isinstance(value, str)
+                 and bool(LEARNINGS_TOKEN.fullmatch(value))),
+                ("Pessimism", lambda value: value in LEARNINGS_LEVELS),
+                ("Cheerleaders", learnings_spec_valid)):
+            table = group[name]
+            if (not isinstance(table, dict) or len(table) > LEARNINGS_MAX_KEYS
+                    or not all(valid_key(item) and learnings_counts_valid(counts)
+                               for item, counts in table.items())):
+                return f"a group's {name} table is invalid"
+    return ""
+# END RHYOLITE COACHING LEARNINGS SCHEMA V1
+
+if os.path.lexists(store_path):
+    if (os.path.islink(store_path) or not os.path.isfile(store_path)
+            or os.path.getsize(store_path) > LEARNINGS_MAX_BYTES):
+        print("The coaching learnings store is not a regular file within its size limit; it was not changed.")
+        sys.exit(1)
+    try:
+        with open(store_path, encoding="utf-8") as stream:
+            store = json.load(stream)
+    except (OSError, UnicodeError, ValueError):
+        store = None
+    problem = learnings_problem(store)
+    if problem:
+        print(f"The coaching learnings store is invalid ({problem}); it was not changed.")
+        sys.exit(1)
+else:
+    store = {"Kind": LEARNINGS_KIND, "Schema": LEARNINGS_SCHEMA,
+             "UpdatedAt": now, "RecordedRepositoryRuns": 0, "Groups": []}
+with open(outcomes_path, encoding="utf-8") as stream:
+    outcomes = json.load(stream)
+groups = {}
+for group in store["Groups"]:
+    groups[learnings_configuration(
+        group["Harness"], group["LaneModel"], group["LaneReasoningEffort"],
+        group["ContextTier"], group["IterationMode"])] = group
+BUCKETS = {"not-triggered": "NotTriggered", "completed": "Coached",
+           "disabled": "Uncoached", "failed": "Uncoached",
+           "declined": "Uncoached", "not-prepared": "Uncoached"}
+added = 0
+for boundary in outcomes.get("Boundaries", []):
+    following = boundary.get("Next") or {}
+    bucket = BUCKETS.get(boundary.get("Coaching"))
+    if following.get("Status") != "Completed" or bucket is None:
+        continue
+    key = learnings_configuration(
+        outcomes.get("Harness"), boundary.get("LaneModel"),
+        boundary.get("LaneReasoningEffort"), outcomes.get("ContextTier"),
+        outcomes.get("IterationMode"))
+    if key is None:
+        continue
+    group = groups.get(key)
+    if group is None:
+        group = dict(zip(("Harness", "LaneModel", "LaneReasoningEffort",
+                          "ContextTier", "IterationMode"), key))
+        group.update(NotTriggered=learnings_counts(), Uncoached=learnings_counts(),
+                     Coached=learnings_counts(), Techniques={}, Pessimism={},
+                     Cheerleaders={})
+        groups[key] = group
+    accepted = following.get("Accepted") if type(following.get("Accepted")) is int else 0
+    rejected = following.get("Rejected") if type(following.get("Rejected")) is int else 0
+
+    def add(counts):
+        counts["Boundaries"] += 1
+        counts["Productive"] += 1 if accepted > 0 else 0
+        counts["Accepted"] += max(accepted, 0)
+        counts["Rejected"] += max(rejected, 0)
+
+    add(group[bucket])
+    if bucket == "Coached":
+        for technique in boundary.get("Techniques") or []:
+            if isinstance(technique, str) and LEARNINGS_TOKEN.fullmatch(technique):
+                add(group["Techniques"].setdefault(technique, learnings_counts()))
+        if boundary.get("Pessimism") in LEARNINGS_LEVELS:
+            add(group["Pessimism"].setdefault(boundary["Pessimism"], learnings_counts()))
+        cheerleader = (f"{boundary.get('CheerleaderModel')}:"
+                       f"{boundary.get('CheerleaderReasoningEffort')}")
+        if learnings_spec_valid(cheerleader):
+            add(group["Cheerleaders"].setdefault(cheerleader, learnings_counts()))
+    added += 1
+if added:
+    store["Groups"] = [groups[key] for key in sorted(groups)]
+    store["RecordedRepositoryRuns"] += 1
+    store["UpdatedAt"] = now
+    problem = learnings_problem(store)
+    if problem:
+        print(f"The updated coaching learnings store would be invalid ({problem}); it was not changed.")
+        sys.exit(1)
+    temporary = f"{store_path}.tmp.{os.getpid()}"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        json.dump(store, stream, indent=2, sort_keys=True)
+        stream.write("\n")
+    os.replace(temporary, store_path)
+print(added)
+PY
+    )
+}
+
+# After a validated consolidation ledger of an iterative run, write
+# security-scans/coaching-outcomes.json and, when the approved plan
+# remembers preferences, add those outcomes to the coaching learnings store.
+# Learnings are advisory: a problem is recorded in the repository errors and
+# never changes the review's outcome.
+record_security_coaching_outcomes() {
+    local outcomes="${SECURITY_SCANS_DIRECTORY}/coaching-outcomes.json"
+    local result
+
+    ((SECURITY_SCAN_ITERATIONS > 1)) || return 0
+    if ! write_security_coaching_outcomes \
+        "${SECURITY_SCANS_DIRECTORY}/consolidation-ledger.json" \
+        "${outcomes}" 2>> "${error_path}"; then
+        printf '%s\n' 'The coaching outcomes of this run could not be written; coaching learnings were not updated.' \
+            >> "${error_path}"
+        return 0
+    fi
+    ((REMEMBER_PREFERENCES)) || return 0
+    if result="$(record_security_coaching_learnings "${outcomes}" 2>> "${error_path}")" &&
+        [[ "${result}" =~ ^[0-9]+$ ]]; then
+        review_progress "${slug}" 'coaching-learnings' \
+            "${result} lane boundaries added to the coaching learnings store"
+    else
+        printf 'Coaching learnings were not updated: %s\n' \
+            "${result:-the learnings store could not be updated}" >> "${error_path}"
+    fi
     return 0
 }
 
@@ -17575,6 +17938,9 @@ EOF
             "$([[ "${SECURITY_LEDGER_STATUS}" == Validated ]] &&
                 printf '%s' "${SECURITY_SCANS_DIRECTORY}/consolidation-ledger.json")" \
             "${SECURITY_LEDGER_REQUEST}" "${SECURITY_LEDGER_DIAGNOSTIC}" || true
+        if [[ "${SECURITY_LEDGER_STATUS}" == Validated ]]; then
+            record_security_coaching_outcomes || true
+        fi
     elif ((SECURITY_SCAN_COUNT > 1)) &&
         [[ "${SECURITY_LEDGER_STATUS}" == Pending ]]; then
         SECURITY_LEDGER_STATUS='NotReached'

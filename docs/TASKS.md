@@ -7,7 +7,7 @@ and their priorities. It records work state only:
 still report bugs and request features through the routes in
 [SUPPORT.md](../SUPPORT.md).
 
-**Last updated:** 2026-11-24
+**Last updated:** 2026-11-27
 
 ## Priorities
 
@@ -29,6 +29,7 @@ Status values:
 
 | ID | Priority | Status | Task |
 | --- | --- | --- | --- |
+| T29 | P1 | Verify | Observe the new security scan lane features live |
 | T25 | P2 | Verify | Observe a reused-scan review and a scan report request live |
 | T26 | P2 | Needs triage | Check Claude Code's managed settings before a review |
 | T28 | P2 | Open | Keep orchestrators from forging local-review consent |
@@ -37,6 +38,31 @@ Status values:
 | T11 | P3 | Deferred | Deferred review and platform features |
 
 ## Tasks
+
+### T29 (P1, Verify): Observe the new security scan lane features live
+
+- **Problem:** Numbered model pickers, the mechanical model override, up to
+  six scan lanes with duplicate warnings and a concurrency limit, per-lane
+  and cross-lane iterations, the failed-lane analysis, iterative scan
+  reuse, lane coaching, and coaching learnings are verified with mocked
+  harnesses only.
+- **Next step:** with Copilot CLI and with Claude Code, approve a review
+  with `--security-scans 3 --scan-iterations 3`, once per iteration mode,
+  and confirm each lane's iterations and lane reviews or briefings, any
+  coaching note under `security-scans/scan-<x>/coaching-<n>/`,
+  `coaching-log.jsonl`, `coaching-outcomes.json`, and
+  `./rhyolite-summary --coaching-learnings --format text`. Force one lane
+  failure, for example with an unavailable scan model and
+  `--allow-unlisted-model`, and read
+  `security-scans/lane-failure-analysis.md`. Run once with six scans and
+  `--scan-concurrency 2`, once with `--mechanical-model`, and once with
+  `--reuse-scans` and the folder of an iterative run. Record significant
+  coaching observations in
+  [COACHING-EVIDENCE.md](COACHING-EVIDENCE.md).
+- **Done when:** each feature has a recorded live run ID with Copilot CLI
+  and Claude Code, or a recorded reason why it cannot be observed, and every
+  defect found is tracked.
+- **Source:** the scan lane, iteration, and coaching work of November 2026.
 
 ### T25 (P2, Verify): Observe a reused-scan review and a scan report request live
 

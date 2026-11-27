@@ -30,6 +30,18 @@
   where it got stuck. Because notes shape later iterations, `--reuse-scans`
   now reuses later iterations only when the earlier run's lane coaching
   matches the plan's.
+- Coaching learnings: every iterative run with a validated consolidation
+  ledger writes `security-scans/coaching-outcomes.json`, which judges each
+  lane boundary's next iteration by the ledger. When the plan remembers
+  preferences, Rhyolite adds those outcomes, as counts per harness, coached
+  model, effort, context tier, and iteration mode, split by coaching
+  outcome, technique, pessimism, and cheerleader, to a user-only learnings
+  store under the launcher state (`Coaching.Learnings`).
+  `rhyolite-summary --coaching-learnings` reports it, labelling coaching or
+  a technique helpful or unhelpful for a model only with at least 10
+  boundaries on each side and a two-sided Fisher exact test whose
+  Holm-Bonferroni adjusted p-value across the group's tests is below 0.05.
+  `docs/COACHING-EVIDENCE.md` records the sources, method, and learnings.
 - `--reuse-scans` now works with iterative scans. A reused scan imports its
   earlier report as its first iteration; with per-lane iterations it also
   imports the contiguous later iterations and lane review packets of the
