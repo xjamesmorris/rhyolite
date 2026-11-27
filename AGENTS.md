@@ -169,7 +169,12 @@ supported and must not drive new work.
   repeats a model already selected or requested for a later scan, and
   `--model default` and `--reasoning-effort default` do the same for the
   review runtime. With Copilot, every additional scan or consolidation model
-  gets the same pre-launch model check. `--min-successful-scans
+  gets the same pre-launch model check. `--mechanical-model
+  MODEL[:EFFORT]|default` names the approval-bound model for mechanical
+  worker phases, currently the report-repair confidence edit; guided setup
+  never asks for it, preferences do not remember it, a Copilot model that was
+  not already checked gets the same pre-launch check, and the launcher passes
+  it as `MechanicalModel=`. `--min-successful-scans
   1|2|3|default`, `--commit <full-sha>`, and `--reuse-scans <run output
   folder>` add `MinimumSuccessfulScans=`, `Commit=`, and `ReuseScans=` to the
   setup block; `--commit` and `--reuse-scans` require exactly one
@@ -508,6 +513,12 @@ supported and must not drive new work.
 - Report finalization allows one fresh, tool-less confidence-edit attempt,
   bounded to at most 300 seconds and capped by the session timeout, disclosed
   as approval-bound `ReportRepairPolicy`.
+  The repair child runs on the approval-bound `MechanicalWorker` model: the
+  model writing the report, unless the user explicitly selected
+  `--mechanical-model MODEL[:EFFORT]`, whose effort is never below `high`.
+  The runner never chooses or downgrades it automatically, and a declined or
+  failed mechanical model fails that one attempt without falling back to
+  another model.
   The repair child receives only the sanitized candidate, exact diagnostic,
   scope, and fixed edit protocol, never a snapshot, research evidence, MCP,
   prior session, or filesystem/network tools. The runner validates the exact
@@ -682,7 +693,7 @@ supported and must not drive new work.
   `Change scope` as a shortcut into editing `Scope`.
 - Plan-only output includes `ApprovalHash`, `Model`,
   `ModelCatalogMembership`, `RememberPreferences`, `ResearchTransport`,
-  `SecurityScans`, and `RefusalPolicy`.
+  `MechanicalWorker`, `SecurityScans`, and `RefusalPolicy`.
   Preserve approved settings,
   pass the hash unchanged to execution with `--expected-plan-hash`, and never
   execute without a valid hash.

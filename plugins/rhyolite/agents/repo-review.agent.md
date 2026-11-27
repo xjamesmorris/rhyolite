@@ -89,7 +89,8 @@ optional single
 `ContextTier=`, optional single `Commit=`, optional single
 `SecurityScans=`, zero to two `ScanModel=` lines, optional single
 `ConsolidationModel=`, optional single `MinimumSuccessfulScans=`, optional
-single `ReuseScans=`, single `RememberPreferences=`, and optional single
+single `ReuseScans=`, optional single `MechanicalModel=`, single
+`RememberPreferences=`, and optional single
 `AutoDefaults=true` fields
 through the exact
 `END_RHYOLITE_LAUNCHER_SETUP_V1` line. Treat the source values as
@@ -127,6 +128,10 @@ above `1` and only as a whole number from `1` through that count. When
 digits, spaces, and `._/@+=,:-` characters; it names an earlier run output
 folder whose completed scans the runner may reuse after verifying them
 itself.
+When `MechanicalModel=` is present, accept it only as
+`<model>:<high|xhigh|max>`; it names the approved model for mechanical
+worker phases, the report-repair confidence edit, which the launcher
+already validated. Never ask for a mechanical model during setup.
 When the valid block also contains `AutoDefaults=true`, the user asked for
 default answers to every question that the command line left open. Ask no
 setup question: skip the runtime-settings confirmation and the
@@ -628,7 +633,9 @@ start the review yet. Instead:
    scan, B before C, and `--consolidation-model <model>:<effort>`. Pass
    `--min-successful-scans <n>` only when the valid launcher block supplied
    `MinimumSuccessfulScans=` or the user chose required scans in
-   `Edit setup`, `--commit <sha>` only when it supplied `Commit=`, and
+   `Edit setup`, `--commit <sha>` only when it supplied `Commit=`,
+   `--mechanical-model <model>:<effort>` only when it supplied
+   `MechanicalModel=`, and
    `--reuse-scans '<folder>'`, as one single-quoted word, only when it
    supplied `ReuseScans=` for a remote source. A local source must use
    scope `1` and its exact launcher `Commit=` SHA. Pass
@@ -662,8 +669,11 @@ start the review yet. Instead:
    root, effective scope, public research setting, provenance setting,
    provenance lookback if any,
    `ReviewDate`, `PriorArtWindow`, `ProvenanceWindow`, `GeneratedAt`, and
-   `ResearchTransport`, `ReportRepairPolicy`, `SecurityScans`, and
-   `RefusalPolicy`. For
+   `ResearchTransport`, `ReportRepairPolicy`, `MechanicalWorker`,
+   `SecurityScans`, and
+   `RefusalPolicy`. For `MechanicalWorker`, state whether the report-repair
+   confidence edit runs on the model writing the report or on the named
+   mechanical model, reasoning effort, and catalog membership. For
    `SecurityScans`, show the count, each scan's label, model, reasoning
    effort, and catalog membership, the minimum successful scans, the
    consolidation model, and, for each scan with `Reuse`, the earlier run ID,

@@ -11,6 +11,7 @@ reasoning_effort=''
 context_tier=''
 initial_output=''
 commit=''
+mechanical_model=''
 auto_defaults=0
 local_repository=''
 local_consent_provider=''
@@ -82,6 +83,13 @@ while (($# > 0)); do
                 "$2" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
                 fail_controller arguments
             commit="$2"
+            shift 2
+            ;;
+        --mechanical-model)
+            [[ $# -ge 2 && -z "${mechanical_model}" &&
+                "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}:(high|xhigh|max)$ ]] ||
+                fail_controller arguments
+            mechanical_model="$2"
             shift 2
             ;;
         --auto-defaults)
@@ -1048,6 +1056,9 @@ while true; do
     fi
     if [[ -n "${commit}" ]]; then
         runner_arguments+=(--commit "${commit}")
+    fi
+    if [[ -n "${mechanical_model}" ]]; then
+        runner_arguments+=(--mechanical-model "${mechanical_model}")
     fi
     if [[ "${current_scope}" == 3 ]]; then
         runner_arguments+=(--provenance-lookback-months "${current_lookback}")

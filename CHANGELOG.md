@@ -4,6 +4,18 @@
 
 ### Added
 
+- `--mechanical-model MODEL[:EFFORT]` names the model for mechanical work,
+  the tool-less confidence edit that repairs a report's confidence
+  formatting, for example a faster model than the one writing the report.
+  The launcher, the direct runner, and the Codex controller accept it; the
+  effort is never below `high`, and a model without `:EFFORT` uses the
+  review effort. The effective plan shows it as the approval-bound
+  `MechanicalWorker` and binds it into the approval hash; without the option,
+  the edit keeps running on the model writing the report. With Copilot the
+  launcher checks a new mechanical model before starting, like scan models.
+  Guided setup never asks for it and preferences do not remember it. A
+  declined or failed mechanical model fails the one repair attempt like any
+  other repair failure, without falling back to another model.
 - Rhyolite can now review an explicitly selected local Git repository when
   a public source cannot be fetched. Run
   `./rhyolite --repo-path /absolute/path/to/repository` from an interactive

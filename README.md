@@ -773,7 +773,14 @@ latest known stage. For current progress, use exact `/rhyolite:status`; bare
 If a complete report has an eligible malformed confidence field, finalization
 may make one fresh, tool-less report-repair attempt, bounded to at most 300 seconds
 and capped by the session timeout,
-under the already-approved model, effort, and context. The child returns only
+under the already-approved model, effort, and context. That model is the
+approval-bound `MechanicalWorker`: by default the model writing the report,
+or the model and effort that you name with the launcher's or the direct
+runner's `--mechanical-model MODEL[:EFFORT]` option, for example a faster
+model for this mechanical edit. The effort is never below `high`, guided
+setup never asks for it, and preferences do not remember it. A declined or
+failed mechanical model fails the one attempt like any other repair
+failure; Rhyolite never falls back to another model. The child returns only
 an exact edit descriptor. The runner preserves the original confidence detail,
 uses its lowest explicitly stated level, and changes no other report bytes.
 Research is not rerun. The unchanged strict validator checks the candidate
@@ -1243,8 +1250,9 @@ installed runner during guided setup.
 
 The additive `ReportRepair` object is consistent across repository state,
 manifest entries, run-state repositories, handoffs, and the HTML index. The
-fixed `ReportRepairPolicy`, including `DeterministicNormalizations`, is
-disclosed by the effective plan and included in its approval hash.
+fixed `ReportRepairPolicy`, including `DeterministicNormalizations`, and the
+`MechanicalWorker` model that runs the confidence edit are disclosed by the
+effective plan and included in its approval hash.
 
 The approval-bound `WorkerRecoveryPolicy` adds bounded same-session recovery
 for the Copilot, Claude Code, and Codex harnesses. When a report is missing, cut off

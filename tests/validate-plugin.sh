@@ -921,6 +921,21 @@ grep -Fq 'as a numbered list (`1.` through `N.`, in the returned order)' \
     grep -Fq 'that is only a number N selects the Nth listed' \
         "${PLUGIN_ROOT}/claude/agents/repo-review.md" ||
     fail 'Claude Code agent does not number the model catalog.'
+# The trusted launcher's mechanical model reaches the runner unchanged.
+for mechanical_surface in \
+    "${AGENT}" "${SKILL}" "${PLUGIN_ROOT}/claude/agents/repo-review.md"; do
+    grep -Fq '`--mechanical-model <model>:<effort>` only when it supplied' \
+        "${mechanical_surface}" &&
+        grep -Fq '`MechanicalWorker`' "${mechanical_surface}" ||
+        fail "${mechanical_surface}: the mechanical model contract is incomplete."
+done
+for mechanical_block_surface in \
+    "${AGENT}" "${PLUGIN_ROOT}/claude/agents/repo-review.md"; do
+    grep -Fq 'optional single `MechanicalModel=`' "${mechanical_block_surface}" &&
+        grep -Fq 'Never ask for a mechanical model during setup.' \
+            "${mechanical_block_surface}" ||
+        fail "${mechanical_block_surface}: the launcher mechanical model field is not accepted."
+done
 # Native fleet mode is retired: no orchestrator surface asks about it, shows
 # it, accepts it from the launcher block, or passes it to the runner.
 for retired_fleet_surface in \
@@ -6493,6 +6508,7 @@ function assertCommonPlan(
     "GeneratedAt",
     "Harness",
     "MaxRepositories",
+    "MechanicalWorker",
     "Model",
     "ModelCatalogMembership",
     "OpenHtmlPolicy",
@@ -11088,6 +11104,7 @@ assertKeys(reviewPlan, [
   "GeneratedAt",
   "Harness",
   "MaxRepositories",
+  "MechanicalWorker",
   "Model",
   "ModelCatalogMembership",
   "OpenHtmlPolicy",
@@ -14789,6 +14806,11 @@ for repair_scope in 1 2 3; do
     if [[ "${repair_scope}" != "1" ]]; then
         repair_success_arguments+=(--research-cookies off)
     fi
+    # Scope 2 also proves that an approved mechanical model runs the
+    # confidence edit while the review worker keeps the review model.
+    if [[ "${repair_scope}" == "2" ]]; then
+        repair_success_arguments+=(--mechanical-model claude-opus-5.5:high)
+    fi
     if ! MOCK_MALFORMED_CONFIDENCE=1 \
         MOCK_LOG="${repair_success_log}" \
         MOCK_GIT_LOG="${mock_git_log}" \
@@ -14811,6 +14833,24 @@ for repair_scope in 1 2 3; do
     fi
     [[ ! -s "${repair_success_stderr}" ]] ||
         fail "Scope ${repair_scope} bounded report repair wrote unexpected stderr."
+    if [[ "${repair_scope}" == "2" ]]; then
+        awk '
+            previous == "--model" { model = $0 }
+            previous == "--reasoning-effort" { effort = $0 }
+            { previous = $0 }
+            END { exit(model == "claude-opus-5.5" && effort == "high" ? 0 : 1) }
+        ' "${repair_success_log}.report-repair" ||
+            fail 'Scope 2 report repair did not run on the approved mechanical model.'
+        awk '
+            previous == "--model" { model = $0 }
+            { previous = $0 }
+            END { exit(model == "gpt-5.6-sol" ? 0 : 1) }
+        ' "${repair_success_log}.rhyolite-repo-review-worker" ||
+            fail 'The mechanical model changed the review worker model.'
+        grep -Fq 'confidence edit runs on the approved mechanical model claude-opus-5.5 at high' \
+            "${repair_success_stdout}" ||
+            fail 'Report repair did not report the approved mechanical model.'
+    fi
     repair_success_run="$(
         find "${repair_success_output}" -mindepth 1 -maxdepth 1 -type d |
             head -n 1
@@ -14851,12 +14891,13 @@ PY
         "${repair_scope}" \
         "${production_repair_confidence}" \
         "${repair_success_mode}" \
-        "${repair_success_host_cache}" <<'JS'
+        "${repair_success_host_cache}" \
+        "$([[ "${repair_scope}" == 2 ]] && printf '%s' claude-opus-5.5:high)" <<'JS'
 const fs = require("fs");
 const path = require("path");
 
-const [run, mockLogPath, scopeText, originalValue, replyMode, hostCache] =
-  process.argv.slice(2);
+const [run, mockLogPath, scopeText, originalValue, replyMode, hostCache,
+  mechanicalSpec] = process.argv.slice(2);
 const scope = Number.parseInt(scopeText, 10);
 const repository = path.join(run, "github--octocat--hello-world");
 const repairDirectory = path.join(repository, "report-repair");
@@ -15081,6 +15122,13 @@ if (countExactLine(mockLog, "AGENT=rhyolite:repo-review-worker") !== 1 ||
       (scope === 1 ? 0 : 1)) {
   throw new Error("successful repair used the wrong worker count");
 }
+// An approved mechanical model replaces only the repair model and effort.
+const [mechanicalModel, mechanicalEffort] = (mechanicalSpec || "").split(":");
+const expectedRepairValue = {
+  "--model": mechanicalModel || argumentValue(reviewArguments, "--model"),
+  "--reasoning-effort":
+    mechanicalEffort || argumentValue(reviewArguments, "--reasoning-effort"),
+};
 for (const flag of [
   "--model",
   "--reasoning-effort",
@@ -15088,7 +15136,7 @@ for (const flag of [
   "--secret-env-vars",
 ]) {
   if (argumentValue(repairArguments, flag) !==
-      argumentValue(reviewArguments, flag)) {
+      (expectedRepairValue[flag] ?? argumentValue(reviewArguments, flag))) {
     throw new Error(`repair changed approved ${flag}`);
   }
 }
@@ -17486,6 +17534,98 @@ if [[ -n "${orphan_survivor}" ]]; then
     fail "A SIGKILL of the runner left review worker process ${orphan_survivor} running."
 fi
 
+
+# Mechanical worker model: an explicit, approval-bound override for the
+# tool-less report-repair confidence edit. The default keeps the model that
+# writes the report.
+mechanical_root="${fixture_dir}/mechanical-worker"
+mkdir -p -- "${mechanical_root}"
+mechanical_plan() {
+    PATH="${mock_bin}:${PATH}" "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World --scope 1 \
+        --plan-only --non-interactive \
+        --output-root "${mechanical_root}/output" "$@"
+}
+mechanical_plan > "${mechanical_root}/default.json" ||
+    fail 'Default mechanical worker plan failed.'
+mechanical_plan --mechanical-model claude-opus-5.5:high \
+    > "${mechanical_root}/override.json" ||
+    fail 'Mechanical model override plan failed.'
+mechanical_plan --mechanical-model claude-fable-5.1 \
+    > "${mechanical_root}/inherited.json" ||
+    fail 'Mechanical model without an effort failed to plan.'
+mechanical_plan --mechanical-model default \
+    > "${mechanical_root}/keyword.json" ||
+    fail 'Mechanical model default keyword failed to plan.'
+node - "${mechanical_root}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const read = (name) =>
+  JSON.parse(fs.readFileSync(path.join(process.argv[2], name), "utf8"));
+const base = read("default.json");
+const override = read("override.json");
+const inherited = read("inherited.json");
+const keyword = read("keyword.json");
+const expectEqual = (actual, expected, label) => {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error(`${label}: ${JSON.stringify(actual)}`);
+  }
+};
+const reportWriter = {
+  Mode: "report-writer",
+  Phases: ["report-repair"],
+  Model: null,
+  ReasoningEffort: null,
+  ModelCatalogMembership: null,
+};
+expectEqual(base.MechanicalWorker, reportWriter, "default mechanical worker");
+expectEqual(keyword.MechanicalWorker, reportWriter, "mechanical default keyword");
+expectEqual(override.MechanicalWorker, {
+  Mode: "override",
+  Phases: ["report-repair"],
+  Model: "claude-opus-5.5",
+  ReasoningEffort: "high",
+  ModelCatalogMembership: "listed",
+}, "mechanical model override");
+expectEqual(inherited.MechanicalWorker.ReasoningEffort,
+  inherited.ReasoningEffort, "mechanical effort without a suffix");
+if (override.ApprovalHash === base.ApprovalHash ||
+    keyword.ApprovalHash !== base.ApprovalHash) {
+  throw new Error("the mechanical model is not bound to plan approval");
+}
+if (override.Model !== base.Model ||
+    override.ReasoningEffort !== base.ReasoningEffort) {
+  throw new Error("the mechanical model changed the review model");
+}
+JS
+expect_mechanical_rejection() {
+    local name="$1"
+    local summary="$2"
+    shift 2
+    local stderr_path="${mechanical_root}/${name}.stderr"
+    local status=0
+
+    mechanical_plan "$@" >/dev/null 2>"${stderr_path}" || status=$?
+    [[ "${status}" -eq 2 ]] &&
+        grep -Fq 'Stage: mechanical worker validation' "${stderr_path}" &&
+        grep -Fq -- "${summary}" "${stderr_path}" ||
+        fail "Mechanical model case ${name} was not rejected with: ${summary}"
+}
+expect_mechanical_rejection low-effort \
+    'The mechanical model specification is invalid.' \
+    --mechanical-model claude-opus-5.5:low
+expect_mechanical_rejection empty-effort \
+    'The mechanical model specification is invalid.' \
+    --mechanical-model claude-opus-5.5:
+expect_mechanical_rejection unlisted \
+    'The mechanical model is not available.' \
+    --mechanical-model example-unlisted-model:high
+mechanical_plan --mechanical-model example-unlisted-model:high \
+    --allow-unlisted-model > "${mechanical_root}/unlisted.json" ||
+    fail 'An unlisted mechanical model was rejected with --allow-unlisted-model.'
+[[ "$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).MechanicalWorker.ModelCatalogMembership' \
+    "${mechanical_root}/unlisted.json")" == unlisted ]] ||
+    fail 'An unlisted mechanical model did not bind its catalog membership.'
 
 # Multi-model security scans: up to three isolated security-only scans run
 # in parallel with an identical request, then the consolidation worker writes

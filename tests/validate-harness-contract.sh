@@ -7550,6 +7550,36 @@ run_scan_launcher launcher-scan-unlisted "${launcher_scan_state}" \
 assert_scan_launcher_rejected launcher-scan-unlisted \
     'The model for security scan B is not available.'
 
+# The mechanical model is command-line only. The launcher checks a model it
+# has not already checked before Copilot starts and passes the approved
+# MODEL:EFFORT in the trusted setup block.
+run_scan_launcher launcher-mechanical "${launcher_scan_state}" \
+    --security-scans 1 --mechanical-model claude-opus-5.5:high
+assert_scan_launcher_block launcher-mechanical \
+    'gpt-5.6-sol:max claude-opus-5.5:high ' \
+    SecurityScans=1 \
+    MechanicalModel=claude-opus-5.5:high
+assert_contains "${launcher_scan_stderr}" \
+    'Mechanical model: claude-opus-5.5:high (report repair).' \
+    'Launcher mechanical model summary'
+run_scan_launcher launcher-mechanical-effort "${launcher_scan_state}" \
+    --security-scans 1 --mechanical-model gpt-5.6-sol
+assert_scan_launcher_block launcher-mechanical-effort 'gpt-5.6-sol:max ' \
+    SecurityScans=1 \
+    MechanicalModel=gpt-5.6-sol:max
+run_scan_launcher launcher-mechanical-default "${launcher_scan_state}" \
+    --security-scans 1 --mechanical-model default
+assert_scan_launcher_block launcher-mechanical-default 'gpt-5.6-sol:max ' \
+    SecurityScans=1
+run_scan_launcher launcher-mechanical-low-effort "${launcher_scan_state}" \
+    --mechanical-model claude-opus-5.5:low
+assert_scan_launcher_rejected launcher-mechanical-low-effort \
+    'The requested mechanical model is invalid.'
+run_scan_launcher launcher-mechanical-unlisted "${launcher_scan_state}" \
+    --mechanical-model example-unlisted-model:high
+assert_scan_launcher_rejected launcher-mechanical-unlisted \
+    'The mechanical model is not available.'
+
 # The launcher passes an approved quorum, an exact commit, and an earlier run
 # output folder whose completed scans the runner may reuse; the commit is
 # lowercased and the folder resolved to its canonical absolute path.

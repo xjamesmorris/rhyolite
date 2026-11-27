@@ -1521,6 +1521,29 @@ for call in calls:
 '
 assert_not_contains "${fixture_root}/codex-controller-auto.terminal" \
     'Output location' 'Codex --auto-defaults setup questions'
+codex_controller_case mechanical "$(codex_steps 'Select action: ' 1)" \
+    --auto-defaults --mechanical-model gpt-5.6-sol:high ||
+    fail 'Codex guided controller failed with a mechanical model.'
+codex_controller_expect mechanical '
+assert len(calls) == 2
+for call in calls:
+    assert value(call, "--mechanical-model") == "gpt-5.6-sol:high"
+'
+if "${codex_controller_plugin}/scripts/run-codex-guided-review.sh" \
+    --plugin-root "${codex_controller_plugin}" \
+    --working-directory "${codex_controller_work}" \
+    --session-directory "${fixture_root}/codex-controller-defaults-session" \
+    --model gpt-5.6-sol \
+    --reasoning-effort max \
+    --context long_context \
+    --repo https://github.com/octocat/Hello-World \
+    --mechanical-model gpt-5.6-sol \
+    < /dev/null > /dev/null 2> "${fixture_root}/codex-controller-mechanical-spec.stderr"; then
+    fail 'Codex guided controller accepted a mechanical model without an effort.'
+fi
+assert_contains "${fixture_root}/codex-controller-mechanical-spec.stderr" \
+    'Codex guided review controller failed: arguments' \
+    'Codex controller mechanical model validation'
 if "${codex_controller_plugin}/scripts/run-codex-guided-review.sh" \
     --plugin-root "${codex_controller_plugin}" \
     --working-directory "${codex_controller_work}" \

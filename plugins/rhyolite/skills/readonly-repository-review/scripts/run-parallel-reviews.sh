@@ -78,6 +78,13 @@ declare -a SECURITY_SCAN_MEMBERSHIPS=()
 CONSOLIDATION_MODEL=""
 CONSOLIDATION_REASONING_EFFORT=""
 CONSOLIDATION_MODEL_CATALOG_MEMBERSHIP=""
+# Mechanical worker phases, currently the tool-less report-repair confidence
+# edit, run on the model writing the report unless the approved plan names an
+# explicit mechanical model.
+MECHANICAL_MODEL_SPEC=""
+MECHANICAL_MODEL=""
+MECHANICAL_REASONING_EFFORT=""
+MECHANICAL_MODEL_CATALOG_MEMBERSHIP=""
 MIN_SUCCESSFUL_SCANS=1
 SECURITY_SCAN_PROTOCOL='RHYOLITE_SECURITY_SCAN_V1'
 SECURITY_CONSOLIDATION_PROTOCOL='RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1'
@@ -219,6 +226,10 @@ Options:
   --consolidation-model MODEL[:EFFORT]|default
                                    Model that consolidates the scans and writes
                                    the canonical report (default: --model)
+  --mechanical-model MODEL[:EFFORT]|default
+                                   Model for mechanical worker phases, the
+                                   tool-less report-repair confidence edit
+                                   (default: the model writing the report)
   --min-successful-scans N|default Scans that must succeed before consolidation
                                    (default: 2 of 3 scans, otherwise every scan)
   --reuse-scans RUN_FOLDER         Reuse the validated reports of completed
@@ -1813,6 +1824,8 @@ write_approval_hash_material() {
     fi
     printf 'ReportRepairPolicy=%s\n' \
         "$(approval_hash_string "$(report_repair_policy_json)")"
+    printf 'MechanicalWorker=%s\n' \
+        "$(approval_hash_string "$(mechanical_worker_json)")"
     printf 'WorkerRecoveryPolicy=%s\n' \
         "$(approval_hash_string "$(worker_recovery_policy_json)")"
     printf 'SecurityScans=%s\n' \
@@ -1861,6 +1874,27 @@ compute_approval_hash() {
 report_repair_policy_json() {
     printf '{"Mode":"isolated-confidence-edit","ProtocolVersion":1,"AttemptLimit":%s,"TimeoutSeconds":%s,"DeterministicNormalizations":["markdown-table-rows","confidence-level-delimiters","wrapped-field-labels"]}' \
         "${REPORT_REPAIR_ATTEMPT_LIMIT}" "${REPORT_REPAIR_TIMEOUT_SECONDS}"
+}
+
+mechanical_worker_json() {
+    if [[ -n "${MECHANICAL_MODEL}" ]]; then
+        printf '{"Mode":"override","Phases":["report-repair"],"Model":"%s","ReasoningEffort":"%s","ModelCatalogMembership":"%s"}' \
+            "$(json_escape "${MECHANICAL_MODEL}")" \
+            "$(json_escape "${MECHANICAL_REASONING_EFFORT}")" \
+            "$(json_escape "${MECHANICAL_MODEL_CATALOG_MEMBERSHIP}")"
+    else
+        printf '{"Mode":"report-writer","Phases":["report-repair"],"Model":null,"ReasoningEffort":null,"ModelCatalogMembership":null}'
+    fi
+}
+
+mechanical_worker_text() {
+    if [[ -n "${MECHANICAL_MODEL}" ]]; then
+        printf '%s at %s for report repair (catalog %s)' \
+            "${MECHANICAL_MODEL}" "${MECHANICAL_REASONING_EFFORT}" \
+            "${MECHANICAL_MODEL_CATALOG_MEMBERSHIP}"
+    else
+        printf 'the model writing the report, for report repair'
+    fi
 }
 
 worker_recovery_policy_json() {
@@ -2429,6 +2463,7 @@ write_review_plan_json() {
   "ProvenanceWindow": $(provenance_window_json '  '),
 $(snapshot_transport_json_member '  ')  "ResearchTransport": $(research_transport_json '  '),
   "ReportRepairPolicy": $(report_repair_policy_json),
+  "MechanicalWorker": $(mechanical_worker_json),
   "WorkerRecoveryPolicy": $(worker_recovery_policy_json),
   "SecurityScans": $(security_scans_json),
   "RefusalPolicy": $(refusal_policy_json),
@@ -2530,6 +2565,7 @@ write_review_plan_text() {
     printf '%-20s %s minutes\n' 'Session timeout:' "${SESSION_TIMEOUT_MINUTES}"
     printf '%-20s %s\n' 'Report repair:' \
         "model-free Markdown table conversion; ${REPORT_REPAIR_ATTEMPT_LIMIT} isolated, tool-less confidence edit; ${REPORT_REPAIR_TIMEOUT_SECONDS}s maximum; no research rerun"
+    printf '%-20s %s\n' 'Mechanical model:' "$(mechanical_worker_text)"
     printf '%-20s %s\n' 'Worker recovery:' "$(worker_recovery_policy_text)"
     security_scans_text
     refusal_policy_text
@@ -2747,6 +2783,11 @@ while (($# > 0)); do
         --consolidation-model)
             require_value "$1" "${2-}"
             CONSOLIDATION_MODEL_SPEC="$2"
+            shift 2
+            ;;
+        --mechanical-model)
+            require_value "$1" "${2-}"
+            MECHANICAL_MODEL_SPEC="$2"
             shift 2
             ;;
         --min-successful-scans)
@@ -3254,11 +3295,23 @@ security_scan_usage_error() {
     exit 2
 }
 
+mechanical_model_usage_error() {
+    print_runner_error \
+        "$1" \
+        'mechanical worker validation' \
+        "Harness ${HARNESS}" \
+        "$2" \
+        'Review planning and execution did not start.' \
+        "$3"
+    exit 2
+}
+
 # Resolve one MODEL[:EFFORT] security-scan or consolidation specification
 # against the harness catalog and the --allow-unlisted-model rule.
 resolve_security_model_spec() {
     local spec="$1"
     local role="$2"
+    local usage_error="${3:-security_scan_usage_error}"
     local spec_model="${spec%%:*}"
     local spec_effort=''
     local validation_status
@@ -3266,7 +3319,7 @@ resolve_security_model_spec() {
     if [[ "${spec}" == *:* ]]; then
         spec_effort="${spec#*:}"
         [[ -n "${spec_effort}" ]] ||
-            security_scan_usage_error \
+            "${usage_error}" \
                 "The ${role} model specification has an empty reasoning effort." \
                 "Specification: ${spec}" \
                 'Use MODEL, MODEL:EFFORT with high, xhigh, or max, or default.'
@@ -3282,7 +3335,7 @@ resolve_security_model_spec() {
             ((ALLOW_UNLISTED_MODEL)); then
             RESOLVED_SECURITY_MEMBERSHIP='unlisted'
         else
-            security_scan_usage_error \
+            "${usage_error}" \
                 "The ${role} model is not available." \
                 "${RHYOLITE_HARNESS_ERROR_DETAIL:-The ${role} model was not present in the harness model catalog.}" \
                 'Select a listed model ID, or pass --allow-unlisted-model so the harness verifies this exact ID when the review runs, then retry.'
@@ -3290,7 +3343,7 @@ resolve_security_model_spec() {
     fi
     rhyolite_harness_invoke harness_validate_reasoning_effort \
         "${RESOLVED_SECURITY_EFFORT}" >/dev/null 2>&1 ||
-        security_scan_usage_error \
+        "${usage_error}" \
             "The ${role} reasoning effort is unsupported." \
             "${RHYOLITE_HARNESS_ERROR_DETAIL:-The selected harness rejected the reasoning effort.}" \
             'Select high, xhigh, or max and retry.'
@@ -3731,6 +3784,19 @@ if ((SECURITY_SCAN_COUNT > 1)); then
         CONSOLIDATION_REASONING_EFFORT="${RESOLVED_SECURITY_EFFORT}"
         CONSOLIDATION_MODEL_CATALOG_MEMBERSHIP="${RESOLVED_SECURITY_MEMBERSHIP}"
     fi
+fi
+if [[ -n "${MECHANICAL_MODEL_SPEC}" &&
+    "${MECHANICAL_MODEL_SPEC}" != default ]]; then
+    rhyolite_valid_security_scan_model_spec "${MECHANICAL_MODEL_SPEC}" ||
+        mechanical_model_usage_error \
+            'The mechanical model specification is invalid.' \
+            "--mechanical-model ${MECHANICAL_MODEL_SPEC}" \
+            'Use MODEL, MODEL:EFFORT with high, xhigh, or max, or default.'
+    resolve_security_model_spec \
+        "${MECHANICAL_MODEL_SPEC}" 'mechanical' mechanical_model_usage_error
+    MECHANICAL_MODEL="${RESOLVED_SECURITY_MODEL}"
+    MECHANICAL_REASONING_EFFORT="${RESOLVED_SECURITY_EFFORT}"
+    MECHANICAL_MODEL_CATALOG_MEMBERSHIP="${RESOLVED_SECURITY_MEMBERSHIP}"
 fi
 case "${MIN_SUCCESSFUL_SCANS_INPUT}" in
     ''|default)
@@ -8876,6 +8942,14 @@ run_report_repair() {
 
     REPORT_REPAIR_STATUS='Running'
     REPORT_REPAIR_ATTEMPT_COUNT=1
+    # The approved mechanical model, when the plan names one, runs the
+    # confidence edit. The live monitor, argv, and normalizer all read these
+    # names, so shadowing them binds every check to the model that runs.
+    local MODEL="${MODEL}" REASONING_EFFORT="${REASONING_EFFORT}"
+    if [[ -n "${MECHANICAL_MODEL}" ]]; then
+        MODEL="${MECHANICAL_MODEL}"
+        REASONING_EFFORT="${MECHANICAL_REASONING_EFFORT}"
+    fi
     REPORT_REPAIR_EDIT_PATH="${REPORT_REPAIR_DIRECTORY}/attempt-1-edit.json"
     REPORT_REPAIR_CANDIDATE_PATH="${REPORT_REPAIR_DIRECTORY}/attempt-1-candidate.txt"
     REPORT_REPAIR_TIMELINE_PATH="${REPORT_REPAIR_DIRECTORY}/attempt-1-timeline.txt"
@@ -8898,6 +8972,10 @@ run_report_repair() {
     write_report_repair_state
     review_progress "${slug}" 'report repair' \
         'validation failed; isolated tool-less confidence edit attempt 1/1; research is not rerun'
+    if [[ -n "${MECHANICAL_MODEL}" ]]; then
+        review_progress "${slug}" 'report repair' \
+            "confidence edit runs on the approved mechanical model ${MODEL} at ${REASONING_EFFORT}"
+    fi
 
     if ! {
         report_repair_workdir="$(
@@ -14529,6 +14607,7 @@ fi
   "ProvenanceWindow": $(provenance_window_json '  '),
 $(snapshot_transport_json_member '  ')  "ResearchTransport": $(research_transport_json '  '),
   "ReportRepairPolicy": $(report_repair_policy_json),
+  "MechanicalWorker": $(mechanical_worker_json),
   "WorkerRecoveryPolicy": $(worker_recovery_policy_json),
   "SecurityScans": $(security_scans_json),
   "RefusalPolicy": $(refusal_policy_json),

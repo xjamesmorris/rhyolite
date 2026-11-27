@@ -768,7 +768,9 @@ Before invoking the runner:
     `--consolidation-model <model>:<effort>`. Pass
     `--min-successful-scans <n>` only when the valid launcher block supplied
     `MinimumSuccessfulScans=` or the user chose required scans in
-    `Edit setup`, `--commit <sha>` only when it supplied `Commit=`, and
+    `Edit setup`, `--commit <sha>` only when it supplied `Commit=`,
+    `--mechanical-model <model>:<effort>` only when it supplied
+    `MechanicalModel=`, and
     `--reuse-scans '<folder>'`, as one single-quoted word, only when it
     supplied `ReuseScans=` for a remote source. For an affirmed local
     source, instead of `--repo`, pass exactly
@@ -796,7 +798,10 @@ Before invoking the runner:
     effective scope,
     public-research/provenance settings, provenance lookback if any,
     `ReviewDate`, `PriorArtWindow`, `ProvenanceWindow`, `GeneratedAt`,
-    `ResearchTransport`, `ReportRepairPolicy`, and `SecurityScans`. For
+    `ResearchTransport`, `ReportRepairPolicy`, `MechanicalWorker`, and
+    `SecurityScans`. For `MechanicalWorker`, state whether the report-repair
+    confidence edit runs on the model writing the report or on the named
+    mechanical model, reasoning effort, and catalog membership. For
     `SecurityScans`, show every scan's label, model, reasoning effort, and
     catalog membership, the minimum successful scans, the consolidation
     model, the same-session report request (`ScanReportRecovery`), and, for

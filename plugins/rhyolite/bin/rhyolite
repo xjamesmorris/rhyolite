@@ -681,6 +681,9 @@ build_launcher_setup_block() {
             printf 'ReuseScans=%s\n' "${LAUNCHER_REUSE_SCANS}"
         fi
     fi
+    if [[ -n "${LAUNCHER_MECHANICAL_SPEC}" ]]; then
+        printf 'MechanicalModel=%s\n' "${LAUNCHER_MECHANICAL_SPEC}"
+    fi
     if ((LAUNCHER_AUTO_DEFAULTS)); then
         printf 'AutoDefaults=true\n'
     fi
@@ -1036,6 +1039,7 @@ LAUNCHER_CONSOLIDATION_SPEC=''
 LAUNCHER_MIN_SUCCESSFUL_SCANS=''
 LAUNCHER_REUSE_SCANS=''
 LAUNCHER_COMMIT=''
+LAUNCHER_MECHANICAL_SPEC=''
 LAUNCHER_LOCAL_PATH=''
 LAUNCHER_LOCAL_CONSENT_PROVIDER=''
 LAUNCHER_LOCAL_CONSENT_RECORD=''
@@ -1274,6 +1278,7 @@ Usage:
            [--security-scans 1|2|3|default]
            [--scan-model MODEL[:EFFORT]|default]...
            [--consolidation-model MODEL[:EFFORT]|default]
+           [--mechanical-model MODEL[:EFFORT]|default]
            [--min-successful-scans 1|2|3|default]
            [--reuse-scans RUN_FOLDER] [--commit SHA]
            [--auto-defaults] [--yolo]
@@ -1327,6 +1332,11 @@ Options:
                       Model that consolidates the scans and writes the
                       report; default uses the remembered choice, or the
                       review model.
+  --mechanical-model SPEC
+                      Model for mechanical work, the tool-less confidence
+                      edit that repairs a report's confidence formatting,
+                      as MODEL or MODEL:EFFORT (high at least); default
+                      uses the model writing the report. Not remembered.
   --min-successful-scans N
                       Scans that must succeed before consolidation; default
                       requires 2 of 3 scans, otherwise every scan.
@@ -1385,6 +1395,7 @@ main() {
     local effort_use_default=0
     local security_scans_input=''
     local consolidation_model_input=''
+    local mechanical_model_input=''
     local min_successful_scans_input=''
     local commit_input=''
     local reuse_scans_input=''
@@ -1714,6 +1725,19 @@ main() {
                         'Use a safe model ID, optionally followed by :high, :xhigh, or :max, or default.' \
                         2
                 consolidation_model_input="$2"
+                shift 2
+                ;;
+            --mechanical-model)
+                [ "$#" -ge 2 ] &&
+                    { [[ "$2" == default ]] ||
+                        rhyolite_valid_security_scan_model_spec "$2"; } ||
+                    fail \
+                        'launcher argument validation' \
+                        'The requested mechanical model is invalid.' \
+                        '--mechanical-model requires MODEL, MODEL:EFFORT, or default.' \
+                        'Use a safe model ID, optionally followed by :high, :xhigh, or :max, or default.' \
+                        2
+                mechanical_model_input="$2"
                 shift 2
                 ;;
             --min-successful-scans)
@@ -2566,6 +2590,46 @@ main() {
         fi
     fi
 
+    # The mechanical model is an advanced, command-line-only choice: setup
+    # never asks for it and --auto-defaults keeps the default.
+    LAUNCHER_MECHANICAL_SPEC=''
+    if [[ -n "${mechanical_model_input}" &&
+        "${mechanical_model_input}" != default ]]; then
+        launcher_scan_spec_accepted \
+            "${mechanical_model_input}" "${allow_unlisted_model}" ||
+            fail \
+                'launcher model validation' \
+                'The mechanical model is not available.' \
+                "${RHYOLITE_HARNESS_ERROR_DETAIL:-The selected model was not present in the ${LAUNCHER_HARNESS_DISPLAY} model catalog.}" \
+                "Pass --mechanical-model with one of the IDs shown by ${LAUNCHER_MODEL_IDS_HINT}, or default." \
+                2
+        LAUNCHER_MECHANICAL_SPEC="$(
+            launcher_scan_spec_with_effort \
+                "${mechanical_model_input}" "${reasoning_effort}"
+        )"
+        if [[ "${harness}" == copilot &&
+            "${LAUNCHER_MECHANICAL_SPEC}" != "${model}:${reasoning_effort}" &&
+            " ${LAUNCHER_SCAN_SPECS[*]} ${LAUNCHER_CONSOLIDATION_SPEC} " != \
+                *" ${LAUNCHER_MECHANICAL_SPEC} "* ]]; then
+            LAUNCHER_ACCESS_MODEL="${LAUNCHER_MECHANICAL_SPEC%%:*}"
+            LAUNCHER_ACCESS_EFFORT="${LAUNCHER_MECHANICAL_SPEC#*:}"
+            model_access_status=0
+            ensure_copilot_model_access \
+                "${copilot_path}" \
+                "${context_tier}" \
+                "${is_interactive}" \
+                "${allow_unlisted_model}" \
+                "${session_dir}" || model_access_status=$?
+            if ((model_access_status == 3)); then
+                printf '%s\n' 'Rhyolite did not start Copilot.' >&2
+                return 0
+            fi
+            LAUNCHER_MECHANICAL_SPEC="${LAUNCHER_ACCESS_MODEL}:${LAUNCHER_ACCESS_EFFORT}"
+        fi
+        printf 'Mechanical model: %s (report repair).\n' \
+            "${LAUNCHER_MECHANICAL_SPEC}" >&2
+    fi
+
     if [[ -n "${LAUNCHER_LOCAL_PATH}" ]]; then
         local -a local_plan_arguments=(
             --harness "${harness}"
@@ -2734,6 +2798,9 @@ print(source["LocalIdentity"])
         fi
         if [[ -n "${LAUNCHER_COMMIT}" ]]; then
             codex_arguments+=(--commit "${LAUNCHER_COMMIT}")
+        fi
+        if [[ -n "${LAUNCHER_MECHANICAL_SPEC}" ]]; then
+            codex_arguments+=(--mechanical-model "${LAUNCHER_MECHANICAL_SPEC}")
         fi
         if ((LAUNCHER_AUTO_DEFAULTS)); then
             codex_arguments+=(--auto-defaults)
