@@ -68,17 +68,25 @@ Status values:
 
 - **Problem:** Run `20261027-000751-3702922ead504995` verified live that a
   compacted scan keeps its report contract: scan C was compacted and still
-  returned a valid report. `--reuse-scans` and the same-session scan report
-  request are verified with mocked harnesses only; that run did not need the
-  report request, and a report request cannot be forced on demand.
+  returned a valid report. `--reuse-scans` is verified with mocked harnesses
+  only. Run `20261127-195157-3e1deb442a4fc79d` made the first live scan
+  report request, for scan C's third iteration, and Copilot CLI 1.0.118-2
+  refused that continuation before any model call with `No such agent`. The
+  Copilot adapter now resumes without `--model`, which a live probe
+  verified, but a completed live report request has not been observed, and
+  a report request cannot be forced on demand.
 - **Next step:** approve a plan with `--reuse-scans` and the folder of a
   failed or interrupted multi-scan run, and confirm that only the missing
   scans ran. In later multi-scan reviews, check `ReportRequest` in each
-  `scan-state.json` and record any value other than `NotNeeded`.
+  `scan-state.json`, including each iteration's
+  `scan-<x>/iteration-<n>/scan-state.json`, and record any value other than
+  `NotNeeded`. With Copilot CLI, also confirm that any same-session
+  continuation, such as a ledger request or paged report delivery, completed.
 - **Done when:** a live reused-scan review completes with the reused
-  reports' digests verified, and a live scan report request is recorded or
-  the project records that none has occurred.
-- **Source:** [RUN-FAILURE-INCIDENT-2026-10-26.md](RUN-FAILURE-INCIDENT-2026-10-26.md).
+  reports' digests verified, and a live scan report request completes or
+  the project records that none has occurred since the Copilot fix.
+- **Source:** [RUN-FAILURE-INCIDENT-2026-10-26.md](RUN-FAILURE-INCIDENT-2026-10-26.md)
+  and [RUN-FAILURE-INCIDENT-2026-11-27.md](RUN-FAILURE-INCIDENT-2026-11-27.md).
 
 ### T26 (P2, Needs triage): Check Claude Code's managed settings before a review
 

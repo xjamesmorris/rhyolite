@@ -7888,17 +7888,29 @@ for argument in "$@"; do
 done
 # Like Copilot CLI 1.0.98-2, reject --name when --session-id resolves to an
 # existing session in this runtime home; a resumed session must not be named.
+# Like Copilot CLI 1.0.118-2, also refuse --agent together with --model for
+# an existing session, and keep the model that the session recorded when a
+# resumed session names none.
 if [[ -n "${session_id}" ]]; then
-    if grep -Fxq -- "${COPILOT_HOME:-}"$'\t'"${session_id}" \
-        "${MOCK_LOG}.sessions" 2>/dev/null; then
+    mock_session_model="$(
+        awk -F '\t' -v home="${COPILOT_HOME:-}" -v id="${session_id}" \
+            '$1 == home && $2 == id { print $3; found = 1; exit }
+             END { exit found ? 0 : 1 }' "${MOCK_LOG}.sessions" 2>/dev/null
+    )" && mock_session_exists=1 || mock_session_exists=0
+    if ((mock_session_exists)); then
         if ((session_named)); then
             printf '%s\n' \
                 "error: option '-n, --name <name>' cannot be used with option '--session-id <id>' when it resolves to an existing or remote session or task." \
                 '--name only names a brand-new session created by --session-id=<new-uuid>; the resolved session was not renamed.' >&2
             exit 1
         fi
+        if [[ -n "${agent}" && -n "${model}" ]]; then
+            printf 'No such agent: %s\n' "${agent}" >&2
+            exit 1
+        fi
+        [[ -n "${model}" ]] || model="${mock_session_model}"
     else
-        printf '%s\t%s\n' "${COPILOT_HOME:-}" "${session_id}" \
+        printf '%s\t%s\t%s\n' "${COPILOT_HOME:-}" "${session_id}" "${model}" \
             >> "${MOCK_LOG}.sessions"
     fi
 fi
@@ -8107,6 +8119,26 @@ printf 'mock-session-database\n' \
     > "${COPILOT_HOME}/session-store/sessions.db"
 printf 'repo-reviewer-secret-sentinel\n' \
     > "${COPILOT_HOME}/other-state/must-not-persist.txt"
+# Like Copilot CLI, the session record opens every invocation with a session
+# start or resume and, when --agent named one, the selection of that agent
+# before the prompt; the adapter checks that every resumed turn selected the
+# worker agent again.
+if [[ -n "${session_id}" ]]; then
+    mkdir -p -- "${COPILOT_HOME}/session-state/${session_id}"
+    {
+        if ((mock_session_exists)); then
+            printf '{"type":"session.resume","data":{"selectedModel":"%s"}}\n' \
+                "${model}"
+        else
+            printf '{"type":"session.start","data":{"sessionId":"%s"}}\n' \
+                "${session_id}"
+        fi
+        [[ -z "${agent}" ]] ||
+            printf '{"type":"subagent.selected","data":{"agentName":"%s"}}\n' \
+                "${agent}"
+        printf '{"type":"user.message","data":{"content":"request"}}\n'
+    } >> "${COPILOT_HOME}/session-state/${session_id}/events.jsonl"
+fi
 
 # Real Copilot print mode renders text stdout as terminal Markdown, so every
 # Rhyolite child requests --output-format json. Capture the mock's plain reply

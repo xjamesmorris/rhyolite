@@ -564,8 +564,11 @@
 
 - Recovery continues only the review worker's own session and only when the
   adapter has verified `worker_continuation` live. A continuation reuses the
-  exact approved argv less only its new-session name label (Claude Code
-  resumes with `--resume` in place of `--session-id`), and the same
+  exact approved argv less only its new-session name label (Copilot also
+  drops `--model`, because a resumed Copilot session keeps its recorded
+  approved model, and the adapter rejects a resumed turn that did not select
+  the worker agent again; Claude Code resumes with `--resume` in place of
+  `--session-id`), and the same
   environment, isolated runtime home, read-only tools, model, effort, and
   context; it receives no new tool, path, or network access, and live
   approved-plan enforcement applies to it. The adapter's post-exit

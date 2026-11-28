@@ -659,5 +659,22 @@ assert cut["FailureClass"] == "output-limit", cut
 PY
 assert_contains "${analysis_rejected}/failure-analysis.md" \
     '- Failure class: harness-invocation' 'rejected continuation analysis'
+# Copilot CLI 1.0.118-2 refused a resumed session's --agent when --model was
+# also given; that is the same harness-invocation class.
+analysis_agent="${FIXTURE_ROOT}/analysis-agent"
+cp -R -- "${analysis_cut}" "${analysis_agent}"
+rm -f -- "${analysis_agent}"/failure-analysis.*
+printf '%s\n' 'No such agent: rhyolite:repo-review-worker' \
+    >> "${analysis_agent}/errors.txt"
+write_failure_analysis "${analysis_agent}" 'worker recovery' ||
+    fail 'failure analysis of a refused worker agent was not written'
+python3 - "${analysis_agent}/failure-analysis.json" <<'PY'
+import json
+import sys
+
+agent = json.load(open(sys.argv[1], encoding="utf-8"))
+assert agent["FailureClass"] == "harness-invocation", agent
+assert "No such agent: rhyolite:repo-review-worker" in agent["RootCause"], agent
+PY
 
 printf 'Report delivery regressions passed.\n'

@@ -1860,23 +1860,99 @@ rm -f -- "${copilot_watch_cursor}"
 
 # Copilot resumes a session when invoked again with the same --session-id and
 # runtime home. --name only labels a brand-new session, and Copilot CLI
-# 1.0.98-2 rejects it when --session-id resolves to an existing session, so
-# the continuation argv is the exact approved worker argv without its --name
-# pair.
+# 1.0.98-2 rejects it when --session-id resolves to an existing session.
+# Copilot CLI 1.0.118-2 also refuses --agent together with --model for an
+# existing session ("No such agent"), while a resumed session keeps the model
+# that it recorded. The continuation argv is therefore the exact approved
+# worker argv without its --name and --model pairs; it keeps --agent, so the
+# CLI fails instead of resuming without the worker agent.
 [[ "${expected_worker_arguments[4]}" == --name &&
     "${expected_worker_arguments[5]}" == "${worker_session_name}" ]] ||
     fail 'The golden Copilot worker argv no longer names its session at index 4.'
-copilot_v8_expected_continuation=(
-    "${expected_worker_arguments[@]:0:4}"
-    "${expected_worker_arguments[@]:6}"
-)
+copilot_v8_expected_continuation=()
+copilot_v8_index=0
+while ((copilot_v8_index < ${#expected_worker_arguments[@]})); do
+    case "${expected_worker_arguments[copilot_v8_index]}" in
+        --name|--model)
+            copilot_v8_index=$((copilot_v8_index + 2))
+            continue
+            ;;
+    esac
+    copilot_v8_expected_continuation+=("${expected_worker_arguments[copilot_v8_index]}")
+    copilot_v8_index=$((copilot_v8_index + 1))
+done
+((${#copilot_v8_expected_continuation[@]} == ${#expected_worker_arguments[@]} - 4)) ||
+    fail 'The golden Copilot worker argv does not name exactly one session label and one model.'
 copilot_v8_continuation_argv=()
 rhyolite_harness_invoke harness_worker_continuation_argv \
     copilot_v8_continuation_argv expected_worker_arguments ||
     fail "Copilot continuation argv failed: ${RHYOLITE_HARNESS_ERROR_DETAIL}"
 cmp -s <(printf '%s\0' "${copilot_v8_continuation_argv[@]}") \
     <(printf '%s\0' "${copilot_v8_expected_continuation[@]}") ||
-    fail 'Copilot continuation argv is not the approved worker argv without --name.'
+    fail 'Copilot continuation argv is not the approved worker argv without --name and --model.'
+for copilot_v8_bad_source in \
+    "--session-id ${copilot_v8_session} --model claude-opus-5.5" \
+    "--session-id ${copilot_v8_session} --agent rhyolite:repo-review-worker" \
+    "--session-id ${copilot_v8_session} --agent rhyolite:repo-review-worker --model a --model b" \
+    "--session-id ${copilot_v8_session} --agent=rhyolite:repo-review-worker --model a" \
+    "--session-id ${copilot_v8_session} --agent rhyolite:repo-review-worker --model=a"; do
+    read -r -a copilot_v8_source_argv <<< "${copilot_v8_bad_source}"
+    if rhyolite_harness_invoke harness_worker_continuation_argv \
+        copilot_v8_continuation_argv copilot_v8_source_argv; then
+        fail "Copilot continuation argv accepted a source without exactly one worker agent and model: ${copilot_v8_bad_source}"
+    fi
+done
+# After every worker invocation the adapter checks the session record in the
+# runtime home: a resumed turn that did not select the worker agent again,
+# which Copilot CLI 1.0.118-2 does when a resume omits --agent, fails closed.
+# A segment that ended before its prompt, and a session without an agent such
+# as report repair, are not checked.
+copilot_verify_root="${fixture_root}/copilot-verify-isolation"
+copilot_verify_events="${copilot_verify_root}/session-state/${copilot_v8_session}/events.jsonl"
+mkdir -p -- "$(dirname -- "${copilot_verify_events}")"
+copilot_verify_case() {
+    local name="$1"
+    local expected="$2"
+    shift 2
+    local status=0
+    local previous_home="${COPILOT_RUNTIME_HOME-}"
+
+    printf '%s\n' "$@" > "${copilot_verify_events}"
+    COPILOT_RUNTIME_HOME="${copilot_verify_root}"
+    rhyolite_harness_invoke harness_verify_isolation /dev/null || status=$?
+    COPILOT_RUNTIME_HOME="${previous_home}"
+    if [[ "${expected}" == ok ]]; then
+        ((status == 0)) ||
+            fail "Copilot session verification rejected ${name}: ${RHYOLITE_HARNESS_ERROR_DETAIL}"
+    else
+        ((status != 0)) &&
+            [[ "${RHYOLITE_HARNESS_ERROR_DETAIL}" == *"${expected}"* ]] ||
+            fail "Copilot session verification did not reject ${name}."
+    fi
+}
+copilot_verify_start='{"type":"session.start","data":{"sessionId":"s"}}'
+copilot_verify_resume='{"type":"session.resume","data":{"selectedModel":"claude-opus-5.5"}}'
+copilot_verify_worker='{"type":"subagent.selected","data":{"agentName":"rhyolite:repo-review-worker","agentDisplayName":"repo-review-worker","tools":["read","search"]}}'
+copilot_verify_other='{"type":"subagent.selected","data":{"agentName":"rhyolite:repo-research-worker","agentDisplayName":"repo-research-worker","tools":["read"]}}'
+copilot_verify_prompt='{"type":"user.message","data":{"content":"request"}}'
+copilot_verify_case resumed-with-agent ok \
+    "${copilot_verify_start}" "${copilot_verify_worker}" "${copilot_verify_prompt}" \
+    "${copilot_verify_resume}" "${copilot_verify_worker}" "${copilot_verify_prompt}"
+copilot_verify_case resume-before-prompt ok \
+    "${copilot_verify_start}" "${copilot_verify_worker}" "${copilot_verify_prompt}" \
+    "${copilot_verify_resume}"
+copilot_verify_case no-agent-session ok \
+    "${copilot_verify_start}" "${copilot_verify_prompt}" \
+    "${copilot_verify_resume}" "${copilot_verify_prompt}"
+copilot_verify_case resumed-without-agent \
+    "without selecting the worker agent 'rhyolite:repo-review-worker' again (recorded: 'none')" \
+    "${copilot_verify_start}" "${copilot_verify_worker}" "${copilot_verify_prompt}" \
+    "${copilot_verify_resume}" "${copilot_verify_prompt}"
+copilot_verify_case resumed-with-other-agent \
+    "(recorded: 'rhyolite:repo-research-worker')" \
+    "${copilot_verify_start}" "${copilot_verify_worker}" "${copilot_verify_prompt}" \
+    "${copilot_verify_resume}" "${copilot_verify_other}" "${copilot_verify_prompt}"
+rm -rf -- "${copilot_verify_root}"
 for copilot_v8_bad_name in \
     "-n ${worker_session_name}" \
     "--name=${worker_session_name}" \
@@ -2171,6 +2247,31 @@ assert_contains \
     "${repair_runtime_home}/config.json" \
     '"copilotTokens":{"fixture-user":"bridge-secret"}' \
     'Copilot report-repair narrow authentication bridge'
+# A continuation resumes the review worker's own session, so its post-exit
+# verification returns to the review runtime home even after a report-repair
+# child prepared its own; the removed repair home would skip the check.
+[[ "${COPILOT_RUNTIME_HOME}" == "${repair_runtime_home}" ]] ||
+    fail 'The Copilot report-repair home did not become the current runtime home.'
+copilot_repair_continuation_argv=()
+rhyolite_harness_invoke harness_worker_continuation_argv \
+    copilot_repair_continuation_argv expected_worker_arguments ||
+    fail "Copilot continuation argv failed after report repair: ${RHYOLITE_HARNESS_ERROR_DETAIL}"
+[[ "${COPILOT_RUNTIME_HOME}" == "${runtime_home}" ]] ||
+    fail 'A Copilot continuation did not return to the review runtime home after report repair.'
+[[ ! -e "${runtime_home}/session-state" ]] ||
+    fail 'The Copilot review runtime home already holds session state.'
+mkdir -p -- "${runtime_home}/session-state/repair-continuation"
+printf '%s\n' \
+    '{"type":"session.start","data":{"sessionId":"s"}}' \
+    '{"type":"subagent.selected","data":{"agentName":"rhyolite:repo-review-worker"}}' \
+    '{"type":"user.message","data":{"content":"request"}}' \
+    '{"type":"session.resume","data":{"selectedModel":"claude-opus-5.5"}}' \
+    '{"type":"user.message","data":{"content":"request"}}' \
+    > "${runtime_home}/session-state/repair-continuation/events.jsonl"
+if rhyolite_harness_invoke harness_verify_isolation /dev/null; then
+    fail 'Copilot accepted a resumed turn without the worker agent after report repair.'
+fi
+rm -rf -- "${runtime_home}/session-state"
 invalid_phase_home="${fixture_root}/runtime-copilot-invalid-phase"
 mkdir -m 700 -- "${invalid_phase_home}"
 if harness_prepare_worker_home \
@@ -4021,19 +4122,31 @@ for argument in "$@"; do
 done
 # Like Copilot CLI 1.0.98-2, reject --name when --session-id resolves to an
 # existing session in this runtime home; a resumed session must not be named.
+# Like Copilot CLI 1.0.118-2, also refuse --agent together with --model for
+# an existing session, and keep the model that the session recorded when a
+# resumed session names none.
 if [[ -n "${mock_session_id}" ]]; then
-    mock_session_key="${COPILOT_HOME:-}"$'\t'"${mock_session_id}"
-    if grep -Fxq -- "${mock_session_key}" \
-        "${RHYOLITE_WORKER_CAPTURE}/sessions" 2>/dev/null; then
+    mock_session_model="$(
+        awk -F '\t' -v home="${COPILOT_HOME:-}" -v id="${mock_session_id}" \
+            '$1 == home && $2 == id { print $3; found = 1; exit }
+             END { exit found ? 0 : 1 }' \
+            "${RHYOLITE_WORKER_CAPTURE}/sessions" 2>/dev/null
+    )" && mock_session_exists=1 || mock_session_exists=0
+    if ((mock_session_exists)); then
         if ((mock_session_named)); then
             printf '%s\n' \
                 "error: option '-n, --name <name>' cannot be used with option '--session-id <id>' when it resolves to an existing or remote session or task." \
                 '--name only names a brand-new session created by --session-id=<new-uuid>; the resolved session was not renamed.' >&2
             exit 1
         fi
+        if [[ -n "${mock_agent}" && -n "${mock_model}" ]]; then
+            printf 'No such agent: %s\n' "${mock_agent}" >&2
+            exit 1
+        fi
+        [[ -n "${mock_model}" ]] || mock_model="${mock_session_model}"
     else
-        printf '%s\n' "${mock_session_key}" \
-            >> "${RHYOLITE_WORKER_CAPTURE}/sessions"
+        printf '%s\t%s\t%s\n' "${COPILOT_HOME:-}" "${mock_session_id}" \
+            "${mock_model}" >> "${RHYOLITE_WORKER_CAPTURE}/sessions"
     fi
 fi
 [[ -n "${share_path}" && -n "${working_directory}" ]] || exit 72
@@ -4106,6 +4219,30 @@ printf '{"status":"saved"}\n' \
     > "${COPILOT_HOME}/session-state/mock-session/state.json"
 printf 'mock-session-database\n' \
     > "${COPILOT_HOME}/session-store/sessions.db"
+# Like Copilot CLI, the session record opens every invocation with a session
+# start or resume and, when --agent named one, the selection of that agent
+# before the prompt. RHYOLITE_MOCK_RESUME_WITHOUT_AGENT records a resumed
+# turn without the worker agent, as Copilot CLI 1.0.118-2 does for a resume
+# without --agent, which the adapter must reject.
+if [[ -n "${mock_session_id}" ]]; then
+    mkdir -p -- "${COPILOT_HOME}/session-state/${mock_session_id}"
+    {
+        if ((mock_session_exists)); then
+            printf '{"type":"session.resume","data":{"selectedModel":"%s"}}\n' \
+                "${mock_model}"
+            [[ -z "${mock_agent}" || -n "${RHYOLITE_MOCK_RESUME_WITHOUT_AGENT-}" ]] ||
+                printf '{"type":"subagent.selected","data":{"agentName":"%s"}}\n' \
+                    "${mock_agent}"
+        else
+            printf '{"type":"session.start","data":{"sessionId":"%s"}}\n' \
+                "${mock_session_id}"
+            [[ -z "${mock_agent}" ]] ||
+                printf '{"type":"subagent.selected","data":{"agentName":"%s"}}\n' \
+                    "${mock_agent}"
+        fi
+        printf '{"type":"user.message","data":{"content":"request"}}\n'
+    } >> "${COPILOT_HOME}/session-state/${mock_session_id}/events.jsonl"
+fi
 mock_request="$(mktemp "${TMPDIR:-/tmp}/mock-copilot-request.XXXXXXXX")"
 cat > "${mock_request}"
 canonical_report="$(dirname -- "${BASH_SOURCE[0]}")/canonical-report.txt"
@@ -6436,8 +6573,9 @@ assert_contains "${recovery_repository}/handoff.md" 'Worker recovery: Recovered;
     'Truncation recovery handoff summary'
 # Every continuation resumed the review session with one argv. The mock CLI,
 # like Copilot CLI 1.0.98-2, rejects --name when --session-id resolves to an
-# existing session, so a continuation that replays the approved worker argv
-# verbatim cannot recover.
+# existing session, and like Copilot CLI 1.0.118-2 it refuses --agent with
+# --model for an existing session, so a continuation that replays the
+# approved worker argv verbatim cannot recover.
 recovery_session_id="$(
     node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).Session.Id' \
         "${recovery_repository}/state.json"
@@ -6447,6 +6585,28 @@ recovery_session_id="$(
 [[ " $(head -n 1 "${recovery_capture}/continuations") " == \
     *" --session-id ${recovery_session_id} "* ]] ||
     fail 'Recovery continuations did not resume the review session.'
+[[ " $(head -n 1 "${recovery_capture}/continuations") " == \
+    *" --agent rhyolite:repo-review-worker "* &&
+    " $(head -n 1 "${recovery_capture}/continuations") " != *" --model "* ]] ||
+    fail 'Recovery continuations did not keep --agent without --model.'
+
+# A continuation that the CLI resumed without the worker agent, as Copilot
+# CLI 1.0.118-2 does for a resume without --agent, ran without the worker's
+# instructions: the adapter's session-record check rejects its reply, so the
+# recovery stops and the review fails instead of accepting it.
+run_recovery_scenario resume-without-agent \
+    RHYOLITE_MOCK_TRUNCATED_REPORT=1 \
+    RHYOLITE_MOCK_RESUME_WITHOUT_AGENT=1
+((recovery_status != 0)) ||
+    fail 'A continuation that ran without the worker agent was accepted.'
+assert_contains "${recovery_repository}/errors.txt" \
+    'Harness failure stage: harness copilot harness_verify_isolation' \
+    'Resume without the worker agent failure stage'
+assert_contains "${recovery_repository}/errors.txt" \
+    "Copilot resumed the worker session without selecting the worker agent 'rhyolite:repo-review-worker' again (recorded: 'none')" \
+    'Resume without the worker agent diagnostic'
+[[ "$(wc -l < "${recovery_capture}/continuations")" -eq 1 ]] ||
+    fail 'Recovery continued a session that had resumed without the worker agent.'
 
 run_recovery_scenario transient \
     RHYOLITE_MOCK_TRANSIENT_FAILURE=1 \

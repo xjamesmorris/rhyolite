@@ -43,8 +43,10 @@ own session, through `harness_worker_continuation_argv`, after a transient
 model-service failure, after an automatic model fallback that was blocked
 before it produced output, or to fetch missing, truncated, or invalid report
 sections in bounded pages (`RHYOLITE_REPORT_DELIVERY_V1`). A continuation
-uses the exact approved argv less only its new-session name label (Claude
-Code resumes with `--resume` in place of `--session-id`), and the
+uses the exact approved argv less only its new-session name label (Copilot
+also drops `--model`, because a resumed Copilot session keeps its recorded
+approved model; Claude Code resumes with `--resume` in place of
+`--session-id`), and the
 same environment, runtime home, tools, model, effort, and context, and live
 enforcement applies to it. The runner persists the adapter's agent state
 after every worker invocation that keeps the runtime home and calls
@@ -887,9 +889,22 @@ returns the argv that resumes the same session; Copilot CLI resumes a
 non-interactive JSON session when it is invoked again with the same
 `--session-id` and runtime home (verified live with Copilot CLI 1.0.98-2), so
 the Copilot adapter returns the exact approved worker argv without its
-`--name` pair. `--name` only labels a brand-new session, and Copilot CLI
-1.0.98-2 rejects it when `--session-id` resolves to an existing session; any
-other session-name spelling in the source argv fails closed. Claude Code
+`--name` and `--model` pairs. `--name` only labels a brand-new session, and
+Copilot CLI 1.0.98-2 rejects it when `--session-id` resolves to an existing
+session; any other session-name spelling in the source argv fails closed.
+Since Copilot CLI 1.0.109 a resumed session restores its own custom agent,
+and Copilot CLI 1.0.118-2 refuses `--agent` together with `--model` for an
+existing session with "No such agent"; without `--model` the resumed session
+keeps the approved model that it recorded, and `--agent` still selects the
+worker agent or fails the invocation (verified live with 1.0.118-2). The
+source argv must name exactly one worker agent and one model.
+`harness_verify_isolation` then reads the session record in the review
+worker's runtime home, which a continuation re-selects even after a
+report-repair child prepared its own, and fails when a resumed turn did not
+select the worker agent again before its prompt, which is what 1.0.118-2
+records when a resume omits `--agent` (see
+[RUN-FAILURE-INCIDENT-2026-11-27.md](RUN-FAILURE-INCIDENT-2026-11-27.md)).
+Claude Code
 resumes a print-mode session with `--resume <id>` under the same runtime home
 (verified live with Claude Code 2.1.303: the resumed worker kept its context,
 appended to the same session record, and recorded only the approved model and

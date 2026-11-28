@@ -171,6 +171,21 @@
 
 ### Fixed
 
+- Same-session recovery works again with Copilot CLI 1.0.118-2. That
+  release refuses `--agent` together with `--model` when Rhyolite resumes an
+  existing worker session ("No such agent: rhyolite:repo-review-worker"), so
+  every Copilot continuation failed: the one-shot request for a scan report,
+  the consolidation ledger request, paged report delivery, and retries after
+  transient errors. In run `20261127-195157-3e1deb442a4fc79d` this lost the
+  third iteration of one scan. The Copilot continuation argv now also omits
+  `--model`; the resumed session keeps the approved model that it recorded,
+  approved-model enforcement still checks every model call, and `--agent`
+  still selects the worker agent or fails the invocation (verified live with
+  1.0.118-2). After every worker invocation the Copilot adapter also checks
+  the session record and rejects a resumed turn that did not select the
+  worker agent again, and failure analysis classifies a refused worker agent
+  as a harness invocation problem. See
+  [RUN-FAILURE-INCIDENT-2026-11-27.md](docs/RUN-FAILURE-INCIDENT-2026-11-27.md).
 - Copilot CLI 1.0.116 also writes the record of a worker's own `--agent`
   selection, a `subagent.selected` event that earlier releases kept only in
   the session record, to the JSON output stream that Rhyolite checks.

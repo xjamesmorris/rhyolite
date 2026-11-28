@@ -901,9 +901,15 @@ supported and must not drive new work.
   live with Copilot CLI 1.0.98-2: the same `--session-id` and runtime home
   resume a non-interactive session; the continuation argv omits `--name`,
   which only labels a brand-new session and which the CLI rejects for an
-  existing one); Claude Code reports it `yes` (verified live with Claude Code
-  2.1.303: `--resume <id>` and the same runtime home continue a print-mode
-  session with its context and append to the same session record, while the
+  existing one; re-verified live with Copilot CLI 1.0.118-2, which refuses
+  `--agent` together with `--model` for an existing session with "No such
+  agent", so the argv also omits `--model`: the resumed session keeps its
+  recorded approved model, `--agent` still selects the worker or fails the
+  invocation, and `harness_verify_isolation` rejects a resumed turn whose
+  session record shows no reselection of the worker agent); Claude Code
+  reports it `yes` (verified live with Claude Code 2.1.303: `--resume <id>`
+  and the same runtime home continue a print-mode session with its context
+  and append to the same session record, while the
   original `--session-id` argv fails once the session exists, so the
   continuation argv replaces the `--session-id` pair with `--resume` and
   omits `--name`); Codex reports it `yes` (verified live with Codex CLI
@@ -949,8 +955,10 @@ supported and must not drive new work.
 - Same-session worker recovery is approval-bound as `WorkerRecoveryPolicy`.
   When `worker_continuation` is `yes`, the runner may continue the review
   worker's own session, with the exact approved argv less only its
-  new-session `--name` label (Claude Code resumes with `--resume` in place of
-  `--session-id`, and Codex with `exec resume <thread>`), and the same
+  new-session `--name` label (Copilot also drops `--model`, because a
+  resumed Copilot session keeps its recorded approved model; Claude Code
+  resumes with `--resume` in place of `--session-id`, and Codex with
+  `exec resume <thread>`), and the same
   environment, runtime home, tools,
   model, effort, and context and with live enforcement: after a
   transient model-service failure or an automatic model fallback that was

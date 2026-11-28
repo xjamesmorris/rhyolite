@@ -4,6 +4,9 @@ COPILOT_AUTH_BRIDGE_INITIALIZED=0
 COPILOT_AUTH_BRIDGE_HAS_PLAINTEXT=0
 COPILOT_AUTH_BRIDGE_JSON='{}'
 COPILOT_RUNTIME_HOME=''
+# The review worker's own runtime home, which a continuation resumes even
+# after a report-repair child prepared its own home.
+COPILOT_REVIEW_RUNTIME_HOME=''
 # The custom agents that the review and research worker argv select with
 # --agent; report repair selects none.
 COPILOT_REVIEW_WORKER_AGENT='rhyolite:repo-review-worker'
@@ -580,6 +583,7 @@ harness_prepare_worker_home() {
             ;;
     esac
 
+    [[ "${phase}" != review ]] || COPILOT_REVIEW_RUNTIME_HOME="${runtime_home}"
     # The dedicated research worker uses the same isolated settings as the
     # review worker; only its argv grants the local broker tools.
     [[ "${phase}" != research ]] || phase=review
@@ -1757,15 +1761,24 @@ harness_worker_outcome() {
 
 # Copilot CLI resumes an existing non-interactive session when it is invoked
 # again with the same --session-id and runtime home, so a continuation reuses
-# the exact approved worker argv without its --name pair; only the request on
-# stdin changes. --name only labels a brand-new session, and Copilot CLI
-# 1.0.98-2 rejects it when --session-id resolves to an existing session
-# (verified live).
+# the approved worker argv without two pairs; only the request on stdin
+# changes. --name only labels a brand-new session, and Copilot CLI 1.0.98-2
+# rejects it when --session-id resolves to an existing session. --model goes
+# too: since Copilot CLI 1.0.109 a resumed session restores its own custom
+# agent, and 1.0.118-2 refuses --agent together with --model for an existing
+# session with "No such agent". Without --model the resumed session keeps the
+# model that it recorded, which is the approved model, and --agent still
+# selects the worker agent or fails the invocation (both verified live with
+# 1.0.118-2). Approved-model enforcement still checks every model call, and
+# harness_verify_isolation checks that every resumed turn ran under the
+# worker agent again.
 harness_worker_continuation_argv() {
     local destination_name="$1"
     local source_name="$2"
     local copilot_continuation_index=0
     local copilot_continuation_sessions=0
+    local copilot_continuation_agents=0
+    local copilot_continuation_models=0
     local -a copilot_continuation_source_copy=()
     local -a copilot_continuation_result=()
 
@@ -1805,6 +1818,29 @@ harness_worker_continuation_argv() {
                     'The Copilot continuation argv names the session in an unsupported form.'
                 return 1
                 ;;
+            --agent)
+                copilot_continuation_agents=$((copilot_continuation_agents + 1))
+                [[ -n "${copilot_continuation_source_copy[copilot_continuation_index + 1]-}" ]] || {
+                    rhyolite_harness_set_error \
+                        'The Copilot continuation worker agent is missing.'
+                    return 1
+                }
+                ;;
+            --model)
+                copilot_continuation_models=$((copilot_continuation_models + 1))
+                [[ -n "${copilot_continuation_source_copy[copilot_continuation_index + 1]-}" ]] || {
+                    rhyolite_harness_set_error \
+                        'The Copilot continuation model is missing.'
+                    return 1
+                }
+                copilot_continuation_index=$((copilot_continuation_index + 2))
+                continue
+                ;;
+            --agent=*|--model=*)
+                rhyolite_harness_set_error \
+                    'The Copilot continuation argv names the agent or model in an unsupported form.'
+                return 1
+                ;;
         esac
         copilot_continuation_result+=(
             "${copilot_continuation_source_copy[copilot_continuation_index]}"
@@ -1816,7 +1852,19 @@ harness_worker_continuation_argv() {
             'The Copilot continuation argv must name exactly one session.'
         return 1
     }
+    # The worker agent must be selected again, so the CLI fails the
+    # invocation instead of resuming without the worker's instructions.
+    ((copilot_continuation_agents == 1 && copilot_continuation_models == 1)) || {
+        rhyolite_harness_set_error \
+            'The Copilot continuation argv must name exactly one worker agent and one model.'
+        return 1
+    }
     copilot_continuation_output_ref=("${copilot_continuation_result[@]}")
+    # A continuation resumes the review worker's own session, so post-exit
+    # verification returns to the review runtime home even after a
+    # report-repair child prepared its own home.
+    [[ -z "${COPILOT_REVIEW_RUNTIME_HOME}" ]] ||
+        COPILOT_RUNTIME_HOME="${COPILOT_REVIEW_RUNTIME_HOME}"
 }
 
 harness_render_request() {
@@ -1957,8 +2005,81 @@ harness_extract_report_repair() {
     return 42
 }
 
+# Check the session record in the worker's runtime home after an invocation:
+# when a session's first turn ran under a custom agent that --agent selected,
+# every resumed turn must have selected that same agent again before its
+# prompt. Copilot CLI records that selection as a `subagent.selected` event
+# without an `agentId` at the start of every segment (verified with 1.0.105
+# and 1.0.118-2), and a resume that silently dropped the agent would run the
+# request without the worker's instructions. A segment that ended before its
+# prompt never reached a model and is not checked.
 harness_verify_isolation() {
-    return 0
+    local runtime_home="${COPILOT_RUNTIME_HOME-}"
+    local result
+
+    [[ -n "${runtime_home}" && -d "${runtime_home}/session-state" &&
+        ! -L "${runtime_home}/session-state" ]] || return 0
+    if ! result="$(
+        python3 - "${runtime_home}/session-state" <<'PY'
+import json
+import os
+import re
+import sys
+
+root = sys.argv[1]
+SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+
+def safe(value):
+    return value if isinstance(value, str) and SAFE.fullmatch(value) else "unrecognized"
+
+
+for name in sorted(os.listdir(root)):
+    if name.startswith("."):
+        continue
+    path = os.path.join(root, name, "events.jsonl")
+    if not os.path.isfile(path) or os.path.islink(path):
+        continue
+    segments = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                kind = event.get("type")
+                data = event.get("data") if isinstance(event.get("data"), dict) else {}
+                if kind in ("session.start", "session.resume"):
+                    segments.append({"agent": None, "prompted": False})
+                elif not segments:
+                    continue
+                elif (kind == "subagent.selected" and "agentId" not in data
+                        and "agentId" not in event and not segments[-1]["prompted"]
+                        and segments[-1]["agent"] is None):
+                    segments[-1]["agent"] = data.get("agentName")
+                elif kind == "user.message":
+                    segments[-1]["prompted"] = True
+    except OSError:
+        print("The Copilot session record could not be read for verification.")
+        sys.exit(1)
+    if not segments or segments[0]["agent"] is None:
+        continue
+    expected = segments[0]["agent"]
+    for segment in segments[1:]:
+        if segment["prompted"] and segment["agent"] != expected:
+            print(f"Copilot resumed the worker session without selecting the worker agent "
+                  f"'{safe(expected)}' again (recorded: '{safe(segment['agent'] or 'none')}'); "
+                  "Rhyolite does not accept a turn that ran without the worker's instructions.")
+            sys.exit(1)
+PY
+    )"; then
+        rhyolite_harness_set_error \
+            "${result:-The Copilot session record could not be verified.}"
+        return 1
+    fi
 }
 
 harness_persist_agent_state() {
