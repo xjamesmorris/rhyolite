@@ -644,8 +644,9 @@ def lines():
         yield (f"{group['Harness']} | {group['LaneModel']} at {group['LaneReasoningEffort']} | "
                f"{group['ContextTier']} | {group['IterationMode']}")
         quiet = group["NotTriggered"]
-        yield (f"  Not triggered: {quiet['Boundaries']} boundaries, {quiet['Productive']} "
-               f"productive ({percent(quiet['Rate'])})")
+        yield (f"  Not triggered: {quiet['Boundaries']} "
+               f"{'boundary' if quiet['Boundaries'] == 1 else 'boundaries'}, "
+               f"{quiet['Productive']} productive ({percent(quiet['Rate'])})")
         coaching = group["Coaching"]
         yield (f"  Coaching: coached {coaching['Boundaries']}, {coaching['Productive']} productive "
                f"({percent(coaching['Rate'])}, {percent(coaching['RejectedShare'])} of findings rejected); "

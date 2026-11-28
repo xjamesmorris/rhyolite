@@ -1350,7 +1350,7 @@ Usage:
            [--security-scans 1-6|default]
            [--scan-model MODEL[:EFFORT]|default]...
            [--scan-concurrency 1-6|default]
-           [--scan-iterations 1-3|default]
+           [--scan-iterations 1-8|default]
            [--iteration-mode per-lane|cross-lane|default]
            [--consolidation-model MODEL[:EFFORT]|default]
            [--mechanical-model MODEL[:EFFORT]|default]
@@ -1411,14 +1411,14 @@ Options:
                       default runs up to 3, and the others wait for a free
                       slot. Not remembered.
   --scan-iterations N
-                      Iterations per security scan (1-3, default 1), with
+                      Iterations per security scan (1-8, default 1), with
                       two to six scans. Each later iteration is a fresh
                       session that starts from its own scan's earlier
                       reports and a lane review, on the consolidation
                       model, of that scan's findings. Not remembered.
   --iteration-mode MODE
                       per-lane (default) or cross-lane, with
-                      --scan-iterations 2 or 3. cross-lane runs the scans
+                      --scan-iterations 2 through 8. cross-lane runs the scans
                       in rounds and replaces the lane reviews with one
                       briefing of every scan's work after each round,
                       given identically to every scan. Not remembered.
@@ -1432,11 +1432,11 @@ Options:
                       as MODEL or MODEL:EFFORT (high at least); default
                       uses the model writing the report. Not remembered.
   --cheerleader-model SPEC
-                      With --scan-iterations 2 or 3, the model that coaches
-                      a scan between its iterations when it finds nothing
-                      new, slows, or loses focus, as MODEL or MODEL:EFFORT
-                      (high at least); default uses the review model, and
-                      none turns coaching off. Not remembered.
+                      With --scan-iterations 2 through 8, the model that
+                      coaches a scan between its iterations when it finds
+                      nothing new, slows, or loses focus, as MODEL or
+                      MODEL:EFFORT (high at least); default uses the review
+                      model, and none turns coaching off. Not remembered.
   --min-successful-scans N
                       Scans that must succeed before consolidation; default
                       requires half the scans, rounded up, with three or
@@ -1837,12 +1837,12 @@ main() {
                 ;;
             --scan-iterations)
                 [ "$#" -ge 2 ] &&
-                    [[ "$2" =~ ^[1-3]$ || "$2" == default ]] ||
+                    [[ "$2" =~ ^[1-8]$ || "$2" == default ]] ||
                     fail \
                         'launcher argument validation' \
                         'The requested security scan iteration count is invalid.' \
-                        '--scan-iterations requires 1 through 3, or default.' \
-                        'Use --scan-iterations 2 or 3 with two to six security scans, or default for one iteration per scan.' \
+                        '--scan-iterations requires 1 through 8, or default.' \
+                        'Use --scan-iterations 2 through 8 with two to six security scans, or default for one iteration per scan.' \
                         2
                 scan_iterations_input="$2"
                 shift 2
@@ -1855,7 +1855,7 @@ main() {
                         'launcher argument validation' \
                         'The requested security scan iteration mode is invalid.' \
                         '--iteration-mode requires per-lane, cross-lane, or default.' \
-                        'Use --iteration-mode cross-lane with --scan-iterations 2 or 3 for one shared briefing per round, or per-lane or default for a lane review per scan.' \
+                        'Use --iteration-mode cross-lane with --scan-iterations 2 through 8 for one shared briefing per round, or per-lane or default for a lane review per scan.' \
                         2
                 iteration_mode_input="$2"
                 shift 2
@@ -2496,7 +2496,7 @@ main() {
         if [[ "${security_scans_input}" =~ ^[2-6]$ ||
             "${min_successful_scans_input}" =~ ^[2-6]$ ||
             "${scan_concurrency_input}" =~ ^[2-6]$ ||
-            "${scan_iterations_input}" =~ ^[23]$ ||
+            "${scan_iterations_input}" =~ ^[2-8]$ ||
             "${iteration_mode_input}" == cross-lane ||
             -n "${reuse_scans_input}" ]] ||
             ((${#scan_model_inputs[@]} > 0)) ||
@@ -2569,7 +2569,7 @@ main() {
             LAUNCHER_SCAN_CONCURRENCY="${scan_concurrency_input}"
         fi
         LAUNCHER_SCAN_ITERATIONS=''
-        if [[ "${scan_iterations_input}" =~ ^[23]$ ]]; then
+        if [[ "${scan_iterations_input}" =~ ^[2-8]$ ]]; then
             ((LAUNCHER_SECURITY_SCAN_COUNT > 1)) ||
                 fail \
                     'launcher argument validation' \
@@ -2586,7 +2586,7 @@ main() {
                     'launcher argument validation' \
                     'Cross-lane iteration mode requires iterative security scans.' \
                     'With one iteration per scan there is no later round for a shared briefing to guide.' \
-                    'Pass --scan-iterations 2 or 3 with --iteration-mode cross-lane, or remove --iteration-mode.' \
+                    'Pass --scan-iterations 2 through 8 with --iteration-mode cross-lane, or remove --iteration-mode.' \
                     2
             LAUNCHER_ITERATION_MODE=cross-lane
         fi
@@ -2600,7 +2600,7 @@ main() {
                     'launcher argument validation' \
                     'A cheerleader model requires iterative security scans.' \
                     'Coaching runs only between the iterations of a security scan lane.' \
-                    'Pass --scan-iterations 2 or 3 with --cheerleader-model, or remove --cheerleader-model.' \
+                    'Pass --scan-iterations 2 through 8 with --cheerleader-model, or remove --cheerleader-model.' \
                     2
             LAUNCHER_CHEERLEADER_SPEC="${cheerleader_model_input}"
         fi

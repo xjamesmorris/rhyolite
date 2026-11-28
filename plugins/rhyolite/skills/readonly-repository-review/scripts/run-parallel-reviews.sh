@@ -108,14 +108,14 @@ SECURITY_SCAN_REPORT_REQUEST_LIMIT=1
 SECURITY_SCAN_REPORT_CONTRACT_START='RHYOLITE_SECURITY_SCAN_REPORT_CONTRACT_V1'
 SECURITY_SCAN_REPORT_CONTRACT_END='END_RHYOLITE_SECURITY_SCAN_REPORT_CONTRACT_V1'
 SECURITY_LEDGER_REQUEST_LIMIT=1
-# Iterative security scans: each scan lane runs up to three iterations, each
+# Iterative security scans: each scan lane runs up to eight iterations, each
 # a fresh session that sees only its own lane's earlier validated reports and
 # packet. After every iteration but the last, a lane review on the
 # consolidation model verifies that lane's findings against the snapshot and
 # writes the packet for its next iteration.
 SECURITY_SCAN_ITERATIONS_INPUT=""
 SECURITY_SCAN_ITERATIONS=1
-SECURITY_SCAN_ITERATION_LIMIT=3
+SECURITY_SCAN_ITERATION_LIMIT=8
 # per-lane: a lane review per lane between its iterations. cross-lane: after
 # each round of iterations, one briefing reviews every lane's work and gives
 # every lane the identical packet for its next iteration.
@@ -137,9 +137,10 @@ SECURITY_LANE_FAILURE_REPORT_PROTOCOL='RHYOLITE_SECURITY_LANE_FAILURE_REPORT_V1'
 SECURITY_LANE_FAILURE_TIMEOUT_SECONDS=600
 SECURITY_LANE_FAILURE_REPORT_CHARACTER_LIMIT=20000
 # Lane coaching (the cheerleader): before a lane's next iteration, when the
-# runner's signals show that its latest iteration added no finding, that its
-# lane state is slowing or exhausted, or that its session needed a report
-# request or was compacted, one advisory session on the cheerleader model,
+# runner's signals show that its latest iteration added no finding or only
+# refined earlier findings, that its lane state is slowing or exhausted, or
+# that its session needed a report request or was compacted, one advisory
+# session on the cheerleader model,
 # with the read-only snapshot tools of a lane review, writes a validated
 # coaching note that only that lane's next iteration receives. The coaching
 # guide is the private security-lane-cheerleader skill. A failed or rejected
@@ -160,7 +161,7 @@ SECURITY_COACHING_ENCOURAGEMENT_CHARACTER_LIMIT=600
 SECURITY_COACHING_MAX_TECHNIQUES=4
 # The guide's technique vocabulary, in its order, and the coaching signals.
 SECURITY_COACHING_TECHNIQUES='precise-question trace-to-divergence articulate-blocker premise-check hard-vs-impossible invert-assumption change-abstraction new-entry-point revisit-boring-code methodology-checklist coverage-deliverable isolate-behavior time-box-and-pivot normalize-null-result process-praise risk-permission'
-SECURITY_COACHING_TRIGGERS='no-new-findings lane-slowing lane-exhausted report-request context-compaction'
+SECURITY_COACHING_TRIGGERS='no-new-findings only-refinements lane-slowing lane-exhausted report-request context-compaction'
 # --reuse-scans: validated reports of completed scans from an earlier run of
 # the same repository and commit, reused by scan index when the harness,
 # context tier, scan protocol, model, and effort match. Each digest is
@@ -298,7 +299,7 @@ Options:
                                    model once none is left
   --scan-concurrency N|default     Security scans that run at the same time
                                    (1-6, default: 3); the others wait
-  --scan-iterations N|default      Iterations per security scan (1-3,
+  --scan-iterations N|default      Iterations per security scan (1-8,
                                    default: 1); with two to six scans, each
                                    later iteration is a fresh session that
                                    starts from its own scan's earlier
@@ -2474,6 +2475,8 @@ security_scans_text() {
             "${CONSOLIDATION_REASONING_EFFORT}"
         printf '  %-18s %s\n' 'Early stop:' \
             "every scan stops iterating when a briefing finds the scans exhausted and the round added no finding"
+        printf '  %-18s %s\n' 'Time:' \
+            "the planning estimate covers one security pass; each later round adds about its slowest scan session and one briefing, and each later iteration's request carries all of its scan's earlier validated reports"
         printf '  %-18s %s scan iterations and %s briefings per repository, then 1 consolidation review; with at most %s fresh relaunch each, up to %s scan sessions and %s briefing sessions; AI credit use grows with each session\n' \
             'Model sessions:' \
             "$((SECURITY_SCAN_COUNT * SECURITY_SCAN_ITERATIONS))" \
@@ -2489,6 +2492,8 @@ security_scans_text() {
             "${CONSOLIDATION_REASONING_EFFORT}"
         printf '  %-18s %s\n' 'Early stop:' \
             "a scan stops iterating when its lane review finds it exhausted and its latest iteration added no finding"
+        printf '  %-18s %s\n' 'Time:' \
+            "the planning estimate covers one security pass; each scan runs its iterations one after another, each later iteration adds about one scan session and one lane review to the slowest scan's time, and each later iteration's request carries all of its scan's earlier validated reports"
         printf '  %-18s %s scan iterations and %s lane reviews per repository, then 1 consolidation review; with at most %s fresh relaunch each, up to %s scan sessions and %s lane review sessions; AI credit use grows with each session\n' \
             'Model sessions:' \
             "$((SECURITY_SCAN_COUNT * SECURITY_SCAN_ITERATIONS))" \
@@ -2506,16 +2511,16 @@ security_scans_text() {
     fi
     if ((SECURITY_SCAN_ITERATIONS > 1 && SECURITY_COACHING_ENABLED)); then
         printf '  %-18s %s\n' 'Coaching:' \
-            "${CHEERLEADER_MODEL} at ${CHEERLEADER_REASONING_EFFORT} (${CHEERLEADER_MODEL_CATALOG_MEMBERSHIP}); before a scan's next iteration, when its latest iteration added no finding, its lane state is slowing or exhausted, or its session needed a report request or was compacted, one advisory session with read-only snapshot tools and at most $(security_coaching_timeout_seconds) seconds writes a coaching note that only that scan's next iteration receives; up to $((SECURITY_SCAN_COUNT * (SECURITY_SCAN_ITERATIONS - 1) * (1 + SECURITY_SCAN_RELAUNCH_LIMIT))) coaching sessions with relaunches; a failed or rejected note never stops a scan, while a declined coaching request, like any provider refusal, removes the cheerleader model from the rest of this repository's review"
+            "${CHEERLEADER_MODEL} at ${CHEERLEADER_REASONING_EFFORT} (${CHEERLEADER_MODEL_CATALOG_MEMBERSHIP}); before a scan's next iteration, when its latest iteration added no finding or only refined earlier findings, its lane state is slowing or exhausted, or its session needed a report request or was compacted, one advisory session with read-only snapshot tools and at most $(security_coaching_timeout_seconds) seconds writes a coaching note that only that scan's next iteration receives; up to $((SECURITY_SCAN_COUNT * (SECURITY_SCAN_ITERATIONS - 1) * (1 + SECURITY_SCAN_RELAUNCH_LIMIT))) coaching sessions with relaunches; a failed or rejected note never stops a scan, while a declined coaching request, like any provider refusal, removes the cheerleader model from the rest of this repository's review"
     elif ((SECURITY_SCAN_ITERATIONS > 1)); then
         printf '  %-18s %s\n' 'Coaching:' \
             "off (--cheerleader-model none); the runner still records each scan's coaching signals"
     fi
     if ((SECURITY_SCAN_ITERATIONS > 1 && REMEMBER_PREFERENCES)); then
-        printf '  %-18s %s\n' 'Coaching learnings:' \
+        printf '  %-18s %s\n' 'Learnings:' \
             "this run's coaching outcomes are added, as counts by model and configuration only, to the user-only learnings store under the launcher state; rhyolite-summary --coaching-learnings reports them"
     elif ((SECURITY_SCAN_ITERATIONS > 1)); then
-        printf '  %-18s %s\n' 'Coaching learnings:' \
+        printf '  %-18s %s\n' 'Learnings:' \
             "this run writes coaching-outcomes.json; the learnings store is updated only when preferences are remembered"
     fi
     printf '  %-18s %s\n' 'Failure analysis:' \
@@ -3893,9 +3898,15 @@ resolve_security_model_spec() {
 # words after a severity or confidence level) but requires every structural
 # element. `validate` prints the finding count. `evidence` also writes a copy
 # whose finding headers read `Finding <label>-<n>:` and appends those IDs to
-# the IDs file. On failure it prints one diagnostic and returns 1.
+# the IDs file. `normalize` renumbers, in place and before validation, the
+# finding headings that carry the scan's own label, such as `Finding C3-1:`,
+# as `Finding 1:`, and prints how many it renumbered. `refinements` prints
+# the finding count and how many findings refine an earlier finding. On
+# failure it prints one diagnostic and returns 1.
 #   security_scan_report_tool validate <report>
 #   security_scan_report_tool evidence <report> <label> <evidence> <ids-file>
+#   security_scan_report_tool normalize <report> <own-label>
+#   security_scan_report_tool refinements <report>
 security_scan_report_tool() {
     python3 - "${SECURITY_SCAN_FINDING_LIMIT}" "$@" <<'PY'
 import re
@@ -3923,6 +3934,33 @@ def fail(message):
     sys.exit(1)
 
 
+if mode == "normalize":
+    # A later iteration's request shows the earlier reports with relabelled
+    # headings, such as `Finding C1-1:`, and a model may head its own
+    # findings the same way. Inside SECURITY FINDINGS, a heading that carries
+    # exactly this scan's own label, such as `Finding C3-1:`, becomes
+    # `Finding 1:`; any other label stays and fails validation.
+    own = sys.argv[4]
+    if not re.fullmatch(r"[A-F][1-9]?", own):
+        fail("The scan's own finding label is invalid.")
+    OWN = re.compile(r"^(\s*(?:[-*+]\s+)?Finding\s+)" + own + r"-([0-9]{1,3}\s*:)")
+    try:
+        with open(report_path, encoding="utf-8") as stream:
+            rows = stream.read().split("\n")
+    except (OSError, UnicodeError):
+        fail("The scan report could not be read as UTF-8 text.")
+    starts = [i for i, row in enumerate(rows) if row.strip() == "SECURITY FINDINGS"]
+    ends = [i for i, row in enumerate(rows) if row.strip() == "COVERAGE"]
+    renumbered = 0
+    if len(starts) == 1 and len(ends) == 1 and starts[0] < ends[0]:
+        for index in range(starts[0] + 1, ends[0]):
+            rows[index], count = OWN.subn(r"\g<1>\g<2>", rows[index], count=1)
+            renumbered += count
+    if renumbered:
+        with open(report_path, "w", encoding="utf-8") as stream:
+            stream.write("\n".join(rows))
+    print(renumbered)
+    sys.exit(0)
 try:
     with open(report_path, encoding="utf-8") as stream:
         lines = stream.read().splitlines()
@@ -4009,6 +4047,13 @@ if mode == "evidence":
     with open(ids_path, "a", encoding="utf-8") as stream:
         for block in blocks:
             stream.write(f"{label}-{block['number']}\n")
+elif mode == "refinements":
+    # A Behavior value may start on its next line or set the marker in
+    # backticks or bold, as the iteration prompts show it.
+    REFINES = re.compile(r"[\s`*_]*Refines\s+[A-F][1-9]?-[0-9]{1,3}\b", re.IGNORECASE)
+    print(len(blocks), sum(1 for block in blocks
+                           if REFINES.match(block["fields"]["Behavior"])))
+    sys.exit(0)
 elif mode != "validate":
     fail("Unknown scan report tool mode.")
 print(len(blocks))
@@ -4277,9 +4322,10 @@ resolve_security_scan_reuse() {
             "${SECURITY_ITERATION_PACKET_PROTOCOL}" \
             "$(
                 if ((SECURITY_COACHING_ENABLED)); then
-                    printf 'on|%s|%s|%s:%s' "${SECURITY_COACHING_PROTOCOL}" \
+                    printf 'on|%s|%s|%s:%s|%s' "${SECURITY_COACHING_PROTOCOL}" \
                         "${SECURITY_COACHING_NOTE_PROTOCOL}" \
-                        "${CHEERLEADER_MODEL}" "${CHEERLEADER_REASONING_EFFORT}"
+                        "${CHEERLEADER_MODEL}" "${CHEERLEADER_REASONING_EFFORT}" \
+                        "${SECURITY_COACHING_TRIGGERS}"
                 else
                     printf off
                 fi
@@ -4379,17 +4425,18 @@ earlier_coaching = (earlier.get("Coaching")
                     if isinstance(earlier.get("Coaching"), dict) else None)
 # Coaching notes shaped the earlier later iterations too, so the earlier
 # plan's lane coaching must match this plan's: both off, or both on with the
-# same protocols and the same cheerleader model and effort. A plan from
-# before lane coaching has none and never matches.
+# same protocols, the same coaching signals, and the same cheerleader model
+# and effort. A plan from before lane coaching has none and never matches.
 if coaching == "off":
     coaching_matches = (earlier_coaching is not None
                         and earlier_coaching.get("Enabled") is False)
 else:
-    _, coaching_protocol, note_protocol, cheerleader = coaching.split("|", 3)
+    _, coaching_protocol, note_protocol, cheerleader, triggers = coaching.split("|", 4)
     coaching_matches = (
         earlier_coaching is not None and earlier_coaching.get("Enabled") is True
         and earlier_coaching.get("Protocol") == coaching_protocol
         and earlier_coaching.get("NoteProtocol") == note_protocol
+        and earlier_coaching.get("Triggers") == triggers.split()
         and f"{earlier_coaching.get('Model')}:{earlier_coaching.get('ReasoningEffort')}"
         == cheerleader)
 # Later iterations follow their own lane's earlier lane review packets and
@@ -4604,7 +4651,7 @@ if [[ -n "${MECHANICAL_MODEL_SPEC}" &&
 fi
 case "${SECURITY_SCAN_ITERATIONS_INPUT}" in
     ''|default) SECURITY_SCAN_ITERATIONS=1 ;;
-    [1-3]) SECURITY_SCAN_ITERATIONS="${SECURITY_SCAN_ITERATIONS_INPUT}" ;;
+    [1-8]) SECURITY_SCAN_ITERATIONS="${SECURITY_SCAN_ITERATIONS_INPUT}" ;;
     *)
         security_scan_usage_error \
             'The security scan iteration count is invalid.' \
@@ -4633,7 +4680,7 @@ if [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]] &&
     security_scan_usage_error \
         'Cross-lane iteration mode requires iterative security scans.' \
         'With one iteration per scan there is no later round for a shared briefing to guide.' \
-        'Pass --scan-iterations 2 or 3 with --iteration-mode cross-lane, or remove --iteration-mode.'
+        'Pass --scan-iterations 2 through 8 with --iteration-mode cross-lane, or remove --iteration-mode.'
 fi
 # Lane coaching runs only between a lane's iterations. With iterations it is
 # on by default, on the review model at its reasoning effort.
@@ -4653,7 +4700,7 @@ if ((SECURITY_SCAN_ITERATIONS == 1)); then
         security_scan_usage_error \
             'A cheerleader model requires iterative security scans.' \
             'Coaching runs only between the iterations of a security scan lane.' \
-            'Pass --scan-iterations 2 or 3 with --cheerleader-model, or remove --cheerleader-model.'
+            'Pass --scan-iterations 2 through 8 with --cheerleader-model, or remove --cheerleader-model.'
     fi
 elif [[ "${CHEERLEADER_MODEL_SPEC}" != none ]]; then
     SECURITY_COACHING_ENABLED=1
@@ -7605,6 +7652,18 @@ security_scan_harness_failure_blocks_relaunch() {
     return 1
 }
 
+# A harness CLI that refused a session invocation before it reached a model,
+# such as Copilot CLI 1.0.118-2 refusing a resumed session's --agent given
+# with --model, fails every rerun that reaches the same invocation. The
+# patterns match the failure analysis's harness-invocation rule.
+security_scan_errors_report_cli_rejection() {
+    grep -Eq \
+        -e "^error: (option '|unknown option |too many arguments|missing required argument|required option |unknown command )" \
+        -e '^No such agent: ' \
+        -e '^Failed to select agent: ' \
+        "$1" 2>/dev/null
+}
+
 # Classify one failed scan attempt from its own artifacts, in the main review
 # path's order: a failed adapter function is final, a provider refusal is
 # never retried, a timeout is final, and the adapter's transient-failure or
@@ -7619,6 +7678,8 @@ security_scan_failure_class() {
 
     if [[ "${problem}" == harness ]]; then
         printf 'harness'
+    elif security_scan_errors_report_cli_rejection "${error_file}"; then
+        printf 'harness-invocation'
     elif [[ "${outcome}" == refused ]] &&
         ! security_scan_harness_failure_blocks_relaunch \
             "${error_file}" "${outcome}"; then
@@ -7714,6 +7775,9 @@ security_scan_failure_text() {
             ;;
         harness)
             printf 'the harness could not prepare, verify, or clean up the scan session'
+            ;;
+        harness-invocation)
+            printf 'the harness CLI refused a session invocation before it reached a model, so a rerun that reaches the same invocation fails the same way until Rhyolite and the installed harness CLI match'
             ;;
         interrupted)
             printf 'the scan was interrupted before completion'
@@ -7857,7 +7921,7 @@ security_scan_collect_output() {
 # SCAN_ATTEMPT_DIAGNOSTIC to the runner's own diagnostic, and returns 1.
 security_scan_accept_report() {
     local reply="$1"
-    local count=''
+    local count='' renumbered=''
 
     rm -f -- "${scan_report}"
     if ! {
@@ -7874,6 +7938,18 @@ security_scan_accept_report() {
         printf 'Scan report extraction failed: %s\n' \
             "${SCAN_ATTEMPT_DIAGNOSTIC}" >> "${scan_error}"
         return 1
+    fi
+    # A later iteration may head its findings with its own relabelled IDs,
+    # copied from the earlier reports in its request, as scan C of run
+    # 20261127-195157 did; they are renumbered before validation.
+    renumbered="$(
+        security_scan_report_tool normalize "${scan_report}" "${scan_label}"
+    )" || renumbered=0
+    if [[ "${renumbered}" =~ ^[1-9][0-9]*$ ]]; then
+        printf '\nRhyolite renumbered %s finding heading(s) that carried this scan'"'"'s own finding IDs, such as Finding %s-1:, as Finding 1: and so on before validating the report.\n' \
+            "${renumbered}" "${scan_label}" >> "${scan_timeline}"
+        review_progress "${scan_subject}" 'security-scan' \
+            "scan ${scan_label} headed ${renumbered} finding(s) with its own finding IDs; renumbered them before validation"
     fi
     if ! count="$(security_scan_report_tool validate "${scan_report}")"; then
         SCAN_ATTEMPT_PROBLEM='invalid-report'
@@ -8820,13 +8896,14 @@ PY
 }
 
 # Measure this lane's coaching signals after iteration <after>: the latest
-# iteration's finding count, report request, and context compactions, the
-# lane's findings so far, and the latest lane state from its lane review
-# packet or, in cross-lane mode, from the shared briefing. Sets the caller's
-# coaching_* variables; coaching_triggers lists the signals that fired.
+# iteration's finding count, whether every one of its findings refines an
+# earlier finding, its report request and context compactions, the lane's
+# findings so far, and the latest lane state from its lane review packet or,
+# in cross-lane mode, from the shared briefing. Sets the caller's coaching_*
+# variables; coaching_triggers lists the signals that fired.
 security_lane_coaching_signals() {
     local after="$1"
-    local iteration state_file='' packet value=''
+    local iteration state_file='' packet value='' refinements=''
 
     coaching_triggers=''
     coaching_lane_findings=0
@@ -8857,7 +8934,15 @@ security_lane_coaching_signals() {
         sed -n 's/^\(LANE\|SCANS\) STATE: \([a-z]*\)$/\2/p' \
             "${packet}" 2>/dev/null | head -n 1
     )"
+    if ((after > 1 && coaching_latest_findings > 0)); then
+        refinements="$(
+            security_scan_report_tool refinements \
+                "${lane_directory}/iteration-${after}/scan-report.txt" 2>/dev/null
+        )" || refinements=''
+    fi
     ((coaching_latest_findings > 0)) || coaching_triggers+=' no-new-findings'
+    [[ "${refinements}" != "${coaching_latest_findings} ${coaching_latest_findings}" ]] ||
+        coaching_triggers+=' only-refinements'
     case "${coaching_lane_state}" in
         slowing) coaching_triggers+=' lane-slowing' ;;
         exhausted) coaching_triggers+=' lane-exhausted' ;;
@@ -9605,7 +9690,9 @@ record_security_coaching_outcomes() {
     if result="$(record_security_coaching_learnings "${outcomes}" 2>> "${error_path}")" &&
         [[ "${result}" =~ ^[0-9]+$ ]]; then
         review_progress "${slug}" 'coaching-learnings' \
-            "${result} lane boundaries added to the coaching learnings store"
+            "${result} lane $(
+                ((result == 1)) && printf 'boundary' || printf 'boundaries'
+            ) added to the coaching learnings store"
     else
         printf 'Coaching learnings were not updated: %s\n' \
             "${result:-the learnings store could not be updated}" >> "${error_path}"
@@ -10926,6 +11013,7 @@ STEPS = {
     "missing-briefing": "A cross-lane briefing returned no valid packet. Rerun, choose another consolidation model, or use per-lane iterations.",
     "invalid-briefing": "A cross-lane briefing returned no valid packet. Rerun, choose another consolidation model, or use per-lane iterations.",
     "harness": "Rhyolite could not prepare, verify, or clean up a session. Read the named errors.txt, and report a Rhyolite defect when it repeats.",
+    "harness-invocation": "The harness CLI refused a session invocation before it reached a model, so a rerun that reaches the same invocation fails the same way. Update Rhyolite or the harness CLI so that they match, and report the CLI version and the named errors.txt lines to the Rhyolite maintainers.",
     "reuse-verification": "A reused report or packet no longer matched its approved SHA-256 digest or contract. Approve a new plan, which verifies the earlier run again, or run that scan again without --reuse-scans.",
     "iteration-not-prepared": "Rhyolite could not prepare a lane's next iteration. Read the lane's errors.txt, and report a Rhyolite defect when it repeats.",
 }

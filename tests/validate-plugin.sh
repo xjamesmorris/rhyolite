@@ -1270,7 +1270,9 @@ for coaching_iteration_prompt in "${SKILL_ROOT}/security-iteration-prompt.txt" \
         tr '\n' ' ' < "${coaching_iteration_prompt}" | sed -E 's/[[:space:]]+/ /g' |
             grep -Fq 'When the line `Coaching note for this iteration:` follows the' &&
         tr '\n' ' ' < "${coaching_iteration_prompt}" | sed -E 's/[[:space:]]+/ /g' |
-            grep -Fq 'Under LIMITATIONS, also say where you got stuck' ||
+            grep -Fq 'Under LIMITATIONS, also say where you got stuck' &&
+        tr '\n' ' ' < "${coaching_iteration_prompt}" | sed -E 's/[[:space:]]+/ /g' |
+            grep -Fq "Number this iteration's findings \`Finding 1:\`, \`Finding 2:\`, and so on" ||
         fail "An iteration request lost its coaching or psychological-safety guidance: ${coaching_iteration_prompt}"
 done
 for iteration_mode_file in "${SKILL}" "${WORKER_AGENT}" \
@@ -9321,11 +9323,11 @@ emit_mock_scan_report() {
             '  - Remediation: Check the sum for overflow before comparing.'
     else
         printf '%s\n' \
-            'Finding 1: Length arithmetic overflows before the bounds check' \
+            "Finding ${mock_finding_prefix-}1: Length arithmetic overflows before the bounds check" \
             'Severity: Medium' \
             'Confidence: High' \
             'Location: src/parser.c:203-207' \
-            'Behavior: A 32-bit length sum wraps before it is compared.' \
+            "Behavior: ${mock_behavior_prefix-}A 32-bit length sum wraps before it is compared." \
             'Exploit path: A crafted record reaches the parser and passes the' \
             'wrapped check.' \
             'Impact: Out-of-bounds read of adjacent memory.' \
@@ -9462,6 +9464,8 @@ if [[ "$(head -n 1 -- "${mock_worker_request}")" == \
 fi
 # A parallel security-only scan answers with one scan report and exits.
 if grep -Fxq 'RHYOLITE_SECURITY_SCAN_V1' "${mock_worker_request}"; then
+    mock_finding_prefix=''
+    mock_behavior_prefix=''
     # A later iteration of one scan carries the iteration addendum; its
     # request is logged per scan and iteration, and the first iterations'
     # identical requests per model.
@@ -9470,6 +9474,17 @@ if grep -Fxq 'RHYOLITE_SECURITY_SCAN_V1' "${mock_worker_request}"; then
             sed -n 's/^This is iteration \([0-9]\) of [0-9] of security scan \([A-F]\)\. .*/\2.\1/p' \
                 "${mock_worker_request}" | head -n 1
         )"
+        # MOCK_SCAN_OWN_LABEL_HEADINGS lists the scans whose later iterations
+        # head their findings with their own relabelled IDs, such as
+        # `Finding C3-1:`, as scan C of run 20261127-195157 did, and
+        # MOCK_SCAN_REFINES_ONLY the scans whose later iterations only refine
+        # the scan's first finding, in backticks as the prompts show it.
+        if [[ ",${MOCK_SCAN_OWN_LABEL_HEADINGS-}," == *",${mock_iteration_key%%.*},"* ]]; then
+            mock_finding_prefix="${mock_iteration_key%%.*}${mock_iteration_key#*.}-"
+        fi
+        if [[ ",${MOCK_SCAN_REFINES_ONLY-}," == *",${mock_iteration_key%%.*},"* ]]; then
+            mock_behavior_prefix="\`Refines ${mock_iteration_key%%.*}1-1:\` "
+        fi
         cp -- "${mock_worker_request}" \
             "${MOCK_LOG}.iteration-request.${mock_iteration_key:-unknown}"
         if [[ -n "${MOCK_ITERATION_BLOCK_PID_DIRECTORY-}" ]]; then
@@ -18054,7 +18069,7 @@ expect_security_scan_rejection concurrency \
     --security-scans 2 --scan-concurrency 7
 expect_security_scan_rejection iterations \
     'The security scan iteration count is invalid.' \
-    --security-scans 2 --scan-iterations 4
+    --security-scans 2 --scan-iterations 9
 expect_security_scan_rejection iterations-single \
     'Iterative security scans require multiple security scans.' \
     --security-scans 1 --scan-iterations 2
@@ -18264,11 +18279,11 @@ if (scans.Count !== 6 ||
   throw new Error(`unexpected six-scan plan: ${JSON.stringify(scans)}`);
 }
 JS
-# Iterations are approval-bound plan data: each lane runs up to three fresh
+# Iterations are approval-bound plan data: each lane runs up to eight fresh
 # sessions, with a lane review on the consolidation model between them, or
 # in cross-lane mode one briefing per round. Iterative lanes tolerate up to
 # half of the lanes failing, so two lanes need one.
-for security_scan_iterations in 3 1 cross-lane coach no-coach; do
+for security_scan_iterations in 3 1 cross-lane coach no-coach 8; do
     security_scan_iteration_arguments=(--scan-iterations "${security_scan_iterations}")
     case "${security_scan_iterations}" in
         cross-lane)
@@ -18296,6 +18311,18 @@ for security_scan_iterations in 3 1 cross-lane coach no-coach; do
         >"${security_scan_root}/iterations-${security_scan_iterations}-plan.json" ||
         fail "Plan-only resolution failed for ${security_scan_iterations} scan iterations."
 done
+# The highest iteration count plans every session of every lane.
+node - "${security_scan_root}/iterations-8-plan.json" <<'JS' ||
+const fs = require("fs");
+const plan = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const policy = plan.SecurityScans.Iterations;
+if (policy.Count !== 8 || policy.Mode !== "per-lane" ||
+    policy.MaxScanSessions !== 32 || policy.MaxLaneReviewSessions !== 28 ||
+    policy.Coaching?.MaxSessions !== 28) {
+  throw new Error(`unexpected eight-iteration plan: ${JSON.stringify(policy)}`);
+}
+JS
+    fail 'The eight-iteration plan did not bind every scan and lane review session.'
 node - "${security_scan_root}/iterations-3-plan.json" \
     "${security_scan_root}/iterations-1-plan.json" \
     "${security_scan_root}/iterations-cross-lane-plan.json" <<'JS'
@@ -18363,8 +18390,8 @@ const fs = require("fs");
 const [iterative, crossLane, coached, uncoached] = process.argv.slice(2).map(
   (file) => JSON.parse(fs.readFileSync(file, "utf8")));
 const coaching = iterative.SecurityScans.Iterations.Coaching;
-const triggers = ["no-new-findings", "lane-slowing", "lane-exhausted",
-  "report-request", "context-compaction"];
+const triggers = ["no-new-findings", "only-refinements", "lane-slowing",
+  "lane-exhausted", "report-request", "context-compaction"];
 if (coaching?.Enabled !== true ||
     coaching.Protocol !== "RHYOLITE_SECURITY_COACHING_V1" ||
     coaching.NoteProtocol !== "RHYOLITE_SECURITY_COACHING_NOTE_V1" ||
@@ -18907,6 +18934,62 @@ if (outcomes.Kind !== "rhyolite-coaching-outcomes" || outcomes.Schema !== 1 ||
 }
 JS
 
+# A later iteration may head its findings with its own relabelled IDs, as
+# scan C of run 20261127-195157 did: scan B's later iterations write
+# `Finding B2-1:`, which the runner renumbers as `Finding 1:` before it
+# validates the report, so no report request is needed. Scan A's later
+# iterations only refine its first finding, which fires the
+# only-refinements coaching signal before its third iteration.
+SECURITY_SCAN_CASE_SCANS=(
+    --security-scans 2 --scan-iterations 3
+    --cheerleader-model claude-fable-5.1:high
+)
+run_security_scan_case iteration-variations \
+    MOCK_SCAN_OWN_LABEL_HEADINGS=B MOCK_SCAN_REFINES_ONLY=A
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/iteration-variations/stdout" >&2
+    fail "An iterative run with own-label headings and refinements failed with exit ${SECURITY_SCAN_CASE_EXIT}."
+fi
+security_scan_variations="${SECURITY_SCAN_CASE_REPOSITORY}/security-scans"
+for security_scan_variation in 2 3; do
+    grep -Fxq "Finding B${security_scan_variation}-1: Length arithmetic overflows before the bounds check" \
+        "${security_scan_variations}/scan-b/iteration-${security_scan_variation}/final-reply.txt" &&
+        grep -Fxq 'Finding 1: Length arithmetic overflows before the bounds check' \
+            "${security_scan_variations}/scan-b/iteration-${security_scan_variation}/scan-report.txt" &&
+        ! grep -Fq "Finding B${security_scan_variation}-1:" \
+            "${security_scan_variations}/scan-b/iteration-${security_scan_variation}/scan-report.txt" &&
+        grep -Fxq "Finding B${security_scan_variation}-1: Length arithmetic overflows before the bounds check" \
+            "${security_scan_variations}/evidence/scan-b-${security_scan_variation}.txt" &&
+        grep -Fq 'Rhyolite renumbered 1 finding heading(s) that carried this scan' \
+            "${security_scan_variations}/scan-b/iteration-${security_scan_variation}/analysis-timeline.txt" &&
+        grep -Fq '"Status":"Completed","FindingCount":1,' \
+            "${security_scan_variations}/scan-b/iteration-${security_scan_variation}/scan-state.json" &&
+        grep -Fq '"ReportRequest":"NotNeeded"' \
+            "${security_scan_variations}/scan-b/iteration-${security_scan_variation}/scan-state.json" &&
+        grep -Fq "scan B${security_scan_variation} headed 1 finding(s) with its own finding IDs; renumbered them before validation" \
+            "${security_scan_root}/iteration-variations/stdout" ||
+        fail "Scan B iteration ${security_scan_variation}'s own-label finding headings were not renumbered before validation."
+done
+grep -Fxq 'Finding 1: Length arithmetic overflows before the bounds check' \
+    "${security_scan_variations}/scan-b/scan-report.txt" &&
+    grep -Fxq 'Finding B2-1: Length arithmetic overflows before the bounds check' \
+        "${security_scan_variations}/scan-b/lane-evidence/iteration-2.txt" &&
+    ! grep -Fq 'renumbered' "${security_scan_variations}/scan-b/analysis-timeline.txt" &&
+    [[ -f "${mock_log}.coaching-request.A.2" ]] &&
+    ! compgen -G "${mock_log}.coaching-request.A.1" >/dev/null &&
+    ! compgen -G "${mock_log}.coaching-request.B.*" >/dev/null &&
+    grep -Fxq 'Signals: only-refinements' "${mock_log}.coaching-request.A.2" &&
+    grep -Fxq 'Behavior: `Refines A1-1:` A 32-bit length sum wraps before it is compared.' \
+        "${security_scan_variations}/scan-a/iteration-2/scan-report.txt" &&
+    grep -Fq '"AfterIteration":1,"NextIteration":2,"Mode":"per-lane","Triggers":[],' \
+        "${security_scan_variations}/scan-a/coaching-log.jsonl" &&
+    grep -Fq '"AfterIteration":2,"NextIteration":3,"Mode":"per-lane","Triggers":["only-refinements"],' \
+        "${security_scan_variations}/scan-a/coaching-log.jsonl" &&
+    grep -Fq 'Mock coaching for scan A after iteration 2:' \
+        "${mock_log}.iteration-request.A.3" ||
+    fail 'A later iteration that only refined earlier findings did not fire the only-refinements coaching signal.'
+
 # With remembered preferences, each iterative run adds its coaching outcomes,
 # as counts by harness, coached model, effort, context tier, and iteration
 # mode only, to the user-only coaching learnings store under the launcher
@@ -18924,7 +19007,7 @@ for security_coaching_learnings_case in coaching-learnings coaching-learnings-ag
         -- --remember-preferences
     SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
     [[ "${SECURITY_SCAN_CASE_EXIT}" -eq 0 ]] &&
-        grep -Fq 'Coaching learnings: ' \
+        grep -Fq "$(printf '  %-18s %s' 'Learnings:' 'this run')" \
             "${security_scan_root}/${security_coaching_learnings_case}/stdout" &&
         grep -Fq '| coaching-learnings | 2 lane boundaries added to the coaching learnings store' \
             "${security_scan_root}/${security_coaching_learnings_case}/stdout" ||

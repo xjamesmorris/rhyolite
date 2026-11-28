@@ -7745,15 +7745,15 @@ assert_scan_launcher_rejected launcher-scan-concurrency-invalid \
     'The requested security scan concurrency is invalid.'
 # Iterations reach the setup block only with multiple scans and above one.
 run_scan_launcher launcher-scan-iterations "${launcher_scan_state}" \
-    --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 3
+    --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 8
 assert_scan_launcher_block launcher-scan-iterations \
     'gpt-5.6-sol:max claude-opus-5.5:max ' \
     SecurityScans=2 \
     ScanModel=claude-opus-5.5:max \
     ConsolidationModel=gpt-5.6-sol:max \
-    ScanIterations=3
+    ScanIterations=8
 assert_contains "${launcher_scan_stderr}" \
-    'Security scans: 2 (scan A gpt-5.6-sol:max; claude-opus-5.5:max); consolidation gpt-5.6-sol:max; 3 iterations per scan.' \
+    'Security scans: 2 (scan A gpt-5.6-sol:max; claude-opus-5.5:max); consolidation gpt-5.6-sol:max; 8 iterations per scan.' \
     'Launcher iterative scan summary'
 run_scan_launcher launcher-scan-iterations-one "${launcher_scan_state}" \
     --security-scans 2 --scan-model claude-opus-5.5 --scan-iterations 1
@@ -7763,7 +7763,7 @@ assert_scan_launcher_block launcher-scan-iterations-one \
     ScanModel=claude-opus-5.5:max \
     ConsolidationModel=gpt-5.6-sol:max
 run_scan_launcher launcher-scan-iterations-invalid "${launcher_scan_state}" \
-    --scan-iterations 4
+    --scan-iterations 9
 assert_scan_launcher_rejected launcher-scan-iterations-invalid \
     'The requested security scan iteration count is invalid.'
 run_scan_launcher launcher-scan-iterations-single "${launcher_scan_state}" \

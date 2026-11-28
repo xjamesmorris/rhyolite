@@ -110,5 +110,15 @@ harness, the lane and cheerleader models and efforts, the context tier, the
 iteration mode, the sample size, and caveats. Do not record repository
 names, paths, findings, or note text.
 
-- None yet. The mocked validation suite verifies the mechanics only; live
-  runs have not yet produced learnings.
+- 2026-11-27, run `20261127-195157-3e1deb442a4fc79d`: Copilot CLI
+  1.0.118-2, `long_context`, per-lane, three lanes of three iterations on
+  `gpt-5.3-codex`, `grok-4.7`, and `mai-code-2`, each at `xhigh`, with the
+  default cheerleader, `gpt-5.3-codex` at `xhigh`. No coaching signal fired
+  at any of the six boundaries: every iteration reported at least one
+  finding, and every lane review judged its lane productive, so no coach
+  ran. Five boundaries had a completed next iteration, and four of those
+  were productive. The unproductive one followed an iteration whose only
+  finding refined an earlier finding, and the ledger rejected its next
+  iteration's only finding. That single case motivated the
+  `only-refinements` signal; it is an anecdote, not evidence. Every later
+  iteration said under LIMITATIONS where it got stuck, as its request asks.

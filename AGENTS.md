@@ -175,12 +175,12 @@ supported and must not drive new work.
   gets the same pre-launch model check. `--scan-concurrency 1-6|default`
   limits how many scans run at once (default three); it is not remembered
   and reaches the setup block as `ScanConcurrency=`. `--scan-iterations
-  1-3|default` runs each of two to six scans as a lane of that many
+  1-8|default` runs each of two to six scans as a lane of that many
   iterations; it is not remembered and reaches the setup block as
   `ScanIterations=`. `--iteration-mode
   per-lane|cross-lane|default` accepts `cross-lane` only with
-  `--scan-iterations 2` or `3`, is not remembered, and reaches the setup
-  block as `IterationMode=cross-lane`. `--mechanical-model
+  `--scan-iterations 2` through `8`, is not remembered, and reaches the
+  setup block as `IterationMode=cross-lane`. `--mechanical-model
   MODEL[:EFFORT]|default` names the approval-bound model for mechanical
   worker phases, currently the report-repair confidence edit; guided setup
   never asks for it, preferences do not remember it, a Copilot model that was
@@ -188,9 +188,9 @@ supported and must not drive new work.
   it as `MechanicalModel=`. `--cheerleader-model
   MODEL[:EFFORT]|default|none` names the approval-bound lane coaching model
   of iterative scans, or turns coaching off; it requires `--scan-iterations
-  2` or `3`, guided setup never asks for it, preferences do not remember
-  it, a Copilot model that was not already checked gets the same pre-launch
-  check, and the launcher passes it as `CheerleaderModel=`.
+  2` through `8`, guided setup never asks for it, preferences do not
+  remember it, a Copilot model that was not already checked gets the same
+  pre-launch check, and the launcher passes it as `CheerleaderModel=`.
   `--min-successful-scans
   1-6|default`, `--commit <full-sha>`, and `--reuse-scans <run output
   folder>` add `MinimumSuccessfulScans=`, `Commit=`, and `ReuseScans=` to the
@@ -535,7 +535,7 @@ supported and must not drive new work.
   also imports the contiguous later iterations and lane review packets of
   the same lane of an earlier per-lane run whose lane reviews ran on the
   approved consolidation model and effort and whose approved lane coaching
-  (`Iterations.Coaching`: off, or on with the same protocols and
+  (`Iterations.Coaching`: off, or on with the same protocols, signals, and
   cheerleader model and effort) matches. Their digests are approval-bound
   as `Reuse.LaterIterations` and `Reuse.LaneReviews`, each is validated
   again (packets against the lane's finding IDs) before use, a mismatch
@@ -544,10 +544,10 @@ supported and must not drive new work.
   only. Every folder and file on the way must be owned by the current user,
   must not be a symbolic link, and must not be writable by others.
 - Iterative security scans are approval-bound as `SecurityScans.Iterations`.
-  With `--scan-iterations 2` or `3` and two to six scans, each scan is a
-  lane of up to that many iterations, each a fresh session and runtime home
-  on the lane's approved model, effort, and context. The first iteration
-  keeps the identical `RHYOLITE_SECURITY_SCAN_V1` request; a later
+  With `--scan-iterations 2` through `8` and two to six scans, each scan
+  is a lane of up to that many iterations, each a fresh session and
+  runtime home on the lane's approved model, effort, and context. The first
+  iteration keeps the identical `RHYOLITE_SECURITY_SCAN_V1` request; a later
   iteration's request adds the `security-iteration-prompt.txt` addendum
   (`RHYOLITE_SECURITY_SCAN_ITERATION_V1`) with only its own lane's earlier
   validated reports and packet, as request text outside the session root.
@@ -609,8 +609,9 @@ supported and must not drive new work.
   `--cheerleader-model` names another model, and `none` turns the sessions
   off (`Enabled: false`) while the runner still evaluates and records every
   lane's coaching signals. Before each later iteration of a lane, the runner
-  measures `no-new-findings`, `lane-slowing`, `lane-exhausted`,
-  `report-request`, and `context-compaction` from its own state records and
+  measures `no-new-findings`, `only-refinements`, `lane-slowing`,
+  `lane-exhausted`, `report-request`, and `context-compaction` from its own
+  state records and
   the latest lane review packet or shared briefing; when one fires, one
   advisory session on the cheerleader model, with the read-only snapshot
   tools and enforcement of a lane review, receives

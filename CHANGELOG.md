@@ -7,10 +7,11 @@
 - Lane coaching for iterative scans, adapted from the "cheerleader" consult
   of the BinChomp exploit pipeline (Valentina Palmiotti, BSides Canberra
   2026). Before a lane's next iteration, when its latest iteration added no
-  finding, its lane review or shared briefing judged it slowing or
-  exhausted, or its session needed a report request or was compacted, one
-  advisory session on the cheerleader model, with the read-only snapshot
-  tools of a lane review, reads the new private `security-lane-cheerleader`
+  finding or only refined earlier findings, its lane review or shared
+  briefing judged it slowing or exhausted, or its session needed a report
+  request or was compacted, one advisory session on the cheerleader model,
+  with the read-only snapshot tools of a lane review, reads the new private
+  `security-lane-cheerleader`
   coaching guide, the runner's signals, and only that lane's evidence, and
   writes a short note: techniques from a fixed vocabulary, the lane's
   pessimism, an analysis, precise questions, bounded next moves, and brief,
@@ -53,10 +54,12 @@
 - Failed-lane analysis: with two to six scans, when a scan, an iteration, a
   lane review, or a cross-lane briefing fails, Rhyolite writes
   `security-scans/lane-failure-analysis.md`. It lists each failed subject,
-  its failed sessions and their records, and record-based next steps, then
-  an advisory root-cause analysis that one fresh session on the
-  consolidation model, with the read-only snapshot tools of a lane review,
-  writes from the failed sessions' sanitized records. Rhyolite validates
+  its failed sessions and their records, and record-based next steps,
+  including a separate class for a session that the harness CLI refused
+  before any model call, then an advisory root-cause analysis that one
+  fresh session on the consolidation model, with the read-only snapshot
+  tools of a lane review, writes from the failed sessions' sanitized
+  records. Rhyolite validates
   that analysis, renders the whole file as inert text, and never lets it
   change the review's outcome; the record-based parts are written even when
   the analysis cannot run. The
@@ -64,8 +67,8 @@
   `security-scans.json` adds `LaneFailureAnalysis`, and a failed
   repository's `failure-analysis.md` points to the file.
 - Cross-lane iterative scans: `--iteration-mode cross-lane`, with
-  `--scan-iterations 2` or `3`, runs the scan lanes in rounds. After each
-  round, one briefing on the consolidation model reviews every lane's
+  `--scan-iterations 2` through `8`, runs the scan lanes in rounds. After
+  each round, one briefing on the consolidation model reviews every lane's
   validated reports, verifies their findings in the snapshot, and writes
   one packet of verified and rejected findings, unexplored areas,
   hypotheses, and guidance that every lane's next iteration receives
@@ -81,7 +84,7 @@
   in-session agents accept the option, and plan approval's `Edit setup`
   can change it. It is unavailable with OpenAI Codex CLI.
 - Iterative security scans: with two to six scans, `--scan-iterations 2`
-  or `3` runs each scan as a lane of up to that many iterations. Every
+  through `8` runs each scan as a lane of up to that many iterations. Every
   iteration is a fresh session on the scan's own model; a later iteration
   starts from only its own lane's earlier validated reports and a packet
   from a lane review that runs on the consolidation model between
@@ -90,8 +93,11 @@
   guidance. Lanes never see each other's work, a lane stops early when its
   review finds it exhausted and its latest iteration added no finding, a
   failed lane review or later iteration stops only that lane while its
-  completed iterations remain evidence, and the consolidation ledger
-  classifies every finding of every iteration (IDs such as `B2-4`). The
+  completed iterations remain evidence, and the consolidation ledger classifies every finding of every iteration
+  (IDs such as `B2-4`). A later iteration whose report heads its findings
+  with its own IDs, such as `Finding B2-1:`, which it can copy from the
+  relabelled earlier reports in its request, is renumbered as
+  `Finding 1:` before validation instead of failing. The
   effective plan shows the approval-bound `SecurityScans.Iterations` with
   the lane review model and the most scan and lane review sessions;
   `security-scans.json` adds a `Lane` object per scan. The launcher, the

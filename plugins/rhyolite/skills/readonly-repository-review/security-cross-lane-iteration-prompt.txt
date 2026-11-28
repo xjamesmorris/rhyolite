@@ -16,6 +16,10 @@ unexplored areas, hypotheses, and guidance. Then:
 - Report only findings that are new or that materially correct or extend an
   earlier finding. Begin a refinement's Behavior field with `Refines <ID>:`,
   naming the earlier finding of any scan, such as `Refines B1-3:`.
+- Number this iteration's findings `Finding 1:`, `Finding 2:`, and so on,
+  as the report contract requires. The runner relabels them, such as
+  {{SECURITY_LANE_LABEL}}{{SECURITY_ITERATION_NUMBER}}-1, so never copy the relabelled headings of
+  the earlier reports.
 - Do not repeat a finding that the briefing lists as verified for any scan
   unless you materially refine it. Do not report a finding that the
   briefing rejected unless evidence that you opened and read in this

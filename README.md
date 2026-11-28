@@ -983,8 +983,8 @@ changing any of them requires a new approval.
 
 ### Iterative scans
 
-With two to six scans, `--scan-iterations 2` or `3` turns each scan into a
-lane that keeps looking for what its earlier iterations missed:
+With two to six scans, `--scan-iterations 2` through `8` turns each scan
+into a lane that keeps looking for what its earlier iterations missed:
 
 - Every iteration is a fresh session and runtime home on the scan's own
   approved model, effort, and context. The first iteration gets the
@@ -1001,7 +1001,9 @@ lane that keeps looking for what its earlier iterations missed:
   lane's finding.
 - A later iteration reports only new findings or refinements of earlier
   ones. Finding IDs carry the iteration number, such as `B2-4`, and the
-  consolidation review classifies every finding of every iteration.
+  consolidation review classifies every finding of every iteration. A
+  report whose headings already carry its own IDs, such as
+  `Finding B2-1:`, is renumbered as `Finding 1:` before validation.
 - A lane stops early when its review finds it exhausted and its latest
   iteration added no finding. A failed or invalid lane review stops that
   lane's iterations, a failed later iteration ends the lane, and in both
@@ -1017,12 +1019,19 @@ lane that keeps looking for what its earlier iterations missed:
   plan's `MaxScanSessions` and `MaxLaneReviewSessions` are twice those
   counts. Iterative scans are not remembered and are unavailable with
   OpenAI Codex CLI.
+- A lane's iterations run one after another, so the slowest lane sets the
+  review's length. In one live review, a scan iteration took 4 to 26
+  minutes, depending on its model, and a lane review about 3 minutes; the
+  plan's planning estimate covers only one security pass. Every later
+  iteration's request also carries all of its lane's earlier validated
+  reports, so a long, productive lane needs a model with a large context
+  budget. More iterations buy depth, not speed.
 - `--reuse-scans <run output folder>` works with iterations. A reused scan
   imports its earlier report as its first iteration. With per-lane
   iterations, it also imports the contiguous later iterations and lane
   review packets of the same lane of an earlier per-lane run whose lane
   reviews ran on this plan's consolidation model and effort and whose lane
-  coaching matches this plan's, and resumes at its first missing iteration
+  coaching, including its signals, matches this plan's, and resumes at its first missing iteration
   or lane review. The plan binds each reused report's and packet's SHA-256
   digest, and the run checks each again, packets against the lane's finding
   IDs. Cross-lane runs reuse first iterations only, because later rounds
@@ -1063,8 +1072,9 @@ bounded next moves, and brief, honest encouragement, and never relaxes the
 evidence standard:
 
 - Before each later iteration, Rhyolite measures the lane's coaching
-  signals: its latest iteration added no finding (`no-new-findings`), its
-  lane review or, in cross-lane mode, the shared briefing judged the work
+  signals: its latest iteration added no finding (`no-new-findings`) or
+  only refined earlier findings (`only-refinements`), its lane review or,
+  in cross-lane mode, the shared briefing judged the work
   slowing or exhausted (`lane-slowing`, `lane-exhausted`), or its session
   needed a same-session report request or was compacted (`report-request`,
   `context-compaction`).
@@ -1214,7 +1224,7 @@ family. Every choice can also be given on the command line:
                                        C through F, in order.
 --scan-concurrency 1-6|default         Scans that run at the same time
                                        (default: up to 3).
---scan-iterations 1-3|default          Iterations per scan (default: 1);
+--scan-iterations 1-8|default          Iterations per scan (default: 1);
                                        see Iterative scans.
 --iteration-mode per-lane|cross-lane|default
                                        Lane reviews (default) or one

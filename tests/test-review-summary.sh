@@ -638,7 +638,7 @@ store = {
         "Harness": "claude", "LaneModel": "claude-fable-5.1",
         "LaneReasoningEffort": "high", "ContextTier": "default",
         "IterationMode": "cross-lane",
-        "NotTriggered": counts(0, 0, 0, 0),
+        "NotTriggered": counts(1, 1, 1, 0),
         "Uncoached": counts(12, 3, 3, 0),
         "Coached": counts(20, 14, 15, 1),
         "Techniques": {"precise-question": counts(10, 7, 8, 0)},
@@ -688,6 +688,9 @@ XDG_STATE_HOME="${learnings_state}" "${SUMMARY}" --coaching-learnings \
 assert_contains "${FIXTURE_ROOT}/learnings.md" \
     '## copilot | claude-opus-5.5 at max | long_context | per-lane' \
     'Coaching learnings Markdown group heading'
+assert_contains "${FIXTURE_ROOT}/learnings.md" \
+    '- Not triggered: 1 boundary, 1 productive (100%)' \
+    'Coaching learnings singular boundary count'
 assert_contains "${FIXTURE_ROOT}/learnings.md" \
     '  - premise-check: 12, 12 productive (100%) vs 12, 5 (42%): helpful (p=0.0046, Holm-adjusted 0.0157)' \
     'Coaching learnings Markdown technique line'

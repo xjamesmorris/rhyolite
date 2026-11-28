@@ -144,9 +144,9 @@ above `1` and only as a whole number from `1` through that count. When
 `1` and only as a whole number from `1` through `6`; it limits how many
 scans run at the same time. Never ask for a scan concurrency during setup.
 When `ScanIterations=` is present, accept it only with `SecurityScans=`
-above `1` and only as `2` or `3`; it runs each scan as a lane of that many
-iterations. Guided setup does not ask for iterations; `Edit setup` can
-change them.
+above `1` and only as a whole number from `2` through `8`; it runs each
+scan as a lane of that many iterations. Guided setup does not ask for
+iterations; `Edit setup` can change them.
 When `IterationMode=` is present, accept it only with `ScanIterations=`
 and only as `cross-lane`; it replaces each lane's own lane review with one
 briefing of every lane's work after each round, which every lane's next
@@ -372,8 +372,8 @@ run in separate isolated sessions and runtime homes with the identical
 scan prompt, at most three at a time unless the launcher supplied
 `ScanConcurrency=`, and never see each other's output. A consolidation
 pass then verifies, de-duplicates, and merges their findings into the
-single report. With `ScanIterations=` or an `Edit setup` choice of two or
-three iterations, each scan becomes a lane of fresh iterations, and a lane
+single report. With `ScanIterations=` or an `Edit setup` choice of two to
+eight iterations, each scan becomes a lane of fresh iterations, and a lane
 review on the consolidation model guides each lane's next iteration with
 only that lane's evidence. With `IterationMode=cross-lane` or an
 `Edit setup` choice of cross-lane briefings, the lanes run in rounds
@@ -609,14 +609,14 @@ After the answers are collected, do not start the review yet:
    `MinimumSuccessfulScans=` or the user chose required scans in
    `Edit setup`, `--scan-concurrency <n>` only when it supplied
    `ScanConcurrency=`, `--scan-iterations <n>` only when it supplied
-   `ScanIterations=` or the user chose two or three iterations in
+   `ScanIterations=` or the user chose two to eight iterations in
    `Edit setup`, `--iteration-mode cross-lane` only when it supplied
    `IterationMode=cross-lane` or the user chose cross-lane briefings in
    `Edit setup`, `--commit <sha>` only when it supplied `Commit=`,
    `--mechanical-model <model>:<effort>` only when it supplied
    `MechanicalModel=`, `--cheerleader-model <model>:<effort>` or
    `--cheerleader-model none` only when it supplied `CheerleaderModel=` and
-   the scan iterations are two or three, and
+   the scan iterations are two to eight, and
    `--reuse-scans '<folder>'`, as one single-quoted word, only when it
    supplied `ReuseScans=` for a remote source. A local source always
    passes its exact launcher `--commit <sha>` and scope `1`; keep its
@@ -683,9 +683,10 @@ After the answers are collected, do not start the review yet:
    early when a briefing finds the scans exhausted and the round added no
    finding, and `MaxScanSessions` and `MaxBriefingSessions`.
    When `Iterations.Coaching.Enabled` is `true`, state that before a scan's
-   next iteration, when its latest iteration added no finding, its lane
-   state is slowing or exhausted, or its session needed a report request or
-   was compacted, one advisory coaching session on
+   next iteration, when its latest iteration added no finding or only
+   refined earlier findings, its lane state is slowing or exhausted, or its
+   session needed a report request or was compacted, one advisory coaching
+   session on
    `Iterations.Coaching.Model` at its reasoning effort, with read-only
    snapshot tools and within its `TimeoutSeconds`, writes a validated,
    supportive coaching note that only that scan's next iteration receives,
@@ -753,8 +754,10 @@ count, extra scan models, consolidation model, and, when the count is above
 `1`, in this order, `Scan iterations` with
 `1 iteration per scan (Recommended)`, `2 iterations per scan`, and
 `3 iterations per scan`, offering a known answer first as
-`Keep current - <value> (Recommended)`, passing two or three with
-`--scan-iterations`; with two or three iterations, `Iteration mode` with
+`Keep current - <value> (Recommended)`, with a free-text whole number
+from `1` through `8` selecting any other count, passing two through
+eight with `--scan-iterations`; with two or more iterations,
+`Iteration mode` with
 `Per-lane reviews - each scan keeps its own evidence (Recommended)` and
 `Cross-lane briefings - one shared briefing per round`, offering a known
 answer first as `Keep current - <value> (Recommended)` and passing

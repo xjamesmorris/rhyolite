@@ -144,6 +144,10 @@ configuration, so name only the techniques that you actually apply.
 - `no-new-findings`: `articulate-blocker`, `premise-check`,
   `new-entry-point`, or `revisit-boring-code`, with `normalize-null-result`
   when the lane sounds discouraged.
+- `only-refinements`: the lane deepened what it had already found and found
+  nothing new. Name what the refinements added, then point the lane at what
+  its reports never covered with `new-entry-point`, `change-abstraction`,
+  or `coverage-deliverable`.
 - `lane-slowing`: `change-abstraction`, `invert-assumption`, or
   `time-box-and-pivot`.
 - `lane-exhausted`: `hard-vs-impossible`, `new-entry-point`, or

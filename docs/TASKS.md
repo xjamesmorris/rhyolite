@@ -44,8 +44,17 @@ Status values:
 - **Problem:** Numbered model pickers, the mechanical model override, up to
   six scan lanes with duplicate warnings and a concurrency limit, per-lane
   and cross-lane iterations, the failed-lane analysis, iterative scan
-  reuse, lane coaching, and coaching learnings are verified with mocked
+  reuse, lane coaching, and coaching learnings were verified with mocked
   harnesses only.
+- **Progress:** run `20261127-195157-3e1deb442a4fc79d` (Copilot CLI
+  1.0.118-2, three scans, three per-lane iterations) verified per-lane
+  iterations, lane reviews, the coaching signals, `coaching-log.jsonl`,
+  `coaching-outcomes.json`, the learnings store, and
+  `rhyolite-summary --coaching-learnings`, and its one failed iteration got
+  a correct `security-scans/lane-failure-analysis.md`. No coaching session
+  ran, because no signal fired. The two defects that the run found are
+  fixed; see
+  [RUN-FAILURE-INCIDENT-2026-11-27.md](RUN-FAILURE-INCIDENT-2026-11-27.md).
 - **Next step:** with Copilot CLI and with Claude Code, approve a review
   with `--security-scans 3 --scan-iterations 3`, once per iteration mode,
   and confirm each lane's iterations and lane reviews or briefings, any
@@ -56,8 +65,9 @@ Status values:
   `--allow-unlisted-model`, and read
   `security-scans/lane-failure-analysis.md`. Run once with six scans and
   `--scan-concurrency 2`, once with `--mechanical-model`, and once with
-  `--reuse-scans` and the folder of an iterative run. Record significant
-  coaching observations in
+  `--reuse-scans` and the folder of an iterative run, and once with
+  `--scan-iterations 8` to observe the time and the growth of later
+  iteration requests. Record significant coaching observations in
   [COACHING-EVIDENCE.md](COACHING-EVIDENCE.md).
 - **Done when:** each feature has a recorded live run ID with Copilot CLI
   and Claude Code, or a recorded reason why it cannot be observed, and every

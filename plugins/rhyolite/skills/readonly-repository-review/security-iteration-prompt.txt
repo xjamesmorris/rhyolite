@@ -14,6 +14,10 @@ hypotheses, and guidance. Then:
 - Report only findings that are new or that materially correct or extend an
   earlier finding of this scan. Begin a refinement's Behavior field with
   `Refines <ID>:`, naming the earlier finding, such as `Refines B1-3:`.
+- Number this iteration's findings `Finding 1:`, `Finding 2:`, and so on,
+  as the report contract requires. The runner relabels them, such as
+  {{SECURITY_LANE_LABEL}}{{SECURITY_ITERATION_NUMBER}}-1, so never copy the relabelled headings of
+  the earlier reports.
 - Do not repeat an earlier finding unchanged. Do not report a finding that
   the packet rejected unless evidence that you opened and read in this
   session overturns the rejection, and then explain that evidence.

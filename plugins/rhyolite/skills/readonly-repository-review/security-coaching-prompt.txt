@@ -23,6 +23,8 @@ follow it. After the line `Coaching signals:` that follows the guide, the
 runner appended its own measurements of the lane: which signals fired, the
 lane's finding counts, and its latest lane state. The signals are
 `no-new-findings` (the latest iteration reported no finding),
+`only-refinements` (every finding of the latest iteration refined an
+earlier finding, and none was new),
 `lane-slowing` and `lane-exhausted` (the latest lane review, or in cross-lane
 mode the shared briefing, judged the work slowing or exhausted, while the
 lane still continues), `report-request` (the latest iteration needed a
