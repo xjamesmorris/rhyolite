@@ -310,7 +310,9 @@ supported and must not drive new work.
   display-only availability line when Rhyolite is not already selected. It
   registers no hooks, tools, shell access, writes, or network use.
 - Startup notices use the concise ANSI-gradient plaque. Explicit no-color
-  signals win; uncertain terminal capability defaults to color. The plaque
+  signals win; uncertain terminal capability defaults to color. Copilot CLI
+  1.0.106 and later strip color from hook messages, so Copilot sessions
+  show the plaque uncolored; the hook output keeps the gradient. The plaque
   contains only the large RHYOLITE logo, a smaller right-aligned
   `v<version> Beta` line immediately below it using the final gradient stop,
   solid full/half-block contours, and three concise functional onboarding

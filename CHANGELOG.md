@@ -211,6 +211,14 @@
   models` before any scan or review ran. Bridged `authTokens` values are
   never persisted with review artifacts.
 
+### Known limitations
+
+- Copilot CLI 1.0.106 and later remove color escape sequences from hook
+  messages before displaying them, so Copilot CLI sessions show the startup
+  plaque without its blue gradient. Rhyolite's hook output is unchanged,
+  and the Codex launcher, which prints the plaque itself, still shows the
+  gradient. See [Known limitations](README.md#known-limitations).
+
 ## 0.11.0 - 2026-10-30
 
 ### Changed

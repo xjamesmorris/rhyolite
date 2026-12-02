@@ -191,6 +191,11 @@ only (`GPL-2.0-only`). See [LICENSE](LICENSE).
   report-writer handover after a provider refusal are unavailable. The
   confidence-edit report repair is proven with fixtures, not yet in a live
   Codex review.
+- **Plaque color in Copilot CLI:** Copilot CLI 1.0.106 and later remove
+  color escape sequences from hook messages before displaying them, as a
+  terminal-safety measure, so Copilot CLI sessions show the startup plaque
+  without its blue gradient. Rhyolite's hook output is unchanged, and the
+  Codex launcher, which prints the plaque itself, still shows the gradient.
 
 ## Install from a published marketplace
 
@@ -477,8 +482,10 @@ labels or faux telemetry.
 
 Color is explicitly disabled through `NO_COLOR`,
 `COPILOT_NO_COLOR=1`, `FORCE_COLOR=0`, or `TERM=dumb`; uncertain
-capability defaults to color. Exact in-session `help` uses the plain
-prompt-native panel.
+capability defaults to color. Copilot CLI 1.0.106 and later remove color
+from hook messages, so Copilot CLI sessions show the plaque without its
+gradient (see [Known limitations](#known-limitations)). Exact in-session
+`help` uses the plain prompt-native panel.
 
 User-facing launcher, extension, and runner failures use a consistent
 `RHYOLITE ERROR` block. It identifies the failed stage and source,
