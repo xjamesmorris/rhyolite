@@ -245,7 +245,7 @@ Every mapped adapter must define all functions below.
 | `harness_report_repair_argv` | Build the ordered argv for one fresh, tool-less report-repair session in an empty trusted working directory. |
 | `harness_report_repair_env` | Build normal worker environment clears plus a fresh harness-specific runtime home, without serializing authentication values. |
 | `harness_write_research_mcp_config` | Write the ephemeral mode-0600 MCP configuration that starts the runner-supplied local broker launcher with the runner-supplied arguments and tool list, in the adapter's own MCP schema. |
-| `harness_research_worker_argv` | Build the ordered research-worker argv: the bundled research worker, the approved model/effort/context, snapshot read/search tools, and exactly the runner-supplied broker tools from the written MCP configuration. |
+| `harness_research_worker_argv` | Build the ordered research-worker argv for evidence mode `snapshot` or `brief-only`: the bundled research worker, the approved model/effort/context, and exactly the runner-supplied broker tools from the written MCP configuration. `snapshot` includes the harness's native repository read/search tools. `brief-only` must remove every repository filesystem read/search tool; an adapter that cannot prove that restriction must reject the mode. |
 | `harness_research_worker_env` | Build the ordered research-worker environment for the runtime home prepared with phase `research`. |
 | `harness_finalize_research_session` | After the research child exits and before its runtime home is removed, export the research transcript and fail when the session record shows substitution or isolation loss; a no-op must still return success explicitly. |
 | `harness_normalize_worker_output` | For phase `review`, `research`, or `report-repair`, translate the raw worker stdout into a new mode-0600 readable narrative file and a new mode-0600 exact final-reply file, verifying that every recorded model call used the approved model and reasoning effort. Copilot parses its `--output-format json` event stream and fails closed on a substituted model or effort and on any recorded subagent event other than the record of the worker's own `--agent` selection, because no Rhyolite worker receives a subagent tool; Claude Code's print mode already writes the exact reply, so it copies the raw output to both files. Never reconstruct the reply from a rendered transcript or terminal-rendered text. |
@@ -272,7 +272,12 @@ functions therefore never depend on a runtime home. Report repair prepares
 its fresh home before its argv. The runner calls the five research functions
 only for scope 2/3, and only when the adapter reports `web_research=yes`;
 otherwise scope 2/3 fails at stage `harness <id> harness_capability` before
-any broker or worker activity.
+any broker or worker activity. Remote research uses evidence mode `snapshot`.
+Local proposed-change scope 2/3 uses `brief-only`: the runner gives the
+networked worker an empty read-only root and a bounded public-subject brief,
+while the private snapshot, patch, source identity, and scan reports remain
+available only to the offline main worker. Copilot and Claude implement that
+mode; Codex rejects it.
 Multi-model security scans add no adapter function or phase. Each scan is a
 fresh normal review-worker invocation, phase `review`, that the runner builds
 with `harness_worker_argv`, `harness_prepare_worker_home`,
@@ -407,6 +412,9 @@ temporary-directory access and remote export, and no direct public URL access.
 When public research is enabled, only the dedicated research worker reaches
 the network, and only through the constrained local stdio broker; the main
 review worker receives a validated sanitized dossier and network summary.
+Broker version 1.2 records `PublicSubject.Url` and its relationship as either
+`project` or `public-context`; a public-context host is never counted as a
+project-controlled endpoint.
 The broker's fifth tool accepts an optional complete dossier candidate,
 permits at most three corrections in that broker session, and records only an
 acceptance digest and byte count. The adapter preserves raw print-mode stdout;
@@ -712,7 +720,9 @@ a bottom status line in character mode that it restores when the review ends
 and resumes after Ctrl-Z and `fg`, and handles exact `/rhyolite:status`,
 `stop`, `cancel`, and Ctrl-C
 through the runner's `--request-stop`. Rhyolite ships no Codex plugin
-manifest, skill, or marketplace.
+manifest, skill, or marketplace. Codex proposed-change review remains scope 1:
+its offline snapshot transport cannot grant iterative scan evidence and its
+research adapter rejects local `brief-only` evidence mode.
 
 ## Lifecycle
 
@@ -724,9 +734,10 @@ manifest, skill, or marketplace.
    effort, capabilities, resume policy, and strict provider metadata.
 5. **Validate runner inputs and paths**, and require the selected harness CLI
    only for an actual execution.
-6. **Plan and approve** the review using plan schema `5`; harness identity,
-   resolved reasoning effort, provider metadata, and the plan schema version
-   are approval-hash material.
+6. **Plan and approve** the review using plan schema `5` for ordinary remote
+   review, `6` for ordinary local review, or `7` for proposed-change review;
+   harness identity, resolved reasoning effort, provider metadata, and the
+   plan schema version are approval-hash material.
 7. **Resolve execution metadata and call `harness_prepare_run` once**,
    including the protected secret-variable allowlist and any adapter-owned
    authentication bridge metadata.
@@ -984,7 +995,12 @@ local-source extension uses plan schema 6 and state schema 7 to bind the
 physical Git path, filesystem identity, committed HEAD, and provider
 disclosure without changing the adapter seam. Proposed-change review uses
 plan schema 7 and state schema 8 for either source kind and adds the
-approval-bound `ChangeReview` object, also without changing the adapter seam.
+approval-bound `ChangeReview` object. The local scope 2/3 extension adds
+approval-bound `LocalResearchDisclosure` and the final
+`harness_research_worker_argv` evidence-mode argument: `snapshot` retains
+native repository reads, while `brief-only` must expose only skill plus the
+five broker tools. Copilot and Claude implement both; Codex rejects
+`brief-only`.
 Contract v11 adds the required
 functions
 `harness_snapshot_transport` and `harness_configure_snapshot_transport`. The

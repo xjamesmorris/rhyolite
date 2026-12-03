@@ -170,11 +170,15 @@
   A final same-origin effective endpoint is internal execution transport state
   only.
 - Remote plan-only remains syntax-only and offline. Local plan-only
-  reads only the selected Git metadata and committed HEAD to bind path,
-  filesystem identity, and SHA. Neither path uses curl, DNS, Git
+  reads only the selected Git metadata and committed objects needed to bind
+  the path, filesystem identity, HEAD, and an optional exact base-to-head
+  range. For local scope 2/3 it also derives the bounded public-research brief
+  from changed paths and sanitized range subjects. Neither path uses curl,
+  DNS, Git
   transport, harness-runtime, or authentication. curl is remote
   trusted-runner-only Git preflight machinery and grants no child web
-  permissions; local review remains scope 1 and research-off.
+  permissions; ordinary local whole-repository review remains scope 1 and
+  research-off.
 - Git 2.41 or newer is required.
 - Hooks, submodules, LFS smudging, global Git config, and prompts
   disabled.
@@ -220,6 +224,21 @@
   orchestrator approvals narrow. Harness deny rules or a launcher-owned
   Bash controller for local reviews are tracked as T28 in
   [TASKS.md](TASKS.md).
+- Local proposed-change scope 2/3 has a second disclosure boundary. The
+  launcher displays the complete bounded brief, clears typed-ahead input, and
+  requires exact `I AUTHORIZE PUBLIC RESEARCH`. Its separate mode-0600 digest
+  record binds the path, filesystem identity, base/head, provider, scope,
+  public subject URL, policy digest, web-search provider, cookie mode, and
+  brief digest, and is deleted on exit. The public subject is independent
+  context, never source identity or a clone input.
+- The corresponding networked research worker runs in an empty read-only root
+  without snapshot read/search tools and with cookies fixed off. It receives
+  only the public subject URL and bounded brief: no local path, snapshot,
+  patch, base files, refs, identities, commit bodies, or security scan
+  reports. The offline main worker alone correlates the validated public
+  dossier with the private proposed change. Copilot and Claude implement this
+  native separation; Codex proposed-change review remains scope 1 with one
+  integrated scan.
 - Local inspection passes the validated Git directory explicitly and
   requires Git to recognize it, so Git cannot fall back to a parent or
   sibling repository. Rejected Git configuration names are printed with

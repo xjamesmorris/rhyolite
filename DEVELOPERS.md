@@ -307,6 +307,17 @@ sanitized dossier and summary to the main worker. Keep the exact five-tool MCP
 contract stable unless the prompt, broker, runner, agents, tests, and
 documentation are intentionally versioned together.
 
+Research argv has two evidence modes. Remote research uses `snapshot` and
+keeps the native read/search tool contract. Local proposed-change scope 2/3
+uses `brief-only`: the networked worker runs in an empty read-only root with
+only skill plus the five broker tools and receives a bounded public-subject
+brief, never the local path, source snapshot, patch, base files, refs,
+identities, commit bodies, or scan reports. Copilot and Claude implement this
+mode; Codex rejects it. Changes must keep
+`change-security-context.txt`, `change-research-context.txt`, every prompt
+placeholder, the runner renderer, worker standing instructions, package
+inventories, and focused negative tests synchronized.
+
 `research-event-integers.json` is the shared producer/consumer inventory for
 every exact JSON integer emitted in the broker event ledger, including nested
 and optional fields. The broker rejects an undeclared integer before writing

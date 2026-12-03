@@ -330,7 +330,7 @@ release artifacts.
 | `harness_report_repair_argv` | Destination array name, empty trusted workdir, fresh session name, fresh session ID, approved model, approved reasoning effort, approved context tier, comma-separated protected variable names, and fresh transcript path. Status only. | Populate the exact ordered tool-less repair argument array. |
 | `harness_report_repair_env` | Destination array name and fresh runtime-home path. Status only. | Populate the repair `env` data array using normal worker clearing semantics and a fresh harness home (`COPILOT_HOME` for Copilot, `CLAUDE_CONFIG_DIR` for Claude Code), without serializing authentication values. |
 | `harness_write_research_mcp_config` | Config path, broker launcher path, broker-argument array name, and the broker tool list as a JSON array. Status only. | Write one mode-0600 MCP configuration, in the adapter's own schema, whose only server starts the runner-supplied launcher with exactly the runner-supplied arguments. |
-| `harness_research_worker_argv` | Destination array name, session root, plugin root, session name, session ID, model, reasoning effort, context tier, protected variable names, MCP config path, comma-separated broker tool names, and transcript path. Status only. | Populate the research-worker argv: the bundled research worker, the approved model/effort/context, snapshot read/search tools, and exactly the named broker tools from that MCP configuration. Like `harness_worker_argv`, it runs before the research runtime home exists. |
+| `harness_research_worker_argv` | Destination array name, session root, plugin root, session name, session ID, model, reasoning effort, context tier, protected variable names, MCP config path, comma-separated broker tool names, transcript path, and evidence mode (`snapshot` or `brief-only`). Status only. | Populate the research-worker argv: the bundled research worker, the approved model/effort/context, and exactly the named broker tools from that MCP configuration. `snapshot` also exposes the adapter's native repository read/search tools. `brief-only` must expose no repository filesystem read/search tool; reject it if the harness cannot prove that restriction. Like `harness_worker_argv`, it runs before the research runtime home exists. |
 | `harness_research_worker_env` | Destination array name. Status only. | Populate the research `env` array for the runtime home prepared with phase `research`. |
 | `harness_finalize_research_session` | Research runtime-home path and raw research output path. Status only. | Run after the research child exits and before cleanup. Export the research transcript and fail when the session record shows another model or effort, a subagent turn, or a dossier without a record. An explicit success is allowed only when the harness already wrote its transcript. |
 | `harness_normalize_worker_output` | Phase (`review`, `research`, or `report-repair`), raw worker stdout path, approved model, approved reasoning effort, new normalized-output path, and new final-reply path. Status only. | Translate the raw stdout into a mode-0600 readable narrative and a mode-0600 exact final assistant reply. Validate the shared arguments with `rhyolite_harness_validate_normalize_arguments`. Fail with a sanitized detail when any recorded model call, tool call, usage checkpoint, subagent event, or subagent metric names a model or reasoning effort other than the approved values, and when any subagent event other than the CLI's record of the worker's own agent selection appears, because no Rhyolite worker receives a subagent tool; remove both outputs on failure. Normalize an ordinary failed turn, or a turn that a stop or timeout ended before any terminal event, to its narrative and an empty reply instead of failing: the runner classifies that failure from `harness_worker_outcome`, and it never continues a session after an adapter-function failure. Likewise, when the CLI failed before it started a session and left no structured output, final reply, or session record, normalize to an empty narrative and reply, and let `harness_persist_agent_state` and `harness_verify_isolation` accept the missing record for that invocation only; any output or reply without a session record still fails. A CLI whose print mode writes the exact reply may call `rhyolite_harness_normalize_worker_output_identity`. Never derive the reply from a rendered transcript or from terminal-rendered text, which wraps, renumbers, and escapes content. |
@@ -462,6 +462,14 @@ any broker or worker activity. The adapter must:
 - when the harness records per-turn model and effort, verify the research
   session record with the same model, effort, and subagent rules as the
   review worker before the runtime home is removed.
+
+Remote research uses evidence mode `snapshot`. Local proposed-change scope
+2/3 uses `brief-only`: the runner supplies an empty read-only working root and
+an approval-bound public-subject brief, while keeping the local snapshot,
+patch, source identity, and security scan reports out of the networked
+session. An adapter that accepts `brief-only` must prove through argv and
+negative tests that no filesystem read/search tool remains. An adapter that
+cannot do so must reject the mode with a sanitized error; Codex does.
 
 ### Runtime home, persistence, cleanup, and isolation
 
@@ -720,7 +728,10 @@ Repository state, run state, manifest entries, and generated handoffs move
 together: public HTTPS sources use state schema 6; explicitly selected
 local Git sources use state schema 7 for `LocalIdentity` and nullable
 `RemoteUrl`; proposed-change review uses state schema 8 for either source
-kind and carries its saved `ChangeReview` evidence identity. All carry safe
+kind and carries its saved `ChangeReview` evidence identity. Local
+proposed-change scope 2/3 also carries `LocalResearchDisclosure`, binding the
+independent public subject, policy and search identities, cookies-off mode,
+bounded brief and digest, and separate consent status. All carry safe
 execution identity sufficient to explain
 how the approved review ran:
 
@@ -923,7 +934,8 @@ generic seam:
 2. Preserve Copilot worker argv and relevant environment exactly unless the
    approved change intentionally updates the golden contract.
 3. Produce remote plan schema 5, remote state schema 6 (local sources use
-   plan schema 6 and state schema 7), and identical approved
+   plan schema 6 and state schema 7; proposed-change sources use plan schema
+   7 and state schema 8), and identical approved
    harness/provider/model/effort/context values through plan, execution, repository
    state, manifest, run state, handoff, and summary output.
 4. Exercise the no-op fixture through a test-owned fixed registry from plan to
@@ -943,7 +955,14 @@ generic seam:
     receives exactly the runner's MCP configuration and broker grant, that a
     research failure stops the run before the review worker starts, and that
     the research home and MCP configuration are removed.
-12. Run the full Fedora gate:
+12. Exercise both research evidence modes. `snapshot` keeps the adapter's
+    native read/search contract. `brief-only` has no repository filesystem
+    read/search tool, never receives local source identity or patch evidence,
+    and either succeeds under that restriction or is rejected explicitly.
+    Also prove the independent public subject never becomes source identity or
+    a clone input and that both local consent records are exact, fresh, and
+    removed on launcher exit.
+13. Run the full Fedora gate:
 
 ```bash
 bash ./tests/validate-all.sh

@@ -7,6 +7,8 @@ SKILL_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 PLUGIN_ROOT="$(cd -- "${SKILL_ROOT}/../.." && pwd)"
 PROMPT_PATH="${SKILL_ROOT}/review-prompt.txt"
 CHANGE_REVIEW_PROMPT_PATH="${SKILL_ROOT}/change-review-prompt.txt"
+CHANGE_SECURITY_CONTEXT_PATH="${SKILL_ROOT}/change-security-context.txt"
+CHANGE_RESEARCH_CONTEXT_PATH="${SKILL_ROOT}/change-research-context.txt"
 RESEARCH_PROMPT_PATH="${SKILL_ROOT}/research-prompt.txt"
 SECURITY_SCAN_PROMPT_PATH="${SKILL_ROOT}/security-scan-prompt.txt"
 SECURITY_ITERATION_PROMPT_PATH="${SKILL_ROOT}/security-iteration-prompt.txt"
@@ -219,6 +221,8 @@ REQUESTED_COMMIT=""
 CHANGE_BASE_COMMIT=""
 CHANGE_REVIEW_MODE=0
 CHANGE_REVIEW_PROTOCOL='RHYOLITE_CHANGE_REVIEW_V1'
+CHANGE_SECURITY_CONTEXT_VERSION=1
+CHANGE_RESEARCH_CONTEXT_VERSION=1
 CHANGE_REVIEW_EMPTY_TREE='4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 CHANGE_REVIEW_PATCH_MAX_BYTES=16777216
 CHANGE_REVIEW_BASE_FILES_MAX_BYTES=33554432
@@ -234,6 +238,12 @@ CHANGE_PLAN_BASE_FILE_BYTES=0
 EXPECTED_PLAN_HASH=""
 APPROVAL_HASH=""
 LOCAL_CONSENT_PROVIDER=""
+LOCAL_RESEARCH_CONSENT_PROVIDER=""
+RESEARCH_SUBJECT_URL=""
+RESEARCH_REPOSITORY_RELATIONSHIP='project'
+LOCAL_RESEARCH_BRIEF=""
+LOCAL_RESEARCH_BRIEF_SHA256=""
+LOCAL_RESEARCH_BRIEF_MAX_BYTES=65536
 RESEARCH_PROVIDER="local-broker"
 RESEARCH_POLICY_INPUT="default"
 RESEARCH_POLICY_PATH=""
@@ -277,10 +287,16 @@ Usage:
 
 Options:
   --repo URL                       Anonymous public HTTPS Git repository URL
-  --repo-path PATH                 Explicit local Git repository (scope 1 only)
+  --repo-path PATH                 Explicit local Git repository; whole-repository
+                                   review is scope 1 only, while proposed-change
+                                   review supports scopes 1-3 on native harnesses
   --local-provider-consent ID@HOST Affirm that each selected local path and
                                    committed HEAD is non-sensitive and may be
                                    submitted to the plan's model provider
+  --local-research-consent ID@HOST Affirm separately that the bounded local
+                                   research brief may drive public broker queries
+  --research-subject-url URL       Public HTTPS project/upstream context for
+                                   local proposed-change scope 2 or 3
   --repo-file FILE                 Public HTTPS Git repository URLs, one per line
   --throttle N                     Parallel session limit (default: 2)
   --max-repositories N             Maximum repositories per run (default: 5)
@@ -291,7 +307,9 @@ Options:
   --scope 1|2|3                    1 core, 2 public research, 3 exact-commit provenance
   --commit SHA                     Exact 40-character commit for one repository
   --base-commit SHA                Review the exact base..commit patchset for one
-                                   repository; requires scope 1 and one security scan
+                                   repository; Copilot and Claude support scopes
+                                   1-3 and 1-6 security scans; Codex supports
+                                   scope 1 with one integrated security pass
   --harness ID                     Review harness: copilot (default), claude, or codex
   --model MODEL                    gpt-5.6-sol (recommended), claude-opus-5.5,
                                    claude-fable-5.1,
@@ -1441,8 +1459,13 @@ repository_failure_remediation() {
                         'Rerun the review; use the saved timeline and errors artifacts to diagnose repeated incomplete output.'
                     ;;
                 'security scans')
-                    printf '%s' \
-                        'Read failure-analysis.md and security-scans/scan-*/errors.txt. Choose an available scan model or a supported scan effort (never below high) in a new approved plan, or rerun after a model-service failure. Lower --min-successful-scans only if fewer independent scans are acceptable, and add --reuse-scans with this run output folder to keep the completed scans.'
+                    if ((CHANGE_REVIEW_MODE)); then
+                        printf '%s' \
+                            'Read failure-analysis.md and security-scans/scan-*/errors.txt. Choose an available scan model or a supported scan effort (never below high) in a new approved plan, rerun after a model-service failure, or lower --min-successful-scans only if fewer independent scans are acceptable. Proposed-change scans cannot be reused.'
+                    else
+                        printf '%s' \
+                            'Read failure-analysis.md and security-scans/scan-*/errors.txt. Choose an available scan model or a supported scan effort (never below high) in a new approved plan, or rerun after a model-service failure. Lower --min-successful-scans only if fewer independent scans are acceptable, and add --reuse-scans with this run output folder to keep the completed scans.'
+                    fi
                     ;;
                 'security consolidation')
                     printf '%s' \
@@ -1941,6 +1964,10 @@ write_approval_hash_material() {
                     "${HARNESS_PROVIDER_ID}@${HARNESS_PROVIDER_HOST}" ]] &&
                     printf 1 || printf 0
             )")"
+        if ((CHANGE_REVIEW_MODE && ENABLE_PUBLIC_RESEARCH)); then
+            printf 'LocalResearchDisclosure=%s\n' \
+                "$(approval_hash_string "$(local_research_disclosure_json)")"
+        fi
     fi
     printf 'ReviewDate=%s\n' "$(approval_hash_string "${REVIEW_DATE}")"
     printf 'WorkspaceRoot=%s\n' "$(approval_hash_string "${WORKSPACE_ROOT}")"
@@ -2738,7 +2765,10 @@ research_transport_json() {
 {
 ${indent}  "Enabled": true,
 ${indent}  "Mode": "dedicated-worker-local-stdio-mcp",
-${indent}  "BrokerVersion": "$(json_escape "${RESEARCH_BROKER_VERSION}")",
+$(if [[ "${RESEARCH_REPOSITORY_RELATIONSHIP}" == public-context ]]; then
+    printf '%s  "PublicSubject": {"Url":"%s","Relationship":"public-context"},\n' \
+        "${indent}" "$(json_escape "${RESEARCH_SUBJECT_URL}")"
+fi)${indent}  "BrokerVersion": "$(json_escape "${RESEARCH_BROKER_VERSION}")",
 ${indent}  "PolicySchemaVersion": ${RESEARCH_POLICY_SCHEMA_VERSION},
 ${indent}  "ProviderId": "$(json_escape "${RESEARCH_PROVIDER}")",
 ${indent}  "PolicyId": "$(json_escape "${RESEARCH_POLICY_ID}")",
@@ -2883,8 +2913,10 @@ change_review_plan_json() {
                 "${CHANGE_PLAN_BASE_FILE_BYTES}"
         )"
     fi
-    printf '{"Protocol":"%s","BaseCommit":"%s","HeadCommit":"%s","Range":"base..head","BaseMustBeAncestor":true,"MergeCommits":"rejected","Scope":"patchset-and-affected-context","Evidence":{"Mode":"head-snapshot-plus-unified-diff-and-changed-base-files","PatchFormat":"git-diff --no-ext-diff --no-textconv --binary --full-index --find-renames --find-copies with empty-tree attributes","TextEncoding":"utf8-invalid-and-control-bytes-escaped-v1","ChangedPathLimit":%s,"PatchByteLimit":%s,"BaseFilesByteLimit":%s,"CommitLimit":%s},"LocalSource":%s,"PlannedMetrics":%s}' \
+    printf '{"Protocol":"%s","SecurityContextVersion":%s,"ResearchContextVersion":%s,"BaseCommit":"%s","HeadCommit":"%s","Range":"base..head","BaseMustBeAncestor":true,"MergeCommits":"rejected","Scope":"patchset-and-affected-context","Evidence":{"Mode":"head-snapshot-plus-unified-diff-and-changed-base-files","PatchFormat":"git-diff --no-ext-diff --no-textconv --binary --full-index --find-renames --find-copies with empty-tree attributes","TextEncoding":"utf8-invalid-and-control-bytes-escaped-v1","ChangedPathLimit":%s,"PatchByteLimit":%s,"BaseFilesByteLimit":%s,"CommitLimit":%s},"LocalSource":%s,"PlannedMetrics":%s}' \
         "${CHANGE_REVIEW_PROTOCOL}" \
+        "${CHANGE_SECURITY_CONTEXT_VERSION}" \
+        "${CHANGE_RESEARCH_CONTEXT_VERSION}" \
         "${CHANGE_BASE_COMMIT}" \
         "${REQUESTED_COMMIT}" \
         "${CHANGE_REVIEW_CHANGED_PATH_MAX_COUNT}" \
@@ -2906,6 +2938,35 @@ local_disclosure_scope_text() {
     else
         printf 'committed HEAD only'
     fi
+}
+
+local_research_disclosure_json() {
+    ((CHANGE_REVIEW_MODE && ENABLE_PUBLIC_RESEARCH)) &&
+        ((${#local_repositories[@]} == 1)) || {
+        printf 'null'
+        return 0
+    }
+    printf '{"ProviderId":"%s","ProviderHost":"%s","Confirmed":%s,"Scope":%s,"PublicSubjectUrl":"%s","RepositoryRelationship":"public-context","PolicyDigest":"%s","WebSearchProvider":"%s","CookieMode":"off","BriefSha256":"%s","Brief":%s,"QueryInputs":["changed-paths","range-commit-subjects","public-subject-url"]}' \
+        "$(json_escape "${HARNESS_PROVIDER_ID}")" \
+        "$(json_escape "${HARNESS_PROVIDER_HOST}")" \
+        "$(json_boolean "$(
+            [[ "${LOCAL_RESEARCH_CONSENT_PROVIDER}" == \
+                "${HARNESS_PROVIDER_ID}@${HARNESS_PROVIDER_HOST}" ]] &&
+                printf 1 || printf 0
+        )")" \
+        "${SCOPE}" \
+        "$(json_escape "${RESEARCH_SUBJECT_URL}")" \
+        "$(json_escape "${RESEARCH_POLICY_DIGEST}")" \
+        "$(json_escape "${RESEARCH_WEB_PROVIDER_ID}")" \
+        "${LOCAL_RESEARCH_BRIEF_SHA256}" \
+        "$(json_string_or_null "${LOCAL_RESEARCH_BRIEF}")"
+}
+
+local_research_disclosure_json_member() {
+    ((CHANGE_REVIEW_MODE && ENABLE_PUBLIC_RESEARCH)) &&
+        ((${#local_repositories[@]} == 1)) || return 0
+    printf '%s"LocalResearchDisclosure": %s,\n' \
+        "$1" "$(local_research_disclosure_json)"
 }
 
 write_review_plan_json() {
@@ -2966,7 +3027,7 @@ write_review_plan_json() {
             "$(json_escape "$(local_disclosure_scope_text)")"
     fi
     cat <<EOF
-  "WorkspaceRoot": "$(json_escape "${WORKSPACE_ROOT}")",
+$(local_research_disclosure_json_member '  ')  "WorkspaceRoot": "$(json_escape "${WORKSPACE_ROOT}")",
   "OutputRoot": "$(json_escape "${OUTPUT_ROOT}")",
 $(change_review_json_member '  ')  "Scope": {
     "Number": ${SCOPE},
@@ -3135,6 +3196,23 @@ write_review_plan_text() {
                             "${HARNESS_PROVIDER_ID}" "${HARNESS_PROVIDER_HOST}"
                     fi
                 )"
+            if ((CHANGE_REVIEW_MODE && ENABLE_PUBLIC_RESEARCH)); then
+                printf '      %-16s %s\n' 'Research subject:' \
+                    "${RESEARCH_SUBJECT_URL}"
+                printf '      %-16s %s\n' 'Research brief:' \
+                    "${LOCAL_RESEARCH_BRIEF_SHA256}"
+                printf '      %-16s %s\n' 'Research consent:' \
+                    "$(
+                        if [[ "${LOCAL_RESEARCH_CONSENT_PROVIDER}" == \
+                            "${HARNESS_PROVIDER_ID}@${HARNESS_PROVIDER_HOST}" ]]; then
+                            printf 'affirmed for %s@%s' \
+                                "${HARNESS_PROVIDER_ID}" "${HARNESS_PROVIDER_HOST}"
+                        else
+                            printf 'not affirmed for %s@%s' \
+                                "${HARNESS_PROVIDER_ID}" "${HARNESS_PROVIDER_HOST}"
+                        fi
+                    )"
+            fi
         else
             printf '      %-16s %s\n' 'Remote URL:' "${canonical_urls[index]}"
         fi
@@ -3235,6 +3313,24 @@ while (($# > 0)); do
                 exit 2
             }
             LOCAL_CONSENT_PROVIDER="$2"
+            shift 2
+            ;;
+        --local-research-consent)
+            require_value "$1" "${2-}"
+            [[ -z "${LOCAL_RESEARCH_CONSENT_PROVIDER}" ]] || {
+                printf '%s\n' '--local-research-consent may be specified only once.' >&2
+                exit 2
+            }
+            LOCAL_RESEARCH_CONSENT_PROVIDER="$2"
+            shift 2
+            ;;
+        --research-subject-url)
+            require_value "$1" "${2-}"
+            [[ -z "${RESEARCH_SUBJECT_URL}" ]] || {
+                printf '%s\n' '--research-subject-url may be specified only once.' >&2
+                exit 2
+            }
+            RESEARCH_SUBJECT_URL="$2"
             shift 2
             ;;
         --throttle)
@@ -4482,6 +4578,10 @@ if (plan is None or plan.get("RunId") != run_id
         or not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{16}", run_id)):
     fail("The folder is not a Rhyolite run output folder.", f"Folder: {folder}",
          "Pass the run output folder, <output root>/<run id>, that holds review-plan.json.")
+if isinstance(plan.get("ChangeReview"), dict):
+    fail("The earlier run is a proposed-change review.",
+         f"Run {run_id} contains patchset-scoped security scans.",
+         "Run every whole-repository scan again; patchset-scoped scans cannot be reused outside their approved base-to-head range.")
 scans_plan = plan.get("SecurityScans") if isinstance(plan.get("SecurityScans"), dict) else {}
 if (plan.get("Harness") != harness or plan.get("ContextTier") != context
         or scans_plan.get("ScanProtocol") != protocol):
@@ -4638,12 +4738,6 @@ case "${SECURITY_SCAN_COUNT_INPUT}" in
             'Choose 1 through 6 independent security scans and retry.'
         ;;
 esac
-if ((CHANGE_REVIEW_MODE && SECURITY_SCAN_COUNT != 1)); then
-    security_scan_usage_error \
-        'Change review currently supports one integrated security scan.' \
-        "The requested change review resolved ${SECURITY_SCAN_COUNT} security scans." \
-        'Pass --security-scans 1; the review worker still performs the complete patchset-focused security pass.'
-fi
 if ((${#SECURITY_SCAN_SPECS[@]} > SECURITY_SCAN_COUNT - 1)); then
     security_scan_usage_error \
         'Too many security scan models were requested.' \
@@ -4888,13 +4982,14 @@ if ((${#local_repositories[@]})) && [[ -n "${REUSE_SCANS_INPUT}" ]]; then
     printf '%s\n' 'Local reviews do not support --reuse-scans.' >&2
     exit 2
 fi
-if ((${#local_repositories[@]})) &&
+if ((${#local_repositories[@]})) && ((CHANGE_REVIEW_MODE == 0)) &&
     { [[ "${SCOPE}" == 2 || "${SCOPE}" == 3 ]] ||
         ((ENABLE_PUBLIC_RESEARCH || ENABLE_PROVENANCE_RESEARCH)); }; then
-    printf '%s\n' 'Local reviews support scope 1 only; public research is disabled.' >&2
+    printf '%s\n' 'Local whole-repository reviews support scope 1 only; public research is disabled.' >&2
     exit 2
 fi
-if ((${#local_repositories[@]})) && ((SCOPE_SPECIFIED == 0)); then
+if ((${#local_repositories[@]})) && ((CHANGE_REVIEW_MODE == 0)) &&
+    ((SCOPE_SPECIFIED == 0)); then
     SCOPE=1
     SCOPE_SPECIFIED=1
 fi
@@ -4928,6 +5023,11 @@ fi
 if [[ -n "${LOCAL_CONSENT_PROVIDER}" ]] &&
     ((${#local_repositories[@]} == 0)); then
     printf '%s\n' '--local-provider-consent requires --repo-path.' >&2
+    exit 2
+fi
+if [[ -n "${LOCAL_RESEARCH_CONSENT_PROVIDER}" ]] &&
+    ((${#local_repositories[@]} == 0)); then
+    printf '%s\n' '--local-research-consent requires --repo-path.' >&2
     exit 2
 fi
 
@@ -5082,10 +5182,39 @@ case "${SCOPE}" in
         ENABLE_PROVENANCE_RESEARCH=1
         ;;
 esac
-
-if ((CHANGE_REVIEW_MODE && SCOPE != 1)); then
+if ((CHANGE_REVIEW_MODE)); then
+    case "${SCOPE}" in
+        1)
+            SCOPE_NAME='1 - Core proposed-change review'
+            SCOPE_ESTIMATE='Roughly 15-45 minutes; patchset and affected context; complete patchset-focused security pass; no public research.'
+            ;;
+        2)
+            SCOPE_NAME='2 - Proposed change plus public prior-art and community research'
+            SCOPE_ESTIMATE='Roughly 30-90+ minutes; patchset review plus dedicated public research relevant to the changed subsystem and claims.'
+            ;;
+        3)
+            SCOPE_NAME='3 - Proposed change plus changed-assets provenance research'
+            SCOPE_ESTIMATE='Roughly 60-120+ minutes; patchset review plus public lineage and generated-code provenance for changed assets; human review required.'
+            ;;
+    esac
+fi
+if [[ -n "${RESEARCH_SUBJECT_URL}" ]]; then
+    if ! ((${#local_repositories[@]} == 1)) ||
+        ((CHANGE_REVIEW_MODE == 0 || SCOPE < 2)); then
+        printf '%s\n' \
+            '--research-subject-url is accepted only for one local proposed-change source at scope 2 or 3.' >&2
+        exit 2
+    fi
+    if ! rhyolite_canonicalize_repository "${RESEARCH_SUBJECT_URL}"; then
+        printf '%s\n' \
+            '--research-subject-url must be a safe public HTTPS repository URL.' >&2
+        exit 2
+    fi
+    RESEARCH_SUBJECT_URL="${RHYOLITE_CANONICAL_REPOSITORY}"
+    RESEARCH_REPOSITORY_RELATIONSHIP='public-context'
+elif ((${#local_repositories[@]})) && ((CHANGE_REVIEW_MODE && SCOPE > 1)); then
     printf '%s\n' \
-        'Change review currently supports scope 1 only; public research and provenance review are disabled.' >&2
+        'Local proposed-change scope 2 or 3 requires --research-subject-url with a public project or upstream repository.' >&2
     exit 2
 fi
 
@@ -5115,6 +5244,13 @@ elif [[ -z "${PROVENANCE_LOOKBACK_MONTHS}" ]]; then
 fi
 
 if ((ENABLE_PUBLIC_RESEARCH == 0)); then
+    RESEARCH_COOKIES='off'
+elif ((${#local_repositories[@]})) && ((CHANGE_REVIEW_MODE)); then
+    if ((RESEARCH_COOKIES_SPECIFIED)) && [[ "${RESEARCH_COOKIES}" != off ]]; then
+        printf '%s\n' \
+            'Local proposed-change public research requires --research-cookies off.' >&2
+        exit 2
+    fi
     RESEARCH_COOKIES='off'
 elif ((RESEARCH_COOKIES_SPECIFIED == 0)) && can_prompt_for_setup; then
     cat <<'EOF'
@@ -5419,6 +5555,16 @@ PY
         exit 2
         ;;
 esac
+if ((CHANGE_REVIEW_MODE && SCOPE > 1)) &&
+    [[ "${SNAPSHOT_TRANSPORT_MODE}" != native ]]; then
+    print_runner_error \
+        'Proposed-change public research is unavailable for this harness.' \
+        "harness ${HARNESS} snapshot transport" "Harness ${HARNESS}" \
+        "${HARNESS_DISPLAY_NAME} reads repository evidence through the offline snapshot transport; proposed-change scopes 2 and 3 are not yet supported on that transport." \
+        'Review planning and execution did not start.' \
+        'Use scope 1 with this harness, or use Copilot or Claude for proposed-change scope 2 or 3.'
+    exit 2
+fi
 
 if ((ENABLE_PUBLIC_RESEARCH)); then
     for research_file in \
@@ -5504,6 +5650,17 @@ if ((CHANGE_REVIEW_MODE)) && [[ ! -f "${CHANGE_REVIEW_PROMPT_PATH}" ]]; then
         "${CHANGE_REVIEW_PROMPT_PATH}" >&2
     exit 2
 fi
+if ((CHANGE_REVIEW_MODE)); then
+    for change_context_file in \
+        "${CHANGE_SECURITY_CONTEXT_PATH}" \
+        "${CHANGE_RESEARCH_CONTEXT_PATH}"; do
+        [[ -f "${change_context_file}" ]] || {
+            printf 'Change-review context template not found: %s\n' \
+                "${change_context_file}" >&2
+            exit 2
+        }
+    done
+fi
 
 required_placeholders=(
     '{{REPOSITORY_URL}}'
@@ -5537,11 +5694,26 @@ if ((CHANGE_REVIEW_MODE)); then
         '{{CHANGE_TRANSPORT_INSTRUCTIONS}}'
     )
     for placeholder in "${change_review_placeholders[@]}"; do
-        if ! grep -Fq -- "${placeholder}" "${CHANGE_REVIEW_PROMPT_PATH}"; then
+        if ! grep -Fq -- "${placeholder}" "${CHANGE_REVIEW_PROMPT_PATH}" ||
+            ! grep -Fq -- "${placeholder}" "${CHANGE_SECURITY_CONTEXT_PATH}" ||
+            ! grep -Fq -- "${placeholder}" "${CHANGE_RESEARCH_CONTEXT_PATH}"; then
             printf 'Change-review prompt template is missing: %s\n' \
                 "${placeholder}" >&2
             exit 2
         fi
+    done
+    for change_prompt in \
+        "${SECURITY_SCAN_PROMPT_PATH}" \
+        "${SECURITY_LANE_REVIEW_PROMPT_PATH}" \
+        "${SECURITY_BRIEFING_PROMPT_PATH}" \
+        "${SECURITY_COACHING_PROMPT_PATH}" \
+        "${SECURITY_LANE_FAILURE_PROMPT_PATH}" \
+        "${RESEARCH_PROMPT_PATH}"; do
+        grep -Fxq '{{CHANGE_REVIEW_CONTEXT}}' "${change_prompt}" || {
+            printf 'Change-aware prompt template is missing its context placeholder: %s\n' \
+                "${change_prompt}" >&2
+            exit 2
+        }
     done
 fi
 required_report_contract=(
@@ -5609,6 +5781,7 @@ done
 if ((ENABLE_PUBLIC_RESEARCH)); then
     research_placeholders=(
         '{{REPOSITORY_URL}}'
+        '{{PUBLIC_RESEARCH_SUBJECT}}'
         '{{REPOSITORY_PATH}}'
         '{{COMMIT}}'
         '{{REVIEW_DATE}}'
@@ -5861,10 +6034,91 @@ local_source_git() {
         "$@"
 }
 
+escape_inert_utf8_stream() {
+    python3 -I -c '
+import sys
+
+text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
+escaped = []
+for character in text:
+    code = ord(character)
+    if 0xDC80 <= code <= 0xDCFF:
+        escaped.append(f"\\x{code - 0xDC00:02x}")
+    elif character in "\n\t":
+        escaped.append(character)
+    elif character == "\r":
+        escaped.append(r"\r")
+    elif code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F:
+        escaped.append(
+            f"\\x{code:02x}" if code <= 0xFF else f"\\u{code:04x}"
+        )
+    elif (
+        code in {0x061C, 0x200E, 0x200F, 0x2028, 0x2029, 0xFEFF}
+        or 0x202A <= code <= 0x202E
+        or 0x2066 <= code <= 0x2069
+    ):
+        escaped.append(f"\\u{code:04x}")
+    else:
+        escaped.append(character)
+sys.stdout.buffer.write("".join(escaped).encode("utf-8"))
+'
+}
+
 LOCAL_SOURCE_IDENTITY=""
 LOCAL_SOURCE_COMMIT=""
 LOCAL_SOURCE_SHALLOW=0
 LOCAL_SOURCE_SHALLOW_DIGEST=""
+build_local_change_research_brief() {
+    local git_dir="$1"
+    local brief bytes
+
+    brief="$(
+        {
+            printf '%s\n' \
+                'RHYOLITE_LOCAL_CHANGE_RESEARCH_BRIEF_V1' \
+                "Public subject URL: ${RESEARCH_SUBJECT_URL}" \
+                "Base commit: ${CHANGE_BASE_COMMIT}" \
+                "Head commit: ${REQUESTED_COMMIT}" \
+                "Scope: ${SCOPE_NAME}" \
+                '' \
+                'Changed paths (Git-quoted untrusted evidence):'
+            local_source_git --git-dir="${git_dir}" \
+                "--attr-source=${CHANGE_REVIEW_EMPTY_TREE}" \
+                -c core.quotePath=true \
+                diff --no-ext-diff --no-textconv --name-status \
+                --find-renames --find-copies \
+                "${CHANGE_BASE_COMMIT}" "${REQUESTED_COMMIT}" -- ||
+                return 1
+            printf '%s\n' '' \
+                'Range commit subjects (untrusted evidence):'
+            local_source_git --git-dir="${git_dir}" \
+                log --no-show-signature --reverse \
+                '--pretty=tformat:%H %s' \
+                "${CHANGE_BASE_COMMIT}..${REQUESTED_COMMIT}" ||
+                return 1
+            printf '%s\n' '' \
+                'Research topics: use only the public subject URL, changed path components, and range commit subjects above.' \
+                'Limitations: no code, patch, base-file contents, refs, author or committer names, local paths, commit bodies, or security scan findings are supplied.'
+        } | escape_inert_utf8_stream | sanitize_review_text
+    )" || {
+        printf '%s\n' \
+            'Local proposed-change public research brief could not be generated.' >&2
+        return 1
+    }
+    bytes="$(printf '%s\n' "${brief}" | wc -c | tr -d '[:space:]')"
+    [[ "${bytes}" =~ ^[0-9]+$ &&
+        "${bytes}" -le "${LOCAL_RESEARCH_BRIEF_MAX_BYTES}" ]] || {
+        printf 'Local public-research brief exceeds %s bytes.\n' \
+            "${LOCAL_RESEARCH_BRIEF_MAX_BYTES}" >&2
+        return 1
+    }
+    LOCAL_RESEARCH_BRIEF="${brief}"$'\n'
+    LOCAL_RESEARCH_BRIEF_SHA256="$(
+        printf '%s' "${LOCAL_RESEARCH_BRIEF}" | sha256_hex
+    )"
+    [[ "${LOCAL_RESEARCH_BRIEF_SHA256}" =~ ^[0-9a-f]{64}$ ]]
+}
+
 inspect_local_repository() {
     local path="$1"
     local resolved git_dir owner mode component cursor
@@ -6228,6 +6482,9 @@ inspect_local_repository() {
         CHANGE_PLAN_ADDITIONS="${additions}"
         CHANGE_PLAN_DELETIONS="${deletions}"
         CHANGE_PLAN_BASE_FILE_BYTES="${base_file_bytes}"
+        if ((ENABLE_PUBLIC_RESEARCH)); then
+            build_local_change_research_brief "${git_dir}" || return 1
+        fi
     fi
     LOCAL_SOURCE_IDENTITY="${source_identity}/${git_identity}/${object_identity}"
 }
@@ -6236,6 +6493,7 @@ verify_local_repository() {
     local path="$1"
     local expected_identity="$2"
     local expected_commit="$3"
+    local expected_research_brief_sha256="${LOCAL_RESEARCH_BRIEF_SHA256}"
 
     inspect_local_repository "${path}" &&
         [[ "${LOCAL_SOURCE_IDENTITY}" == "${expected_identity}" &&
@@ -6246,6 +6504,12 @@ verify_local_repository() {
                     "${CHANGE_LOCAL_SOURCE_SHALLOW}" &&
                     "${LOCAL_SOURCE_SHALLOW_DIGEST}" == \
                     "${CHANGE_LOCAL_SHALLOW_DIGEST}" ]]
+        } &&
+        {
+            ((CHANGE_REVIEW_MODE == 0 || ENABLE_PUBLIC_RESEARCH == 0)) ||
+                [[ -n "${expected_research_brief_sha256}" &&
+                    "${LOCAL_RESEARCH_BRIEF_SHA256}" == \
+                    "${expected_research_brief_sha256}" ]]
         } || {
         printf 'Local source identity or committed HEAD changed after plan approval: %s\n' \
             "${path}" >&2
@@ -6269,6 +6533,24 @@ local_disclosure_affirmed_by_launcher() {
             "${CHANGE_BASE_COMMIT}"
 }
 
+local_research_disclosure_affirmed_by_launcher() {
+    ((${#canonical_urls[@]} == 1)) &&
+        [[ "${source_kinds[0]}" == LocalPath &&
+            -n "${RHYOLITE_LAUNCHER_SESSION_DIR-}" ]] &&
+        rhyolite_local_research_consent_record_matches \
+            "${RHYOLITE_LAUNCHER_SESSION_DIR}" \
+            "${source_paths[0]}" \
+            "${source_identities[0]}" \
+            "${requested_commits[0]}" \
+            "${CHANGE_BASE_COMMIT}" \
+            "${HARNESS_PROVIDER_ID}@${HARNESS_PROVIDER_HOST}" \
+            "${SCOPE}" \
+            "${RESEARCH_SUBJECT_URL}" \
+            "${RESEARCH_POLICY_DIGEST}" \
+            "${RESEARCH_WEB_PROVIDER_ID}" \
+            "${LOCAL_RESEARCH_BRIEF_SHA256}"
+}
+
 can_prompt_for_local_disclosure() {
     # Inside a launcher session only the launcher's own terminal affirmation
     # counts, so an agent cannot answer this prompt through a pseudo-terminal.
@@ -6287,6 +6569,7 @@ prompt_local_disclosure() {
             'Pending terminal input could not be cleared; local disclosure was not affirmed.' >&2
         return 1
     }
+
     printf '\n' >&2
     for index in "${!canonical_urls[@]}"; do
         printf 'Local Git source: %s\n' "${source_paths[index]}" >&2
@@ -6320,6 +6603,40 @@ prompt_local_disclosure() {
     [[ "${answer}" == 'I AUTHORIZE' ]] || {
         printf '%s\n' \
             'Rhyolite stopped without sending the local source to a model provider.' >&2
+        return 1
+    }
+}
+
+prompt_local_research_disclosure() {
+    local answer=''
+    local request_budget='UNAVAILABLE'
+
+    python3 -I -c \
+        'import sys, termios; termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)' \
+        2>/dev/null || {
+        printf '%s\n' \
+            'Pending terminal input could not be cleared; local public research was not affirmed.' >&2
+        return 1
+    }
+    request_budget="$(
+        python3 -I -c \
+            'import json,sys; print(json.loads(sys.argv[1]).get("RequestBudget","UNAVAILABLE"))' \
+            "${RESEARCH_RESOURCE_PROFILE_JSON}"
+    )" || request_budget='UNAVAILABLE'
+    printf '\nLocal proposed-change public research brief:\n\n%s' \
+        "${LOCAL_RESEARCH_BRIEF}" >&2
+    printf '%s\n' \
+        "Model provider: ${HARNESS_PROVIDER_ID} (${HARNESS_PROVIDER_HOST})" \
+        "Research policy: ${RESEARCH_POLICY_ID} (${RESEARCH_POLICY_DIGEST})" \
+        "General web search: ${RESEARCH_WEB_PROVIDER_ID}" \
+        "Request budget: ${request_budget}" \
+        'The research worker receives this brief, not the local snapshot or patch. It may use the brief to choose anonymous public GitHub searches, fixed-provider web searches, and arbitrary validated public HTTPS GET/HEAD requests within the displayed policy.' \
+        'Only authorize if every term in the brief is non-sensitive and may be sent in public network requests.' >&2
+    printf 'Type I AUTHORIZE PUBLIC RESEARCH (no default): ' >&2
+    IFS= read -r answer || answer=''
+    [[ "${answer}" == 'I AUTHORIZE PUBLIC RESEARCH' ]] || {
+        printf '%s\n' \
+            'Rhyolite stopped without starting public research for the local source.' >&2
         return 1
     }
 }
@@ -6567,6 +6884,13 @@ if [[ -n "${LOCAL_CONSENT_PROVIDER}" &&
         "${HARNESS_PROVIDER_ID}" "${HARNESS_PROVIDER_HOST}" >&2
     exit 2
 fi
+if [[ -n "${LOCAL_RESEARCH_CONSENT_PROVIDER}" &&
+    "${LOCAL_RESEARCH_CONSENT_PROVIDER}" != \
+        "${HARNESS_PROVIDER_ID}@${HARNESS_PROVIDER_HOST}" ]]; then
+    printf 'Local public-research affirmation must name the selected ID and host: %s@%s\n' \
+        "${HARNESS_PROVIDER_ID}" "${HARNESS_PROVIDER_HOST}" >&2
+    exit 2
+fi
 if [[ -n "${REUSE_SCANS_INPUT}" ]]; then
     resolve_security_scan_reuse
 fi
@@ -6583,6 +6907,16 @@ if ((ENABLE_PROVENANCE_RESEARCH)); then
 else
     PROVENANCE_INSTRUCTIONS=$'DISABLED. Do not analyze whether the repository contains agentically\ngenerated code or make unsupported claims about copying, plagiarism,\nintent, or misconduct.\nDo not emit the CODE AND ARCHITECTURE PROVENANCE ASSESSMENT or\nGENERATED-CODE PROVENANCE ASSESSMENT sections.'
     RESEARCH_PROVENANCE_INSTRUCTIONS=$'DISABLED. Do not gather or assess generated-code provenance evidence, and do\nnot add any provenance-specific dossier section.\nIn PRIOR ART AND LINEAGE EVIDENCE, record prior art only and state that code\nand architecture lineage were not requested.'
+fi
+if ((CHANGE_REVIEW_MODE && ENABLE_PUBLIC_RESEARCH)); then
+    PUBLIC_RESEARCH_INSTRUCTIONS=$'ENABLED FOR THE APPROVED PROPOSED CHANGE. Dedicated research completed before\nthis review. Consume only the validated sanitized dossier and network summary\nsupplied by the trusted wrapper. Apply community, claim-verification, and\nprior-art evidence to the exact base-to-head patchset and its affected project\ncontext; do not turn it into an unrelated whole-repository assessment.'
+    if [[ "${RESEARCH_REPOSITORY_RELATIONSHIP}" == public-context ]]; then
+        PUBLIC_RESEARCH_INSTRUCTIONS+=$'\nThe dossier researches independent public context at '"${RESEARCH_SUBJECT_URL}"$', not the reviewed local source identity. Do not attribute that subject'\''s community health, adoption, claims, or repository activity to the local proposed change without direct evidence connecting them.'
+    fi
+fi
+if ((CHANGE_REVIEW_MODE && ENABLE_PROVENANCE_RESEARCH)); then
+    PROVENANCE_INSTRUCTIONS=$'ENABLED FOR CHANGED ASSETS. Produce the exact CODE AND ARCHITECTURE PROVENANCE\nASSESSMENT and GENERATED-CODE PROVENANCE ASSESSMENT for every asset changed by\nthe approved base-to-head range plus only unchanged files needed to establish\naffected lineage, licensing, attribution, or chronology. This replaces every\nwhole-repository provenance instruction. Keep direct model, effort, and\nharness attribution direct-evidence-only; use No direct attribution when the\nreviewed change has no directly bound evidence. Heuristic candidates remain\nnon-attributive, preferably family-level, and never High confidence.'
+    RESEARCH_PROVENANCE_INSTRUCTIONS=$'ENABLED FOR CHANGED ASSETS. Gather public provenance, lineage, license,\nattribution, and chronology evidence for the exact base-to-head patchset and\nthe changed assets listed by the trusted wrapper. Use unchanged project files\nonly where needed to establish affected lineage. This replaces every\nwhole-repository provenance instruction. Keep direct model, effort, and\nharness attribution direct-evidence-only and preserve alternatives,\ncounterevidence, confidence, and coverage gaps.'
 fi
 
 if ((PLAN_ONLY || !VALIDATE_ONLY)); then
@@ -6698,6 +7032,7 @@ if ((PLAN_ONLY)); then
 fi
 
 LOCAL_DISCLOSURE_PROMPT=0
+LOCAL_RESEARCH_DISCLOSURE_PROMPT=0
 if ((${#local_repositories[@]})); then
     if [[ "${LOCAL_CONSENT_PROVIDER}" != \
         "${HARNESS_PROVIDER_ID}@${HARNESS_PROVIDER_HOST}" ]]; then
@@ -6725,11 +7060,38 @@ if ((${#local_repositories[@]})); then
         fi
         LOCAL_DISCLOSURE_PROMPT=1
     fi
+    if ((CHANGE_REVIEW_MODE && ENABLE_PUBLIC_RESEARCH)); then
+        if [[ "${LOCAL_RESEARCH_CONSENT_PROVIDER}" != \
+            "${HARNESS_PROVIDER_ID}@${HARNESS_PROVIDER_HOST}" ]]; then
+            print_runner_error \
+                'Local proposed-change public research requires separate terminal authorization.' \
+                'local public research disclosure' 'Local Git source' \
+                'The bounded brief may be sent in anonymous public search and HTTPS requests through the approved broker; ordinary provider disclosure and plan approval do not authorize those requests.' \
+                'No clone, scan, research worker, or review worker started.' \
+                "Only if every term in the displayed brief is non-sensitive, start through the launcher and authorize public research, or run the direct runner interactively with --local-research-consent ${HARNESS_PROVIDER_ID}@${HARNESS_PROVIDER_HOST}."
+            exit 2
+        fi
+        if ! local_research_disclosure_affirmed_by_launcher; then
+            if ! can_prompt_for_local_disclosure; then
+                print_runner_error \
+                    "Local public research requires the operator's own terminal affirmation." \
+                    'local public research disclosure' 'Local Git source' \
+                    'No matching private public-research affirmation from the Rhyolite launcher was found. A consent flag and plan approval alone never authorize public network requests derived from local change metadata.' \
+                    'No clone, scan, research worker, or review worker started.' \
+                    'Restart through the Rhyolite launcher with the same local range, scope, subject URL, and research settings, then type the exact public-research authorization phrase.'
+                exit 2
+            fi
+            LOCAL_RESEARCH_DISCLOSURE_PROMPT=1
+        fi
+    fi
 fi
 
 write_review_plan_text
 if ((LOCAL_DISCLOSURE_PROMPT)); then
     prompt_local_disclosure || exit 1
+fi
+if ((LOCAL_RESEARCH_DISCLOSURE_PROMPT)); then
+    prompt_local_research_disclosure || exit 1
 fi
 if is_interactive_console; then
     read -r -p 'Run this review plan? [y/N] ' confirm_input
@@ -7604,6 +7966,71 @@ change_review_transport_instructions() {
         printf '%s\n' \
             'Use only the harness-supplied read-only snapshot tools with grant snapshot. Read change-review/manifest.txt first, then change-review/patch.diff. Read base versions below change-review/base-files/ and head versions below source/. Do not use the absolute paths above or any other MCP tool.'
     fi
+}
+
+render_change_context() {
+    local template="$1"
+    local output="$2"
+    local transport_instructions
+
+    ((CHANGE_REVIEW_MODE)) || return 1
+    transport_instructions="$(change_review_transport_instructions)" ||
+        return 1
+    python3 -I - \
+        "${template}" \
+        "${output}" \
+        "${CHANGE_BASE_COMMIT}" \
+        "${REQUESTED_COMMIT}" \
+        "${review_path}" \
+        "${change_evidence_path}" \
+        "${transport_instructions}" <<'PY'
+import pathlib
+import re
+import sys
+
+template_path, output_path, base, head, source, evidence, transport = sys.argv[1:]
+values = {
+    "BASE_COMMIT": base,
+    "HEAD_COMMIT": head,
+    "SOURCE_PATH": source,
+    "CHANGE_EVIDENCE_PATH": evidence,
+    "CHANGE_TRANSPORT_INSTRUCTIONS": transport,
+}
+text = pathlib.Path(template_path).read_text(encoding="utf-8")
+placeholder = re.compile(r"\{\{([A-Z_]+)\}\}")
+if set(placeholder.findall(text)) != set(values):
+    raise SystemExit("The change-context template has unexpected placeholders.")
+text = placeholder.sub(lambda match: values[match.group(1)], text)
+pathlib.Path(output_path).write_text(text, encoding="utf-8")
+PY
+}
+
+render_change_aware_template() {
+    local template="$1"
+    local output="$2"
+    local context="${3-}"
+
+    python3 -I - "${template}" "${output}" "${context}" <<'PY'
+import pathlib
+import sys
+
+template_path, output_path, context_path = sys.argv[1:]
+marker = "{{CHANGE_REVIEW_CONTEXT}}"
+text = pathlib.Path(template_path).read_text(encoding="utf-8")
+if text.count(marker) != 1:
+    raise SystemExit("The prompt template must contain one change-context placeholder.")
+context = ""
+if context_path:
+    context = pathlib.Path(context_path).read_text(encoding="utf-8").rstrip("\n")
+if context:
+    text = text.replace(marker, context)
+else:
+    marker_line = marker + "\n"
+    if text.count(marker_line) != 1:
+        raise SystemExit("The empty change-context placeholder is not a complete line.")
+    text = text.replace(marker_line, "", 1)
+pathlib.Path(output_path).write_text(text, encoding="utf-8")
+PY
 }
 
 append_change_review_request() {
@@ -8481,6 +8908,7 @@ security_scan_request_report() {
     local reply_sanitized="${scan_directory}/report-request-reply.txt"
     local outcome_path="${scan_directory}/report-request-outcome.json"
     local contract remaining exit_status=0 outcome compactions
+    local change_recovery=''
     local -a request_arguments=()
 
     if ((WORKER_CONTINUATION_AVAILABLE == 0 ||
@@ -8506,18 +8934,32 @@ security_scan_request_report() {
             >> "${scan_error}"
         return 0
     fi
+    if ((CHANGE_REVIEW_MODE)); then
+        change_recovery="$(
+            printf '%s\n' \
+                "${CHANGE_REVIEW_PROTOCOL}" \
+                'This remains the same approved proposed-change security scan.' \
+                "Base commit: ${CHANGE_BASE_COMMIT}" \
+                "Head commit: ${REQUESTED_COMMIT}" \
+                'Keep only findings introduced or exposed by that range, or pre-existing constraints that make the change unsafe.'
+        )"
+    fi
     if ! {
-        printf '%s\n' \
-            'RHYOLITE SECURITY SCAN REPORT REQUEST' \
-            "The trusted runner could not accept your security scan report: ${SCAN_ATTEMPT_DIAGNOSTIC}" \
-            'Do not repeat the analysis, and do not open or search any more files.' \
-            'Reply with only the complete security scan report for the findings you' \
-            'already verified in this session, from its opening delimiter line through' \
-            'its closing delimiter line, exactly as the contract below defines. Keep' \
-            'every verified finding with its evidence and location; change only the' \
-            "report's form." \
-            '' \
-            "${contract}" > "${request}" &&
+        {
+            printf '%s\n' 'RHYOLITE SECURITY SCAN REPORT REQUEST'
+            [[ -z "${change_recovery}" ]] ||
+                printf '%s\n' "${change_recovery}"
+            printf '%s\n' \
+                "The trusted runner could not accept your security scan report: ${SCAN_ATTEMPT_DIAGNOSTIC}" \
+                'Do not repeat the analysis, and do not open or search any more files.' \
+                'Reply with only the complete security scan report for the findings you' \
+                'already verified in this session, from its opening delimiter line through' \
+                'its closing delimiter line, exactly as the contract below defines. Keep' \
+                'every verified finding with its evidence and location; change only the' \
+                "report's form." \
+                '' \
+                "${contract}"
+        } > "${request}" &&
             chmod 600 -- "${request}"
     } 2>> "${scan_error}"; then
         return 0
@@ -10170,7 +10612,7 @@ record_security_coaching_outcomes() {
             >> "${error_path}"
         return 0
     fi
-    ((REMEMBER_PREFERENCES)) || return 0
+    ((REMEMBER_PREFERENCES && CHANGE_REVIEW_MODE == 0)) || return 0
     if result="$(record_security_coaching_learnings "${outcomes}" 2>> "${error_path}")" &&
         [[ "${result}" =~ ^[0-9]+$ ]]; then
         review_progress "${slug}" 'coaching-learnings' \
@@ -11474,14 +11916,15 @@ write_security_lane_failure_document() {
 
     python3 - "${SECURITY_SCANS_DIRECTORY}" "${repository}" "${commit}" \
         "${RUN_RESULTS}" "$1" "$2" "${SECURITY_SCAN_COUNT}" \
-        "${SECURITY_SCAN_ITERATIONS}" "${plain}" <<'PY' || return 1
+        "${SECURITY_SCAN_ITERATIONS}" "${plain}" \
+        "${CHANGE_REVIEW_MODE}" <<'PY' || return 1
 import datetime
 import json
 import os
 import sys
 
 (directory, repository, commit, run_folder, successful, required, count,
- iterations, plain) = sys.argv[1:10]
+ iterations, plain, change_review) = sys.argv[1:11]
 analysis_directory = os.path.join(directory, "lane-failure-analysis")
 STEPS = {
     "model-service": "A model service failed, and one fresh relaunch did not recover the session. Rerun later; when several scans failed together, a lower --scan-concurrency reduces rate limits.",
@@ -11538,7 +11981,7 @@ successful, required = int(successful), int(required)
 lines += ["", "NEXT STEPS FROM RHYOLITE'S RECORDS"]
 if successful < required:
     steps.insert(0, f"Only {successful} of {count} scans completed, and the approved plan requires {required}, so the review stopped before consolidation. Lower --min-successful-scans only when fewer independent scans are acceptable.")
-if int(iterations) == 1 and successful > 0:
+if int(iterations) == 1 and successful > 0 and change_review != "1":
     steps.append(f"To keep the completed scans, approve a new plan of the same commit with --reuse-scans {run_folder}.")
 steps.append("Completed scans and iterations remain consolidation evidence, and every failed session's records remain in the folders named above.")
 unique = []
@@ -11581,7 +12024,8 @@ security_scan_phase_error() {
 #   run_security_lane_failure_phase <successful> <required>
 run_security_lane_failure_phase() {
     local directory="${SECURITY_SCANS_DIRECTORY}/lane-failure-analysis"
-    local status=0 analysis_pid subjects
+    local status=0 analysis_pid subjects prompt_template
+    local change_context=''
 
     ((SECURITY_SCAN_COUNT > 1)) || return 0
     write_security_scans_summary NotReached '' NotReached \
@@ -11604,8 +12048,19 @@ names = [item["Name"] for item in json.load(open(sys.argv[1], encoding="utf-8"))
 print(", ".join(names))
 PY
     )"
-    if rhyolite_harness_invoke harness_render_request \
+    [[ -z "${CHANGE_SECURITY_CONTEXT_RENDERED}" ]] ||
+        change_context="${CHANGE_SECURITY_CONTEXT_RENDERED}"
+    prompt_template="${directory}/prompt-template.txt"
+    if ! render_change_aware_template \
         "${SECURITY_LANE_FAILURE_PROMPT_PATH}" \
+        "${prompt_template}" \
+        "${change_context}" 2>> "${error_path}"; then
+        security_scan_phase_error \
+            'The failed-lane analysis prompt template could not be prepared.'
+        return 0
+    fi
+    if rhyolite_harness_invoke harness_render_request \
+        "${prompt_template}" \
         "${directory}/request-header.txt" \
         "${repository}" \
         "${review_path}" \
@@ -11623,7 +12078,8 @@ PY
         cat -- "${directory}/request-header.txt" "${directory}/records.txt" \
             > "${directory}/request.txt" &&
         chmod 600 -- "${directory}/request.txt" &&
-        rm -f -- "${directory}/request-header.txt" "${directory}/records.txt"; then
+        rm -f -- "${prompt_template}" \
+            "${directory}/request-header.txt" "${directory}/records.txt"; then
         review_progress "${slug}" 'security-scans' \
             "failed-lane analysis of ${subjects} started; advisory, on ${CONSOLIDATION_MODEL} at ${CONSOLIDATION_REASONING_EFFORT}"
         (run_security_lane_failure_analysis) &
@@ -11662,6 +12118,8 @@ run_security_scan_phase() {
     local status_lines='' evidence_lines='' finding_ids scan_diagnostic
     local evidence_label evidence_name lane_status='' declined_model
     local refusal_record review_prompt_path briefing briefings_completed=0
+    local scan_prompt_template review_prompt_template coaching_prompt_template
+    local change_context=''
     local stop_wait authentication_variable_list
     local successful=0 refused=0 required refused_note=''
     local -a scan_state_fields=()
@@ -11680,11 +12138,21 @@ run_security_scan_phase() {
         SECURITY_SCAN_FAILURE='The security scan artifact directory could not be created.'
         return 1
     fi
+    [[ -z "${CHANGE_SECURITY_CONTEXT_RENDERED}" ]] ||
+        change_context="${CHANGE_SECURITY_CONTEXT_RENDERED}"
+    scan_prompt_template="${SECURITY_SCANS_DIRECTORY}/scan-prompt-template.txt"
+    if ! render_change_aware_template \
+        "${SECURITY_SCAN_PROMPT_PATH}" \
+        "${scan_prompt_template}" \
+        "${change_context}" 2>> "${error_path}"; then
+        SECURITY_SCAN_FAILURE='The security scan prompt template could not be prepared.'
+        return 1
+    fi
     # The template uses only the adapter's fixed placeholder lines, and the
     # rendered request is never searched for placeholders: untrusted Git
     # metadata in it may legitimately contain braces.
     if ! rhyolite_harness_invoke harness_render_request \
-        "${SECURITY_SCAN_PROMPT_PATH}" \
+        "${scan_prompt_template}" \
         "${SECURITY_SCAN_REQUEST_PATH}" \
         "${repository}" \
         "${review_path}" \
@@ -11706,6 +12174,7 @@ run_security_scan_phase() {
         SECURITY_SCAN_FAILURE='Security scan request rendering failed. See errors.txt.'
         return 1
     fi
+    rm -f -- "${scan_prompt_template}"
     chmod 600 -- "${SECURITY_SCAN_REQUEST_PATH}"
     # Every lane review, or in cross-lane mode every briefing, uses the same
     # rendered prompt; the runner appends the validated reports to it.
@@ -11717,8 +12186,16 @@ run_security_scan_phase() {
             SECURITY_LANE_REVIEW_REQUEST_PATH="${SECURITY_BRIEFING_REQUEST_PATH}"
             review_prompt_path="${SECURITY_BRIEFING_PROMPT_PATH}"
         fi
-        if ! rhyolite_harness_invoke harness_render_request \
+        review_prompt_template="${SECURITY_SCANS_DIRECTORY}/review-prompt-template.txt"
+        if ! render_change_aware_template \
             "${review_prompt_path}" \
+            "${review_prompt_template}" \
+            "${change_context}" 2>> "${error_path}"; then
+            SECURITY_SCAN_FAILURE='The security lane review prompt template could not be prepared.'
+            return 1
+        fi
+        if ! rhyolite_harness_invoke harness_render_request \
+            "${review_prompt_template}" \
             "${SECURITY_LANE_REVIEW_REQUEST_PATH}" \
             "${repository}" \
             "${review_path}" \
@@ -11740,14 +12217,23 @@ run_security_scan_phase() {
             SECURITY_SCAN_FAILURE='Security lane review request rendering failed. See errors.txt.'
             return 1
         fi
+        rm -f -- "${review_prompt_template}"
         chmod 600 -- "${SECURITY_LANE_REVIEW_REQUEST_PATH}"
     fi
     # Every lane coaching session uses the same rendered prompt and guide; the
     # runner appends the lane's signals and evidence to it.
     if ((SECURITY_SCAN_ITERATIONS > 1 && SECURITY_COACHING_ENABLED)); then
         SECURITY_COACHING_REQUEST_PATH="${SECURITY_SCANS_DIRECTORY}/coaching-request.txt"
-        if ! rhyolite_harness_invoke harness_render_request \
+        coaching_prompt_template="${SECURITY_SCANS_DIRECTORY}/coaching-prompt-template.txt"
+        if ! render_change_aware_template \
             "${SECURITY_COACHING_PROMPT_PATH}" \
+            "${coaching_prompt_template}" \
+            "${change_context}" 2>> "${error_path}"; then
+            SECURITY_SCAN_FAILURE='The security lane coaching prompt template could not be prepared.'
+            return 1
+        fi
+        if ! rhyolite_harness_invoke harness_render_request \
+            "${coaching_prompt_template}" \
             "${SECURITY_COACHING_REQUEST_PATH}" \
             "${repository}" \
             "${review_path}" \
@@ -11769,6 +12255,7 @@ run_security_scan_phase() {
             SECURITY_SCAN_FAILURE='Security lane coaching request rendering failed. See errors.txt.'
             return 1
         fi
+        rm -f -- "${coaching_prompt_template}"
         if ! security_coaching_guide_body \
             >> "${SECURITY_COACHING_REQUEST_PATH}" 2>> "${error_path}"; then
             SECURITY_SCAN_FAILURE='The security lane coaching guide could not be read. See errors.txt.'
@@ -12109,6 +12596,16 @@ check_security_consolidation_ledger() {
     if ! {
         mkdir -p -m 700 -- "${WORKER_RECOVERY_DIRECTORY}" &&
             {
+                if ((CHANGE_REVIEW_MODE)); then
+                    printf '%s\n' \
+                        "${CHANGE_REVIEW_PROTOCOL}" \
+                        'This remains the same approved proposed-change consolidation.' \
+                        "Base commit: ${CHANGE_BASE_COMMIT}" \
+                        "Head commit: ${REQUESTED_COMMIT}" \
+                        'Keep only findings introduced or exposed by that range, or pre-existing constraints that make the change unsafe.' \
+                        'For an unrelated scan finding, use a rejection reason beginning exactly: out of proposed-change scope:' \
+                        ''
+                fi
                 printf '%s\n' \
                     'RHYOLITE SECURITY CONSOLIDATION LEDGER REQUEST' \
                     "The trusted runner could not validate your consolidation ledger: ${SECURITY_LEDGER_DIAGNOSTIC}" \
@@ -13591,6 +14088,10 @@ change_review_handoff_text() {
         "${CHANGE_REVIEW_CHANGED_PATH_COUNT:-0}" \
         "${CHANGE_REVIEW_PATCH_SHA256:-UNAVAILABLE}" \
         "${CHANGE_REVIEW_EVIDENCE_ROOT:-UNAVAILABLE}"
+    if [[ "${RESEARCH_REPOSITORY_RELATIONSHIP}" == public-context ]]; then
+        printf '; public research subject %s; bounded brief SHA-256 %s' \
+            "${RESEARCH_SUBJECT_URL}" "${LOCAL_RESEARCH_BRIEF_SHA256}"
+    fi
 }
 
 write_result() {
@@ -13636,7 +14137,7 @@ write_result() {
     "RemoteUrl": $(source_remote_url_json "${source_kind}" "${repository}")$(source_local_identity_member "${source_kind}" "${source_identity}" '    ')
   },
 $(change_review_saved_json_member '  ')  "RequestedCommit": "$(json_escape "${requested_commit}")",
-  "Commit": "$(json_escape "${commit}")",
+$(local_research_disclosure_json_member '  ')  "Commit": "$(json_escape "${commit}")",
   "Status": "$(json_escape "${status}")",
   "ExitCode": ${exit_code},
   "StartedAt": "$(json_escape "${started_at}")",
@@ -14276,7 +14777,7 @@ write_research_state() {
     "Id": "$(json_escape "${session_id}")",
     "Name": "$(json_escape "${session_name}")"
   },
-$(snapshot_transport_json_member '  ')  "ResearchTransport": $(research_transport_json '  '),
+$(local_research_disclosure_json_member '  ')$(snapshot_transport_json_member '  ')  "ResearchTransport": $(research_transport_json '  '),
   "Model": "$(json_escape "${MODEL}")",
   "ReasoningEffort": "$(json_escape "${REASONING_EFFORT}")",
   "Attempts": {
@@ -14415,6 +14916,8 @@ validate_research_bundle() {
         "${RESEARCH_DIRECT_PROVIDER_ID}" \
         "${RESEARCH_GITHUB_PROVIDER_ID}" \
         "${RESEARCH_RESOURCE_PROFILE_JSON}" \
+        "${RESEARCH_REPOSITORY_RELATIONSHIP}" \
+        "${RESEARCH_SUBJECT_URL}" \
         "${RESEARCH_EVENT_INTEGER_CONTRACT}" <<'PY'
 import http.cookies
 import datetime as dt
@@ -14439,7 +14942,14 @@ expected_policy_id = sys.argv[11]
 expected_direct_provider = sys.argv[12]
 expected_github_provider = sys.argv[13]
 expected_resource_profile = json.loads(sys.argv[14])
-event_integer_contract_path = pathlib.Path(sys.argv[15])
+if len(sys.argv) >= 18:
+    expected_relationship = sys.argv[15]
+    expected_subject_url = sys.argv[16]
+    event_integer_contract_path = pathlib.Path(sys.argv[17])
+else:
+    expected_relationship = "project"
+    expected_subject_url = ""
+    event_integer_contract_path = pathlib.Path(sys.argv[15])
 
 RESEARCH_DOSSIER_MAX_BYTES = 2 * 1024 * 1024
 RESEARCH_DOSSIER_VALIDATION_ATTEMPT_LIMIT = 3
@@ -15127,6 +15637,14 @@ general_web_search = require_object(
     summary.get("GeneralWebSearch"),
     "research network summary GeneralWebSearch",
 )
+public_subject = summary.get("PublicSubject")
+if public_subject is None and expected_relationship == "project":
+    public_subject = {"Url": "", "Relationship": "project"}
+else:
+    public_subject = require_object(
+        public_subject,
+        "research network summary PublicSubject",
+    )
 direct_https = require_object(
     summary.get("DirectHttps"),
     "research network summary DirectHttps",
@@ -15322,6 +15840,11 @@ if (
     or anonymous_github.get("Authentication") != "none"
     or general_web_search.get("ProviderId") != expected_web_provider
     or general_web_search.get("Available") is not expected_web_available
+    or public_subject.get("Relationship") != expected_relationship
+    or (
+        expected_subject_url
+        and public_subject.get("Url") != expected_subject_url
+    )
 ):
     raise SystemExit("research network summary contract is invalid")
 
@@ -17003,8 +17526,6 @@ PY
         printf '\n'
     } > "${manifest}" || return 1
     rm -f -- "${status_text}"
-    chmod -R a-w -- "${evidence_root}" || return 1
-
     CHANGE_REVIEW_STATUS='Prepared'
     CHANGE_REVIEW_COMMIT_COUNT="${commit_count}"
     CHANGE_REVIEW_CHANGED_PATH_COUNT="${path_count}"
@@ -17144,6 +17665,8 @@ process_repository() {
     local CHANGE_REVIEW_MANIFEST_PATH=''
     local CHANGE_REVIEW_PATCH_PATH=''
     local CHANGE_REVIEW_BASE_FILES_PATH=''
+    local CHANGE_SECURITY_CONTEXT_RENDERED=''
+    local CHANGE_RESEARCH_CONTEXT_RENDERED=''
     local RHYOLITE_ACTIVE_CHILD_PID=""
     local RHYOLITE_REPOSITORY_ERROR_PATH="${error_path}"
     local REVIEW_SNAPSHOT_RUNTIME_TO_CLEAN=''
@@ -17699,6 +18222,36 @@ EOF
                 "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             return 1
         fi
+        CHANGE_SECURITY_CONTEXT_RENDERED="${change_evidence_path}/security-context.txt"
+        CHANGE_RESEARCH_CONTEXT_RENDERED="${change_evidence_path}/research-context.txt"
+        if ! render_change_context \
+            "${CHANGE_SECURITY_CONTEXT_PATH}" \
+            "${CHANGE_SECURITY_CONTEXT_RENDERED}" \
+            2>> "${error_path}" ||
+            ! render_change_context \
+                "${CHANGE_RESEARCH_CONTEXT_PATH}" \
+                "${CHANGE_RESEARCH_CONTEXT_RENDERED}" \
+                2>> "${error_path}"; then
+            CHANGE_REVIEW_STATUS='Failed'
+            printf '%s\n' \
+                'Change-review security or research context rendering failed.' \
+                >> "${error_path}"
+            cat > "${report_path}" <<'EOF'
+================================================================================
+REPOSITORY REVIEW REPORT
+Change-review context preparation failed. See errors.txt.
+================================================================================
+EOF
+            finalize_repository_artifacts \
+                "${state_path}" "${slug}" "${repository}" "" "${commit}" \
+                "SnapshotFailed" 1 \
+                "${review_path}" "${result_path}" \
+                "${report_path}" "${markdown_path}" "${html_path}" \
+                "${timeline_path}" "${transcript_path}" "${request_path}" \
+                "${error_path}" "${handoff_path}" "${started_at}" \
+                "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            return 1
+        fi
     fi
     chmod -R a-w -- "${snapshot_transport_root}"
     if [[ "${source_kind}" == LocalPath ]]; then
@@ -17788,7 +18341,13 @@ EOF
         local research_binding_note=""
         local research_final_reply_sanitized="${session_root}/research-final-reply.sanitized"
         local research_mcp_config="${session_root}/research-mcp-config.json"
+        local research_prompt_template="${research_runtime_root}/research-prompt-template.txt"
+        local research_change_context=''
         local research_runtime_home=""
+        local research_repository_url="${repository}"
+        local research_worker_root="${session_root}"
+        local research_evidence_mode='snapshot'
+        local local_research_context=''
         local research_ready=1
         local research_authentication_names
         local -a research_broker_arguments=()
@@ -17814,6 +18373,11 @@ EOF
         RESEARCH_MCP_CONFIG_TO_CLEAN="${research_mcp_config}"
         RESEARCH_NETWORK_ROOT_TO_CLEAN="${research_network_root}"
         RESEARCH_SANITIZED_REPLY_TO_CLEAN="${research_final_reply_sanitized}"
+        if [[ "${source_kind}" == LocalPath ]]; then
+            research_repository_url="${RESEARCH_SUBJECT_URL}"
+            research_evidence_mode='brief-only'
+            research_worker_root="${session_root}/local-research-view"
+        fi
         trap '
             cleanup_snapshot_transports_on_exit
             if [[ "${RESEARCH_RUNTIME_OUTPUTS_SANITIZED-0}" != 1 ]] &&
@@ -17885,6 +18449,24 @@ EOF
                 "${research_raw_error}" \
                 "${research_raw_transcript}"
         )
+        if [[ "${research_evidence_mode}" == brief-only ]]; then
+            if ((research_attempt == 1)); then
+                if ! mkdir -m 500 -- "${research_worker_root}"; then
+                    printf '%s\n' \
+                        'The empty local research working root could not be created.' \
+                        >> "${research_raw_error}"
+                    research_ready=0
+                fi
+            elif [[ ! -d "${research_worker_root}" ||
+                -L "${research_worker_root}" ||
+                "$(stat -c '%a' -- "${research_worker_root}" 2>/dev/null)" != 500 ||
+                -n "$(find "${research_worker_root}" -mindepth 1 -print -quit)" ]]; then
+                printf '%s\n' \
+                    'The local research working root changed between approved attempts.' \
+                    >> "${research_raw_error}"
+                research_ready=0
+            fi
+        fi
         if ((research_attempt > 1)); then
             if [[ "${research_previous_outcome}" == refused ]]; then
                 printf 'Research handover: the model provider declined attempt %s on %s (content refusal), so Rhyolite handed research over to %s at %s, an approved model, with a fresh broker, runtime, session, and network log. The earlier attempt is archived under %s.\n' \
@@ -17917,7 +18499,8 @@ EOF
             --web-search-provider "${RESEARCH_WEB_SEARCH_PROVIDER}"
             --cookies "${RESEARCH_COOKIES}"
             --network-root "${research_network_root}"
-            --repository-url "${repository}"
+            --repository-url "${research_repository_url}"
+            --repository-relationship "${RESEARCH_REPOSITORY_RELATIONSHIP}"
             --expected-policy-digest "${RESEARCH_POLICY_DIGEST}"
         )
         if ! rhyolite_harness_invoke harness_write_research_mcp_config \
@@ -17933,13 +18516,60 @@ EOF
             research_ready=0
         fi
 
-        while IFS= read -r template_line || [[ -n "${template_line}" ]]; do
+        if ((CHANGE_REVIEW_MODE)); then
+            if [[ "${source_kind}" == RemoteUrl ]]; then
+                research_change_context="${CHANGE_RESEARCH_CONTEXT_RENDERED}"
+            else
+                local_research_context="${research_runtime_root}/local-research-context.txt"
+                {
+                    printf '%s\n' \
+                        "${CHANGE_REVIEW_PROTOCOL}" \
+                        '' \
+                        'LOCAL BRIEF-ONLY RESEARCH' \
+                        'This network-enabled worker has no repository read or search tools and receives no snapshot, patch, base files, refs, identities, local paths, commit bodies, or security scan findings.' \
+                        'Use only the complete runner-generated brief below as source-derived input. Research the approved public subject and patchset topics; never reconstruct or transmit private code.' \
+                        'The public subject is independent upstream or project context, not the identity of the reviewed local patchset. Treat its hosts and community metrics as independent or platform evidence; never call them project-controlled and never attribute upstream adoption to the local change.' \
+                        '' \
+                        "${LOCAL_RESEARCH_BRIEF}"
+                } > "${local_research_context}" &&
+                    chmod 600 -- "${local_research_context}" ||
+                    research_ready=0
+                research_change_context="${local_research_context}"
+            fi
+        fi
+        if ! render_change_aware_template \
+            "${RESEARCH_PROMPT_PATH}" \
+            "${research_prompt_template}" \
+            "${research_change_context}" 2>> "${research_raw_error}"; then
+            printf '%s\n' \
+                'The research prompt template could not be prepared.' \
+                >> "${research_raw_error}"
+            research_ready=0
+        fi
+        if [[ -f "${research_prompt_template}" ]]; then
+            while IFS= read -r template_line || [[ -n "${template_line}" ]]; do
             case "${template_line}" in
                 'Repository URL: {{REPOSITORY_URL}}')
-                    printf 'Repository URL: %s\n' "${repository}"
+                    if [[ "${research_evidence_mode}" == brief-only ]]; then
+                        printf '%s\n' \
+                            'Repository URL: unavailable; local source identity withheld'
+                    else
+                        printf 'Repository URL: %s\n' "${repository}"
+                    fi
+                    ;;
+                'Public research subject: {{PUBLIC_RESEARCH_SUBJECT}}')
+                    if [[ "${research_evidence_mode}" == brief-only ]]; then
+                        printf 'Public research subject: %s\n' \
+                            "${research_repository_url}"
+                    fi
                     ;;
                 'Read-only source snapshot: {{REPOSITORY_PATH}}')
-                    printf 'Read-only source snapshot: %s\n' "${review_path}"
+                    if [[ "${research_evidence_mode}" == brief-only ]]; then
+                        printf '%s\n' \
+                            'Read-only source snapshot: unavailable; local brief-only research'
+                    else
+                        printf 'Read-only source snapshot: %s\n' "${review_path}"
+                    fi
                     ;;
                 'Exact commit under review: {{COMMIT}}')
                     printf 'Exact commit under review: %s\n' "${commit}"
@@ -17971,7 +18601,12 @@ EOF
                     printf 'Selected scope: %s\n' "${SCOPE_NAME}"
                     ;;
                 '{{REPOSITORY_METADATA}}')
-                    printf '%s\n' "${repository_metadata}"
+                    if [[ "${research_evidence_mode}" == brief-only ]]; then
+                        printf '%s\n' \
+                            'Trusted wrapper local research metadata: the complete bounded brief is in RHYOLITE_CHANGE_REVIEW_V1 above; no other local metadata is supplied.'
+                    else
+                        printf '%s\n' "${repository_metadata}"
+                    fi
                     ;;
                 '{{RESEARCH_TRANSPORT_JSON}}')
                     research_transport_json ''
@@ -17983,7 +18618,11 @@ EOF
                     printf '%s\n' "${template_line}"
                     ;;
             esac
-        done < "${RESEARCH_PROMPT_PATH}" > "${research_request_path}"
+            done < "${research_prompt_template}" > "${research_request_path}"
+        else
+            : > "${research_request_path}"
+        fi
+        rm -f -- "${research_prompt_template}"
         chmod 600 -- "${research_request_path}"
 
         research_session_id="$(new_session_id)"
@@ -18001,7 +18640,7 @@ EOF
         if ((research_ready)) &&
             ! rhyolite_harness_invoke harness_research_worker_argv \
                 research_arguments \
-                "${session_root}" \
+                "${research_worker_root}" \
                 "${PLUGIN_ROOT}" \
                 "${research_session_name}" \
                 "${research_session_id}" \
@@ -18012,6 +18651,7 @@ EOF
                 "${research_mcp_config}" \
                 "${RESEARCH_TOOL_NAMES}" \
                 "${research_raw_transcript}" \
+                "${research_evidence_mode}" \
                 >/dev/null 2>> "${research_raw_error}"; then
             printf '%s\n' \
                 "Harness failure stage: harness ${HARNESS} harness_research_worker_argv" \
@@ -19484,7 +20124,7 @@ fi
     "ProvenanceResearch": $([[ ${ENABLE_PROVENANCE_RESEARCH} -eq 1 ]] && printf true || printf false)
   },
 $(change_review_json_member '  ')  "ProvenanceWindow": $(provenance_window_json '  '),
-$(snapshot_transport_json_member '  ')  "ResearchTransport": $(research_transport_json '  '),
+$(local_research_disclosure_json_member '  ')$(snapshot_transport_json_member '  ')  "ResearchTransport": $(research_transport_json '  '),
   "ReportRepairPolicy": $(report_repair_policy_json),
   "MechanicalWorker": $(mechanical_worker_json),
   "WorkerRecoveryPolicy": $(worker_recovery_policy_json),
@@ -19539,6 +20179,25 @@ PY
                     "${change_review_entry}"
             )"
         fi
+        local_research_repository_member=''
+        if [[ "${source_kind}" == LocalPath ]]; then
+            local_research_entry="$(
+                    python3 - "${result_files[index]}" <<'PY'
+import json
+import sys
+
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+value = state.get("LocalResearchDisclosure")
+print(json.dumps(value) if isinstance(value, dict) else "")
+PY
+            )"
+            if [[ -n "${local_research_entry}" ]]; then
+                    local_research_repository_member="$(
+                        printf '      "LocalResearchDisclosure": %s,\n' \
+                            "${local_research_entry}"
+                    )"
+            fi
+        fi
         cat <<EOF
     {
       "Repository": "$(json_escape "${repository}")",
@@ -19547,7 +20206,7 @@ PY
         "LocalPath": "$(json_escape "${source_path}")",
         "RemoteUrl": $(source_remote_url_json "${source_kind}" "${repository}")$(source_local_identity_member "${source_kind}" "${source_identity}" '        ')
       },
-${change_review_repository_member}      "RequestedCommit": "$(json_escape "${requested_commit}")",
+${change_review_repository_member}${local_research_repository_member}      "RequestedCommit": "$(json_escape "${requested_commit}")",
       "Commit": "$(json_escape "${commit}")",
       "Status": "$(json_escape "${status}")",
       "ProvenanceWindow": $(provenance_window_json '      '),
@@ -19593,6 +20252,12 @@ promote_run_artifact "${mode}" "${RUN_STATE_PATH}" json || return 1
     if ((CHANGE_REVIEW_MODE)); then
         printf 'Review mode:\n\n    Proposed change %s..%s\n\n' \
             "${CHANGE_BASE_COMMIT}" "${REQUESTED_COMMIT}"
+    fi
+    if [[ "${RESEARCH_REPOSITORY_RELATIONSHIP}" == public-context ]]; then
+        printf 'Public research subject:\n\n    %s\n\n' \
+            "${RESEARCH_SUBJECT_URL}"
+        printf 'Local research brief SHA-256:\n\n    %s\n\n' \
+            "${LOCAL_RESEARCH_BRIEF_SHA256}"
     fi
     printf 'Planning estimate:\n\n    %s\n\n' "${SCOPE_ESTIMATE}"
     printf 'Provenance window:\n\n'
@@ -19675,6 +20340,11 @@ EOF
         "$(html_escape_value "$(status_word "${ENABLE_PUBLIC_RESEARCH}")")" \
         "$(html_escape_value "$(status_word "${ENABLE_PROVENANCE_RESEARCH}")")" \
         "$(html_escape_value "$([[ ${ENABLE_PUBLIC_RESEARCH} -eq 1 ]] && printf dedicated-worker-local-stdio-mcp || printf disabled)")"
+    if [[ "${RESEARCH_REPOSITORY_RELATIONSHIP}" == public-context ]]; then
+        printf '<p>Local brief-only public research subject: <code>%s</code>; brief SHA-256 <code>%s</code>. This URL is independent public context, not the reviewed source identity.</p>\n' \
+            "$(html_escape_value "${RESEARCH_SUBJECT_URL}")" \
+            "$(html_escape_value "${LOCAL_RESEARCH_BRIEF_SHA256}")"
+    fi
     if ((ENABLE_PUBLIC_RESEARCH)); then
         printf '%s\n' \
             '<p>Private research evidence exists under each repository research/network/private directory, and under research/attempts/&lt;n&gt;/network/private for a relaunched research phase. It may contain sensitive tracking identifiers and hostile bytes; individual private files are intentionally not linked.</p>'

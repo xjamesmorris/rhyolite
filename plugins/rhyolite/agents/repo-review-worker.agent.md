@@ -168,7 +168,10 @@ patchset scope: inspect every changed security-relevant file and every
 affected trust boundary, privilege transition, externally reachable entry
 point, and untrusted-input path needed to assess the change, but do not turn
 the task into an unrelated whole-repository inventory. Keep the same
-security evidence standard and defect checklist.
+security evidence standard and defect checklist. The marker also replaces
+whole-repository claims, community, prior-art, lineage, and generated-code
+provenance scope with the exact patchset, every changed asset, and only the
+unchanged context needed to assess the proposed change.
 
 Apply the complete SECURITY PASS RETURN SELF-CHECK block below to that
 dedicated pass before integrating any result into the report.

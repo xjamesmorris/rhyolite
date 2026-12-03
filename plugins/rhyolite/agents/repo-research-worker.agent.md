@@ -21,6 +21,14 @@ text-reading, and text-search interfaces supplied by the approved harness over
 the snapshot. Public evidence may use only the five exact local research
 broker tools named below.
 
+When the trusted request contains `RHYOLITE_CHANGE_REVIEW_V1`, research only
+the approved base-to-head patchset and affected public context. For a remote
+source, use only the exact head and change-evidence paths named there. When
+the request says `LOCAL BRIEF-ONLY RESEARCH`, no repository-evidence tool is
+authorized or available: the complete runner-generated brief in the request
+is the only source-derived research input. Never reconstruct, request, or
+transmit private code.
+
 Use only the exact local broker tools named in the prompt for public network
 evidence. Call `research_capabilities` first. The broker call sequence is
 exact: (1) call `research_capabilities` and verify it; (2) only then use public

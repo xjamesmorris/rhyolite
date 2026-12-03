@@ -96,5 +96,6 @@ NEXT MOVES
 ENCOURAGEMENT
 <brief, honest encouragement tied to the lane's actual work>
 END_RHYOLITE_SECURITY_COACHING_NOTE_V1
+{{CHANGE_REVIEW_CONTEXT}}
 
 Coaching guide:

@@ -49,6 +49,23 @@ compatibility, concurrency and lifecycle behavior, error handling, performance
 regressions, tests, documentation, migration, deployment, and rollback risks
 that are attributable to the patchset.
 
+When public research is enabled, apply community, claim-verification, and
+prior-art evidence to the patchset and the affected subsystem or project
+context. Do not turn those sections into unrelated whole-repository research.
+
+When provenance research is enabled, assess every changed asset plus only the
+unchanged files needed to establish affected code or architecture lineage,
+license and attribution consistency, chronology, or generated-code
+provenance. This replaces every whole-repository and every-tracked-asset
+provenance instruction.
+
+When independent security scans are attached, verify each finding against the
+head snapshot, patch, and base evidence. Reject an otherwise valid
+pre-existing defect when the approved range neither introduced nor exposed it;
+use the consolidation-ledger reason prefix `out of proposed-change scope:`.
+Every retained finding must state how the patchset introduced or exposed the
+defect, or why a pre-existing constraint makes the proposed change unsafe.
+
 Keep the existing canonical report heading, section order, field labels, and
 confidence rules. Under REVIEW CONTEXT, explicitly state `Review mode:
 Proposed change`, the exact base commit, head commit, and patchset range. Keep

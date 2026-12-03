@@ -5,12 +5,19 @@
 ### Added
 
 - Proposed-change review with exact `--base-commit BASE --commit HEAD`
-  ranges for one local or remote repository. The approval-bound scope-1
-  mode verifies a merge-free ancestor range, keeps one integrated security
-  pass, and gives the worker a read-only head snapshot plus an escaped,
-  attribute-neutralized diff, range manifest, and base versions of changed
-  or deleted paths. Local shallow sources are accepted only when the complete
-  range is already present and separately disclosed to the selected provider.
+  ranges for one local or remote repository. The approval-bound mode verifies
+  a merge-free ancestor range and gives every review and security phase a
+  read-only head snapshot plus an escaped, attribute-neutralized diff, range
+  manifest, changed-path base versions, and trusted patchset scope. Copilot
+  and Claude support scopes 1 through 3, one through six scans, and iterative
+  scans; Codex remains scope 1 with one integrated pass. Scope 2/3 research is
+  limited to changed claims, subsystems, and assets. Local scope 2/3 requires
+  an independent public subject URL and a second exact terminal affirmation;
+  its networked worker receives only a bounded path/subject brief, never the
+  local snapshot, patch, identities, or scan reports. Broker version `1.2`
+  records that subject as `public-context`, not project-controlled source
+  identity. Local shallow sources are accepted only when the complete range
+  is already present and separately disclosed to the selected provider.
 - Lane coaching for iterative scans, adapted from the "cheerleader" consult
   of the BinChomp exploit pipeline (Valentina Palmiotti, BSides Canberra
   2026). Before a lane's next iteration, when its latest iteration added no

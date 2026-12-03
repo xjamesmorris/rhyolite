@@ -1,6 +1,7 @@
 Use the /research-source-assessment skill.
 
 Repository URL: {{REPOSITORY_URL}}
+Public research subject: {{PUBLIC_RESEARCH_SUBJECT}}
 Read-only source snapshot: {{REPOSITORY_PATH}}
 Exact commit under review: {{COMMIT}}
 Research date: {{REVIEW_DATE}}
@@ -8,6 +9,7 @@ Recent-prior-art window: {{PRIOR_ART_START_DATE}} through {{REVIEW_DATE}}
 Provenance lookback months: {{PROVENANCE_LOOKBACK_MONTHS}}
 Provenance start date: {{PROVENANCE_START_DATE}}
 Selected scope: {{SCOPE_NAME}}
+{{CHANGE_REVIEW_CONTEXT}}
 
 Trusted wrapper collection of untrusted Git metadata:
 {{REPOSITORY_METADATA}}

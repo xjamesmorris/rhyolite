@@ -19,6 +19,13 @@ browser state, or target-provided provider. Do not bypass access controls,
 solve paywalls, use private data, or disclose repository content that is not
 already intentionally public.
 
+When the trusted request contains `RHYOLITE_CHANGE_REVIEW_V1`, limit every
+source map, claim check, prior-art search, and provenance judgment to the
+approved patchset and affected public context. When it also says
+`LOCAL BRIEF-ONLY RESEARCH`, the runner-generated brief in the request is the
+only source-derived input: do not request, infer, or transmit private code,
+paths, refs, identities, or metadata that the brief omits.
+
 Call `research_capabilities` first. The broker call sequence is exact:
 (1) call `research_capabilities` and verify it; (2) only then use public
 retrieval tools and obtain at least one successful public response; (3) after

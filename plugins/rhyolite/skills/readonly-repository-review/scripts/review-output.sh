@@ -4691,7 +4691,8 @@ name, summary, cause, actions, maintainer_actions = classification
 # so only the other scans and the consolidation run again.
 completed_scans = [scan for scan in security_scans.get("Scans", [])
                    if isinstance(scan, dict) and scan.get("Status") == "Completed"]
-if completed_scans and status != "Completed" and source_kind != "LocalPath":
+if (completed_scans and status != "Completed" and source_kind != "LocalPath"
+        and not isinstance(state.get("ChangeReview"), dict)):
     labels = ", ".join(str(scan.get("Label", "?")) for scan in completed_scans)
     actions = list(actions) + [
         f"To keep the validated reports of completed scan{'s' if len(completed_scans) != 1 else ''} {labels}, "

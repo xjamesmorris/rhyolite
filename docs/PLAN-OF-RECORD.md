@@ -50,17 +50,27 @@ Rhyolite is a **Linux-only, Bash-first** product for this release, with
   filesystem identity, and HEAD commit to the plan, imports objects without
   sharing them with the source, and keeps the snapshot and isolated clone
   read-only before workers start. It never reads dirty worktree files or
-  runs target code. Local review uses scope 1 without public research;
+  runs target code. Ordinary local whole-repository review uses scope 1
+  without public research;
   before any model sees the local source, the operator must separately
   affirm that its path and committed content are non-sensitive and
   authorized for the selected model provider ID and host. A local source does not make
   provider-backed review offline. URL and local sources cannot be mixed.
 - Proposed-change review binds one exact merge-free ancestor range with
-  `--base-commit` and `--commit`, uses scope 1 and one integrated security
-  pass, and supplies the head snapshot plus runner-generated diff, range
-  manifest, and changed-path base evidence. It may accept a shallow local
-  source only when the complete approved range is already present; ordinary
-  local whole-repository review still requires complete history.
+  `--base-commit` and `--commit` and supplies the head snapshot plus
+  runner-generated diff, range manifest, and changed-path base evidence.
+  Copilot and Claude support scopes 1 through 3 and one through six security
+  scans; Codex remains scope 1 with one integrated pass. Every security phase
+  is explicitly patchset-scoped. Scope 2 adds changed-subsystem claims,
+  community, and prior-art research; scope 3 limits lineage and generated-code
+  provenance to changed assets plus necessary affected context. A local scope
+  2/3 run, as approved by the December 3, 2026 safety decision, uses an
+  independent public subject URL, cookies off, a bounded path/subject brief,
+  and separate terminal consent; its networked worker
+  receives no local snapshot, patch, identity, or scan report. It may accept
+  a shallow local source only when the complete approved range is already
+  present; ordinary local whole-repository review still requires complete
+  history.
 - Codex is supported only through the launcher, and no interactive Codex
   session runs. The launcher's Bash controller asks the setup and approval
   questions itself in the terminal, generates the plan, runs the approved

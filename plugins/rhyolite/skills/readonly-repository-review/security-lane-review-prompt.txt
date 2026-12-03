@@ -85,5 +85,6 @@ HYPOTHESES TO TEST
 GUIDANCE FOR THE NEXT ITERATION
 <concise, constructive guidance for this lane's next iteration>
 END_RHYOLITE_SECURITY_ITERATION_PACKET_V1
+{{CHANGE_REVIEW_CONTEXT}}
 
 Lane reports to review:

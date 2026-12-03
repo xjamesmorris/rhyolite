@@ -269,6 +269,7 @@ class BrokerTests(unittest.TestCase):
         policy=None,
         inspect_capabilities: bool = True,
         accepted_candidate_path: pathlib.Path | None = None,
+        repository_relationship: str = "project",
     ):
         transport = QueueTransport(responses)
         instance = broker_module.ResearchBroker(
@@ -276,6 +277,7 @@ class BrokerTests(unittest.TestCase):
             self.root / f"network-{len(list(self.root.iterdir()))}",
             "https://github.com/octocat/Hello-World",
             cookie_mode,
+            repository_relationship,
             resolver=StaticResolver(["93.184.216.34"]),
             transport=transport,
             sleep=lambda seconds: None,
@@ -284,6 +286,28 @@ class BrokerTests(unittest.TestCase):
         if inspect_capabilities:
             instance.capabilities()
         return instance, transport
+
+    def test_public_context_subject_is_never_project_controlled(self) -> None:
+        instance, _ = self.make_broker(
+            [],
+            repository_relationship="public-context",
+        )
+        self.assertEqual(
+            instance.endpoint_ownership("github.com"),
+            "independent-or-platform",
+        )
+        self.assertEqual(
+            instance.endpoint_ownership("api.github.com"),
+            "independent-or-platform",
+        )
+        summary = instance.summary()
+        self.assertEqual(
+            summary["PublicSubject"],
+            {
+                "Url": "https://github.com/octocat/Hello-World",
+                "Relationship": "public-context",
+            },
+        )
 
     def make_submission_broker(
         self,
@@ -1034,7 +1058,7 @@ class BrokerTests(unittest.TestCase):
     def test_web_search_capabilities_reflect_selected_provider(self) -> None:
         instance, _ = self.make_broker([])
         capabilities = instance.capabilities()
-        self.assertEqual(capabilities["brokerVersion"], "1.1")
+        self.assertEqual(capabilities["brokerVersion"], "1.2")
         self.assertEqual(
             capabilities["providers"]["generalWebSearch"],
             {

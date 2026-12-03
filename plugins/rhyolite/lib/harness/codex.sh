@@ -1230,9 +1230,15 @@ harness_research_worker_argv() {
     local mcp_config_path="${10}"
     local broker_tools="${11}"
     local transcript_path="${12}"
+    local evidence_mode="${13:-snapshot}"
     local tools_json
 
     codex_require_array_destination "${destination_name}" || return 1
+    [[ "${evidence_mode}" == snapshot ]] || {
+        rhyolite_harness_set_error \
+            'Codex does not support brief-only local research.'
+        return 1
+    }
     [[ "${session_root}" == /* && -d "${session_root}" && ! -L "${session_root}" &&
         "${plugin_root}" == /* &&
         -f "${plugin_root}/agents/repo-research-worker.agent.md" &&

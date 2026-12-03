@@ -45,6 +45,60 @@ sanitize_launcher_detail() {
         tr '\r\n' '  '
 }
 
+prompt_for_local_scope() {
+    local answer
+
+    while true; do
+        printf '%s\n' \
+            '' \
+            'Select local proposed-change review scope:' \
+            '  1. Scope 1 - patchset review and complete security pass' \
+            '  2. Scope 2 - add public prior-art and community research' \
+            '  3. Scope 3 - add changed-assets provenance research' >&2
+        printf 'Scope [1]: ' >&2
+        IFS= read -r answer
+        case "${answer:-1}" in
+            1|2|3) printf '%s\n' "${answer:-1}"; return ;;
+        esac
+        printf 'Enter 1, 2, or 3.\n' >&2
+    done
+}
+
+prompt_for_local_research_subject() {
+    local answer
+
+    while true; do
+        printf '%s\n' \
+            '' \
+            'Enter one anonymously readable public HTTPS Git repository URL that provides upstream or project context for public research.' \
+            'This URL is research context only; it never becomes the reviewed source.' >&2
+        printf 'Public research subject URL: ' >&2
+        IFS= read -r answer
+        if [[ -n "${answer}" ]] &&
+            rhyolite_canonicalize_repository "${answer}"; then
+            printf '%s\n' "${RHYOLITE_CANONICAL_REPOSITORY}"
+            return
+        fi
+        printf 'Enter a safe public HTTPS repository URL.\n' >&2
+    done
+}
+
+prompt_for_local_provenance_lookback() {
+    local answer
+
+    while true; do
+        printf 'Provenance lookback months [6]: ' >&2
+        IFS= read -r answer
+        answer="${answer:-6}"
+        if [[ "${answer}" =~ ^[0-9]+$ ]] &&
+            ((10#${answer} >= 1 && 10#${answer} <= 60)); then
+            printf '%s\n' "$((10#${answer}))"
+            return
+        fi
+        printf 'Enter a whole number from 1 through 60.\n' >&2
+    done
+}
+
 fail() {
     local stage="$1"
     local summary="$2"
@@ -653,6 +707,10 @@ build_launcher_setup_block() {
         printf 'LocalSource=%s\n' "${LAUNCHER_LOCAL_PATH}"
         printf 'LocalProviderConsent=%s\n' \
             "${LAUNCHER_LOCAL_CONSENT_PROVIDER}"
+        if [[ -n "${LAUNCHER_LOCAL_RESEARCH_CONSENT_PROVIDER}" ]]; then
+            printf 'LocalResearchConsent=%s\n' \
+                "${LAUNCHER_LOCAL_RESEARCH_CONSENT_PROVIDER}"
+        fi
     fi
     for repository in "$@"; do
         printf 'Source=%s\n' "${repository}"
@@ -663,6 +721,17 @@ build_launcher_setup_block() {
     fi
     printf 'ReasoningEffort=%s\n' "${reasoning_effort}"
     printf 'ContextTier=%s\n' "${context_tier}"
+    if [[ -n "${LAUNCHER_SCOPE}" ]]; then
+        printf 'Scope=%s\n' "${LAUNCHER_SCOPE}"
+    fi
+    if [[ -n "${LAUNCHER_RESEARCH_SUBJECT_URL}" ]]; then
+        printf 'ResearchSubjectUrl=%s\n' \
+            "${LAUNCHER_RESEARCH_SUBJECT_URL}"
+    fi
+    if [[ -n "${LAUNCHER_PROVENANCE_LOOKBACK}" ]]; then
+        printf 'ProvenanceLookbackMonths=%s\n' \
+            "${LAUNCHER_PROVENANCE_LOOKBACK}"
+    fi
     if [[ -n "${LAUNCHER_BASE_COMMIT}" ]]; then
         printf 'BaseCommit=%s\n' "${LAUNCHER_BASE_COMMIT}"
     fi
@@ -1060,6 +1129,9 @@ LAUNCHER_MIN_SUCCESSFUL_SCANS=''
 LAUNCHER_REUSE_SCANS=''
 LAUNCHER_COMMIT=''
 LAUNCHER_BASE_COMMIT=''
+LAUNCHER_SCOPE=''
+LAUNCHER_RESEARCH_SUBJECT_URL=''
+LAUNCHER_PROVENANCE_LOOKBACK=''
 LAUNCHER_MECHANICAL_SPEC=''
 # With iterative scans: a cheerleader MODEL:EFFORT, none, or empty for the
 # default, the review model.
@@ -1067,6 +1139,8 @@ LAUNCHER_CHEERLEADER_SPEC=''
 LAUNCHER_LOCAL_PATH=''
 LAUNCHER_LOCAL_CONSENT_PROVIDER=''
 LAUNCHER_LOCAL_CONSENT_RECORD=''
+LAUNCHER_LOCAL_RESEARCH_CONSENT_PROVIDER=''
+LAUNCHER_LOCAL_RESEARCH_CONSENT_RECORD=''
 LAUNCHER_AUTO_DEFAULTS=0
 # A harness that reads the snapshot only through the offline snapshot
 # transport keeps the integrated security pass of a single scan.
@@ -1361,6 +1435,9 @@ Usage:
            [--cheerleader-model MODEL[:EFFORT]|default|none]
            [--min-successful-scans 1-6|default]
            [--reuse-scans RUN_FOLDER] [--base-commit SHA] [--commit SHA]
+           [--scope 1|2|3|default]
+           [--research-subject-url URL]
+           [--provenance-lookback-months N|default]
            [--auto-defaults] [--yolo]
            [--] [URL...] [initial review request...]
 
@@ -1457,8 +1534,18 @@ Options:
   --commit SHA        Review this exact 40-character commit of the one
                       repository.
   --base-commit SHA   Review the exact base..commit proposed change for the
-                      one repository. Requires --commit, scope 1, and one
-                      integrated security scan.
+                      one repository. Requires --commit; native Copilot and
+                      Claude reviews support scopes 1-3 and 1-6 scans.
+  --scope N           Preselect scope 1, 2, or 3; default selects scope 1
+                      for a local proposed-change review and otherwise leaves
+                      scope to guided setup.
+  --research-subject-url URL
+                      Public project/upstream repository context required for
+                      local proposed-change scope 2 or 3. It is never treated
+                      as the reviewed source.
+  --provenance-lookback-months N
+                      Scope-3 public provenance lookback, 1 through 60;
+                      default uses 6 months for local proposed-change review.
   --auto-defaults     Use the remembered or default value for every setting
                       that is not on the command line, here and in guided
                       setup (output, scope, cookies, and lookback). A local
@@ -1515,6 +1602,9 @@ main() {
     local min_successful_scans_input=''
     local commit_input=''
     local base_commit_input=''
+    local scope_input=''
+    local research_subject_input=''
+    local provenance_lookback_input=''
     local reuse_scans_input=''
     local local_path_input=''
     local local_path_without_slash=''
@@ -1528,7 +1618,14 @@ main() {
     local local_commit=''
     local local_base_commit=''
     local local_identity=''
+    local local_research_brief=''
+    local local_research_brief_sha=''
+    local local_research_brief_actual_sha=''
+    local local_research_policy_digest=''
+    local local_research_web_provider=''
+    local local_research_budget=''
     local local_consent_answer=''
+    local local_research_consent_answer=''
     local scan_index
     local scan_spec
     local scan_label
@@ -1945,6 +2042,43 @@ main() {
                 )"
                 shift 2
                 ;;
+            --scope)
+                [ "$#" -ge 2 ] &&
+                    [[ "$2" =~ ^[1-3]$ || "$2" == default ]] ||
+                    fail \
+                        'launcher argument validation' \
+                        'The requested review scope is invalid.' \
+                        '--scope requires 1, 2, 3, or default.' \
+                        'Choose a supported review scope and retry.' \
+                        2
+                scope_input="$2"
+                shift 2
+                ;;
+            --research-subject-url)
+                [ "$#" -ge 2 ] && [ -n "$2" ] ||
+                    fail \
+                        'launcher argument validation' \
+                        'The public research subject URL is missing.' \
+                        '--research-subject-url requires one public HTTPS repository URL.' \
+                        'Pass the public project or upstream repository used only as research context.' \
+                        2
+                research_subject_input="$2"
+                shift 2
+                ;;
+            --provenance-lookback-months)
+                [ "$#" -ge 2 ] &&
+                    { [[ "$2" == default ]] ||
+                        { [[ "$2" =~ ^[0-9]+$ ]] &&
+                            ((10#$2 >= 1 && 10#$2 <= 60)); }; } ||
+                    fail \
+                        'launcher argument validation' \
+                        'The provenance lookback is invalid.' \
+                        '--provenance-lookback-months requires 1 through 60, or default.' \
+                        'Choose the public provenance lookback in calendar months.' \
+                        2
+                provenance_lookback_input="$2"
+                shift 2
+                ;;
             --reuse-scans)
                 [ "$#" -ge 2 ] && [ -n "$2" ] ||
                     fail \
@@ -2348,9 +2482,6 @@ main() {
     fi
     LAUNCHER_COMMIT="${commit_input}"
     LAUNCHER_BASE_COMMIT="${base_commit_input}"
-    if [[ -n "${LAUNCHER_BASE_COMMIT}" ]]; then
-        LAUNCHER_SINGLE_SECURITY_PASS=1
-    fi
 
     for repository in "${preference_repositories[@]}"; do
         if rhyolite_read_preference \
@@ -2559,10 +2690,10 @@ main() {
                 "${cheerleader_model_input}" != default ]]; then
             if [[ -n "${LAUNCHER_BASE_COMMIT}" ]]; then
                 fail \
-                    'launcher argument validation' \
-                    'Proposed-change review currently uses one integrated security scan.' \
-                    'A multi-scan, iterative, consolidation, coaching, or scan-reuse option was provided with --base-commit.' \
-                    'Remove the extra scan options and use --security-scans 1.' \
+                    'launcher harness validation' \
+                    'Codex proposed-change review uses one integrated security scan.' \
+                    'A multi-scan, iterative, consolidation, coaching, or scan-reuse option was provided with --base-commit, but Codex uses the offline snapshot transport.' \
+                    'Remove the extra scan options and use --security-scans 1, or use Copilot or Claude for proposed-change multi-scan review.' \
                     2
             else
                 fail \
@@ -2944,6 +3075,109 @@ main() {
             "${LAUNCHER_MECHANICAL_SPEC}" >&2
     fi
 
+    if [[ -n "${research_subject_input}" &&
+        -z "${LAUNCHER_LOCAL_PATH}" ]]; then
+        fail \
+            'launcher argument validation' \
+            'A public research subject URL is only used for local proposed-change review.' \
+            '--research-subject-url was supplied for a remote source.' \
+            'Remove it; the selected remote repository is already the public research subject.' \
+            2
+    fi
+    if [[ -n "${LAUNCHER_LOCAL_PATH}" ]]; then
+        if [[ -z "${LAUNCHER_BASE_COMMIT}" || "${harness}" == codex ]]; then
+            if [[ -n "${scope_input}" && "${scope_input}" != default ]]; then
+                LAUNCHER_SCOPE="${scope_input}"
+            else
+                LAUNCHER_SCOPE=1
+            fi
+        elif [[ "${scope_input}" == default ]] ||
+            { [[ -z "${scope_input}" ]] && ((LAUNCHER_AUTO_DEFAULTS)); }; then
+            LAUNCHER_SCOPE=1
+        elif [[ -n "${scope_input}" ]]; then
+            LAUNCHER_SCOPE="${scope_input}"
+        else
+            LAUNCHER_SCOPE="$(prompt_for_local_scope)"
+        fi
+        if ((LAUNCHER_SCOPE > 1)); then
+            [[ -n "${LAUNCHER_BASE_COMMIT}" ]] ||
+                fail \
+                    'launcher source validation' \
+                    'Local public research is available only for an exact proposed change.' \
+                    "Scope ${LAUNCHER_SCOPE} was selected without --base-commit." \
+                    'Pass --base-commit BASE --commit HEAD, or use scope 1.' \
+                    2
+            [[ "${harness}" != codex ]] ||
+                fail \
+                    'launcher harness validation' \
+                    'Codex proposed-change review supports scope 1 only.' \
+                    "Scope ${LAUNCHER_SCOPE} requires native review and research evidence access." \
+                    'Use Copilot or Claude for scope 2 or 3, or use scope 1 with Codex.' \
+                    2
+            if [[ -n "${research_subject_input}" ]]; then
+                rhyolite_canonicalize_repository "${research_subject_input}" ||
+                    fail \
+                        'launcher argument validation' \
+                        'The public research subject URL is unsafe.' \
+                        "URL: ${research_subject_input}" \
+                        'Pass one anonymously readable public HTTPS repository URL.' \
+                        2
+                LAUNCHER_RESEARCH_SUBJECT_URL="${RHYOLITE_CANONICAL_REPOSITORY}"
+            else
+                LAUNCHER_RESEARCH_SUBJECT_URL="$(
+                    prompt_for_local_research_subject
+                )"
+            fi
+            if ((LAUNCHER_SCOPE == 3)); then
+                if [[ -z "${provenance_lookback_input}" ||
+                    "${provenance_lookback_input}" == default ]]; then
+                    if ((LAUNCHER_AUTO_DEFAULTS)); then
+                        LAUNCHER_PROVENANCE_LOOKBACK=6
+                    else
+                        LAUNCHER_PROVENANCE_LOOKBACK="$(
+                            prompt_for_local_provenance_lookback
+                        )"
+                    fi
+                else
+                    LAUNCHER_PROVENANCE_LOOKBACK="${provenance_lookback_input}"
+                fi
+            fi
+        elif [[ -n "${research_subject_input}" ||
+            -n "${provenance_lookback_input}" ]]; then
+            fail \
+                'launcher argument validation' \
+                'Local scope 1 does not use public research settings.' \
+                'A research subject URL or provenance lookback was supplied with scope 1.' \
+                'Remove those options, or select local proposed-change scope 2 or 3.' \
+                2
+        fi
+    else
+        if [[ -n "${scope_input}" && "${scope_input}" != default ]]; then
+            LAUNCHER_SCOPE="${scope_input}"
+        fi
+        if [[ -n "${provenance_lookback_input}" &&
+            "${provenance_lookback_input}" != default ]]; then
+            [[ "${LAUNCHER_SCOPE}" == 3 ]] ||
+                fail \
+                    'launcher argument validation' \
+                    'A provenance lookback requires remote scope 3.' \
+                    "--provenance-lookback-months was supplied with scope ${LAUNCHER_SCOPE:-not selected}." \
+                    'Pass --scope 3 with the lookback, or remove the lookback option.' \
+                    2
+            LAUNCHER_PROVENANCE_LOOKBACK="${provenance_lookback_input}"
+        fi
+    fi
+    if [[ "${harness}" == codex &&
+        -n "${LAUNCHER_BASE_COMMIT}" &&
+        "${LAUNCHER_SCOPE:-1}" =~ ^[23]$ ]]; then
+        fail \
+            'launcher harness validation' \
+            'Codex proposed-change review supports scope 1 only.' \
+            "Scope ${LAUNCHER_SCOPE} requires native review and research evidence access." \
+            'Use Copilot or Claude for scope 2 or 3, or use scope 1 with Codex.' \
+            2
+    fi
+
     if [[ -n "${LAUNCHER_LOCAL_PATH}" ]]; then
         local -a local_plan_arguments=(
             --harness "${harness}"
@@ -2951,8 +3185,8 @@ main() {
             --model "${model}"
             --reasoning-effort "${reasoning_effort}"
             --context "${context_tier}"
-            --scope 1
-            --security-scans 1
+            --scope "${LAUNCHER_SCOPE}"
+            --security-scans "${LAUNCHER_SECURITY_SCAN_COUNT:-1}"
             --non-interactive
             --no-open-html
             --plan-only
@@ -2965,6 +3199,45 @@ main() {
         fi
         if [[ -n "${base_commit_input}" ]]; then
             local_plan_arguments+=(--base-commit "${base_commit_input}")
+        fi
+        if [[ -n "${LAUNCHER_RESEARCH_SUBJECT_URL}" ]]; then
+            local_plan_arguments+=(
+                --research-subject-url "${LAUNCHER_RESEARCH_SUBJECT_URL}"
+                --research-cookies off
+            )
+        fi
+        if [[ -n "${LAUNCHER_PROVENANCE_LOOKBACK}" ]]; then
+            local_plan_arguments+=(
+                --provenance-lookback-months "${LAUNCHER_PROVENANCE_LOOKBACK}"
+            )
+        fi
+        for spec in "${LAUNCHER_SCAN_SPECS[@]}"; do
+            local_plan_arguments+=(--scan-model "${spec}")
+        done
+        if [[ -n "${LAUNCHER_CONSOLIDATION_SPEC}" ]]; then
+            local_plan_arguments+=(
+                --consolidation-model "${LAUNCHER_CONSOLIDATION_SPEC}"
+            )
+        fi
+        if [[ -n "${LAUNCHER_MIN_SUCCESSFUL_SCANS}" ]]; then
+            local_plan_arguments+=(
+                --min-successful-scans "${LAUNCHER_MIN_SUCCESSFUL_SCANS}"
+            )
+        fi
+        if [[ -n "${LAUNCHER_SCAN_CONCURRENCY}" ]]; then
+            local_plan_arguments+=(--scan-concurrency "${LAUNCHER_SCAN_CONCURRENCY}")
+        fi
+        if [[ -n "${LAUNCHER_SCAN_ITERATIONS}" ]]; then
+            local_plan_arguments+=(--scan-iterations "${LAUNCHER_SCAN_ITERATIONS}")
+        fi
+        if [[ -n "${LAUNCHER_ITERATION_MODE}" ]]; then
+            local_plan_arguments+=(--iteration-mode "${LAUNCHER_ITERATION_MODE}")
+        fi
+        if [[ -n "${LAUNCHER_CHEERLEADER_SPEC}" ]]; then
+            local_plan_arguments+=(--cheerleader-model "${LAUNCHER_CHEERLEADER_SPEC}")
+        fi
+        if [[ -n "${LAUNCHER_MECHANICAL_SPEC}" ]]; then
+            local_plan_arguments+=(--mechanical-model "${LAUNCHER_MECHANICAL_SPEC}")
         fi
         local_plan_error="${session_dir}/local-source-plan.stderr"
         if ! local_plan_json="$(
@@ -2980,14 +3253,17 @@ main() {
         fi
         local_plan_fields="$(
             python3 -I -c '
+import base64
 import json
 import re
 import sys
 
-plan = json.load(sys.stdin)
+plan = json.load(sys.stdin.buffer)
 source, = plan["Sources"]
 provider = plan["Provider"]
 base = sys.argv[2]
+expected_scope = int(sys.argv[3])
+expected_subject = sys.argv[4]
 expected_schema = 7 if base else 6
 assert (plan["SchemaVersion"] == expected_schema and source["Kind"] == "LocalPath"
         and source["LocalPath"] == sys.argv[1]
@@ -2995,6 +3271,7 @@ assert (plan["SchemaVersion"] == expected_schema and source["Kind"] == "LocalPat
         and plan["LocalDisclosure"]["Confirmed"] is False
         and plan["LocalDisclosure"]["ProviderId"] == provider["Id"]
         and plan["LocalDisclosure"]["ProviderHost"] == provider["Host"])
+assert plan["Scope"]["Number"] == expected_scope
 assert re.fullmatch(r"[0-9a-f]{40}", source["RequestedCommit"])
 assert re.fullmatch(r"[0-9]+:[0-9]+/[0-9]+:[0-9]+/[0-9]+:[0-9]+",
                     source["LocalIdentity"])
@@ -3006,13 +3283,39 @@ if base:
             and change["BaseMustBeAncestor"] is True)
 else:
     assert "ChangeReview" not in plan
+research = plan.get("LocalResearchDisclosure")
+if expected_scope > 1:
+    assert (isinstance(research, dict)
+            and research["Confirmed"] is False
+            and research["Scope"] == expected_scope
+            and research["PublicSubjectUrl"] == expected_subject
+            and research["CookieMode"] == "off"
+            and re.fullmatch(r"[0-9a-f]{64}", research["PolicyDigest"])
+            and re.fullmatch(r"[0-9a-f]{64}", research["BriefSha256"])
+            and isinstance(research["Brief"], str)
+            and research["Brief"].startswith(
+                "RHYOLITE_LOCAL_CHANGE_RESEARCH_BRIEF_V1\n"))
+else:
+    assert "LocalResearchDisclosure" not in plan
 assert re.fullmatch(r"[a-z][a-z0-9-]{0,63}", provider["Id"])
 assert isinstance(provider["Host"], str) and provider["Host"]
 print(provider["Id"])
 print(provider["Host"])
 print(source["RequestedCommit"])
 print(source["LocalIdentity"])
-' "${LAUNCHER_LOCAL_PATH}" "${base_commit_input}" <<< "${local_plan_json}"
+if research:
+    print(research["PolicyDigest"])
+    print(research["WebSearchProvider"])
+    print(research["BriefSha256"])
+    print(base64.b64encode(research["Brief"].encode()).decode())
+else:
+    print()
+    print()
+    print()
+    print()
+' "${LAUNCHER_LOCAL_PATH}" "${base_commit_input}" \
+            "${LAUNCHER_SCOPE}" "${LAUNCHER_RESEARCH_SUBJECT_URL}" \
+            <<< "${local_plan_json}"
         )" ||
             fail \
                 'launcher local source planning' \
@@ -3025,7 +3328,51 @@ print(source["LocalIdentity"])
         local_provider_host="${local_plan_rest%%$'\n'*}"
         local_plan_rest="${local_plan_rest#*$'\n'}"
         local_commit="${local_plan_rest%%$'\n'*}"
-        local_identity="${local_plan_rest#*$'\n'}"
+        local_plan_rest="${local_plan_rest#*$'\n'}"
+        local_identity="${local_plan_rest%%$'\n'*}"
+        if ((LAUNCHER_SCOPE > 1)); then
+            local_plan_rest="${local_plan_rest#*$'\n'}"
+            local_research_policy_digest="${local_plan_rest%%$'\n'*}"
+            local_plan_rest="${local_plan_rest#*$'\n'}"
+            local_research_web_provider="${local_plan_rest%%$'\n'*}"
+            local_plan_rest="${local_plan_rest#*$'\n'}"
+            local_research_brief_sha="${local_plan_rest%%$'\n'*}"
+            local_plan_rest="${local_plan_rest#*$'\n'}"
+            [[ -n "${local_plan_rest}" ]] ||
+                fail \
+                    'launcher local source planning' \
+                    'The local public-research brief was empty.' \
+                    'The trusted runner returned no bounded brief data.' \
+                    'Restore the trusted runner and retry.' \
+                    2
+            local_research_brief="$(
+                printf '%s' "${local_plan_rest}" | base64 -d
+            )" ||
+                fail \
+                    'launcher local source planning' \
+                    'The local public-research brief could not be decoded.' \
+                    'The trusted runner returned malformed brief data.' \
+                    'Restore the trusted runner and retry.' \
+                    2
+            local_research_brief+=$'\n'
+            local_research_brief_actual_sha="$(
+                printf '%s' "${local_research_brief}" | rhyolite_sha256
+            )" ||
+                fail \
+                    'launcher local source planning' \
+                    'The local public-research brief could not be hashed.' \
+                    'The launcher could not verify the runner-supplied brief digest.' \
+                    'Restore a supported SHA-256 utility and retry.' \
+                    2
+            [[ "${local_research_brief_actual_sha}" == \
+                "${local_research_brief_sha}" ]] ||
+                fail \
+                    'launcher local source planning' \
+                    'The local public-research brief digest did not match.' \
+                    'The decoded brief differs from the approval-bound runner plan.' \
+                    'Restore the trusted runner and retry.' \
+                    2
+        fi
         local_base_commit="${base_commit_input}"
         rm -f -- "${local_plan_error}"
         python3 -I -c \
@@ -3047,7 +3394,7 @@ print(source["LocalIdentity"])
 import json
 import sys
 
-metrics = json.load(sys.stdin)["ChangeReview"]["PlannedMetrics"]
+metrics = json.load(sys.stdin.buffer)["ChangeReview"]["PlannedMetrics"]
 print("{} commits; {} changed paths; +{}/-{} lines; {} base-file bytes".format(
     metrics["CommitCount"],
     metrics["ChangedPathCount"],
@@ -3092,7 +3439,7 @@ print("{} commits; {} changed paths; +{}/-{} lines; {} base-file bytes".format(
         LAUNCHER_LOCAL_CONSENT_RECORD="$(
             rhyolite_local_consent_record_path "${session_dir}"
         )"
-        trap 'rm -f -- "${LAUNCHER_LOCAL_CONSENT_RECORD}" 2>/dev/null || true' EXIT
+        trap 'rm -f -- "${LAUNCHER_LOCAL_CONSENT_RECORD}" "${LAUNCHER_LOCAL_RESEARCH_CONSENT_RECORD}" 2>/dev/null || true' EXIT
         rhyolite_write_local_consent_record \
             "${session_dir}" \
             "${LAUNCHER_LOCAL_PATH}" \
@@ -3106,6 +3453,70 @@ print("{} commits; {} changed paths; +{}/-{} lines; {} base-file bytes".format(
                 "A private consent record could not be written in ${session_dir}." \
                 'Check permissions under the launcher state directory and retry.' \
                 2
+        if ((LAUNCHER_SCOPE > 1)); then
+            python3 -I -c \
+                'import sys, termios; termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)' \
+                2>/dev/null ||
+                fail \
+                    'launcher local public research disclosure' \
+                    'Pending terminal input could not be cleared.' \
+                    'A fresh answer is required after the bounded research brief is displayed.' \
+                    'Run the launcher again from an interactive terminal.' \
+                    2
+            printf '\nLocal proposed-change public research brief:\n\n%s' \
+                "${local_research_brief}" >&2
+            local_research_budget="$(
+                python3 -I -c '
+import json
+import sys
+print(json.load(sys.stdin.buffer)["ResearchTransport"]["ResourceProfile"]["RequestBudget"])
+' <<< "${local_plan_json}"
+            )" ||
+                fail \
+                    'launcher local public research disclosure' \
+                    'The approved research request budget was unavailable.' \
+                    'The trusted runner plan did not contain its bounded resource profile.' \
+                    'Restore the trusted runner and retry.' \
+                    2
+            printf '%s\n' \
+                "Research policy digest: ${local_research_policy_digest}" \
+                "General web search: ${local_research_web_provider}" \
+                "Maximum public requests: ${local_research_budget}" \
+                'The network-enabled research worker receives only the brief above. It receives no local snapshot, patch, base files, refs, identities, local path, commit bodies, or security scan reports.' \
+                'It may use brief terms in anonymous GitHub searches, fixed-provider web searches, and arbitrary validated public HTTPS GET/HEAD requests within the approved policy.' \
+                'Only authorize if every displayed term is non-sensitive and may be sent in public network requests.' >&2
+            printf 'Type I AUTHORIZE PUBLIC RESEARCH (no default): ' >&2
+            IFS= read -r local_research_consent_answer ||
+                local_research_consent_answer=''
+            if [[ "${local_research_consent_answer}" != \
+                'I AUTHORIZE PUBLIC RESEARCH' ]]; then
+                printf '%s\n' \
+                    'Rhyolite stopped without starting public research for the local source.' >&2
+                return 0
+            fi
+            LAUNCHER_LOCAL_RESEARCH_CONSENT_PROVIDER="${local_provider_id}@${local_provider_host}"
+            LAUNCHER_LOCAL_RESEARCH_CONSENT_RECORD="$(
+                rhyolite_local_research_consent_record_path "${session_dir}"
+            )"
+            rhyolite_write_local_research_consent_record \
+                "${session_dir}" \
+                "${LAUNCHER_LOCAL_PATH}" \
+                "${local_identity}" \
+                "${local_commit}" \
+                "${local_base_commit}" \
+                "${LAUNCHER_LOCAL_RESEARCH_CONSENT_PROVIDER}" \
+                "${LAUNCHER_SCOPE}" \
+                "${LAUNCHER_RESEARCH_SUBJECT_URL}" \
+                "${local_research_policy_digest}" \
+                "${local_research_web_provider}" \
+                "${local_research_brief_sha}" ||
+                fail \
+                    'launcher local public research disclosure' \
+                    'The public-research affirmation could not be recorded.' \
+                    "A private consent record could not be written in ${session_dir}." \
+                    'Check permissions under the launcher state directory and retry.' \
+                    2
+        fi
     fi
 
     initial_prompt="$(

@@ -16,6 +16,8 @@ HARNESS_COMMON="${PLUGIN_ROOT}/lib/harness/common.sh"
 COPILOT_HARNESS="${PLUGIN_ROOT}/lib/harness/copilot.sh"
 PROMPT="${SKILL_ROOT}/review-prompt.txt"
 CHANGE_REVIEW_PROMPT="${SKILL_ROOT}/change-review-prompt.txt"
+CHANGE_SECURITY_CONTEXT="${SKILL_ROOT}/change-security-context.txt"
+CHANGE_RESEARCH_CONTEXT="${SKILL_ROOT}/change-research-context.txt"
 RESEARCH_PROMPT="${SKILL_ROOT}/research-prompt.txt"
 RESEARCH_POLICY="${SKILL_ROOT}/research-policy.json"
 RESEARCH_EVENT_INTEGER_CONTRACT="${SKILL_ROOT}/research-event-integers.json"
@@ -182,6 +184,8 @@ required_files=(
     "${SOURCE_ASSESSMENT_SKILL}"
     "${PROMPT}"
     "${CHANGE_REVIEW_PROMPT}"
+    "${CHANGE_SECURITY_CONTEXT}"
+    "${CHANGE_RESEARCH_CONTEXT}"
     "${RESEARCH_PROMPT}"
     "${RESEARCH_POLICY}"
     "${RESEARCH_EVENT_INTEGER_CONTRACT}"
@@ -2198,6 +2202,10 @@ change_review_placeholders=(
 for placeholder in "${change_review_placeholders[@]}"; do
     grep -Fq -- "${placeholder}" "${CHANGE_REVIEW_PROMPT}" ||
         fail "Change-review prompt placeholder is missing: ${placeholder}"
+    grep -Fq -- "${placeholder}" "${CHANGE_SECURITY_CONTEXT}" ||
+        fail "Change-security context placeholder is missing: ${placeholder}"
+    grep -Fq -- "${placeholder}" "${CHANGE_RESEARCH_CONTEXT}" ||
+        fail "Change-research context placeholder is missing: ${placeholder}"
 done
 grep -Fq 'RHYOLITE_CHANGE_REVIEW_V1' "${CHANGE_REVIEW_PROMPT}" &&
     grep -Fq 'replaces the whole-snapshot coverage sentence' \
@@ -2212,6 +2220,7 @@ grep -Fq 'change-preface.txt' "${RUNNER}" &&
     fail 'Change-review report recovery does not keep its persistent and one-time prefaces separate.'
 research_placeholders=(
     '{{REPOSITORY_URL}}'
+    '{{PUBLIC_RESEARCH_SUBJECT}}'
     '{{REPOSITORY_PATH}}'
     '{{COMMIT}}'
     '{{REVIEW_DATE}}'
@@ -2222,10 +2231,79 @@ research_placeholders=(
     '{{REPOSITORY_METADATA}}'
     '{{RESEARCH_TRANSPORT_JSON}}'
     '{{RESEARCH_PROVENANCE_INSTRUCTIONS}}'
+    '{{CHANGE_REVIEW_CONTEXT}}'
 )
 for placeholder in "${research_placeholders[@]}"; do
     grep -Fq -- "${placeholder}" "${RESEARCH_PROMPT}" ||
         fail "Research prompt placeholder is missing: ${placeholder}"
+done
+for change_aware_prompt in \
+    "${SKILL_ROOT}/security-scan-prompt.txt" \
+    "${SKILL_ROOT}/security-lane-review-prompt.txt" \
+    "${SKILL_ROOT}/security-briefing-prompt.txt" \
+    "${SKILL_ROOT}/security-coaching-prompt.txt" \
+    "${SKILL_ROOT}/security-lane-failure-prompt.txt"; do
+    [[ "$(grep -c '^{{CHANGE_REVIEW_CONTEXT}}$' \
+        "${change_aware_prompt}")" -eq 1 ]] ||
+        fail "Change-aware prompt placeholder is missing or duplicated: ${change_aware_prompt}"
+done
+python3 -I - \
+    "${SKILL_ROOT}/security-scan-prompt.txt" \
+    "${SKILL_ROOT}/security-lane-review-prompt.txt" \
+    "${SKILL_ROOT}/security-briefing-prompt.txt" \
+    "${SKILL_ROOT}/security-coaching-prompt.txt" \
+    "${SKILL_ROOT}/security-lane-failure-prompt.txt" \
+    "${RESEARCH_PROMPT}" <<'PY'
+import pathlib
+import sys
+
+marker = "{{CHANGE_REVIEW_CONTEXT}}"
+anchors = [
+    "Trusted wrapper collection of untrusted Git metadata:",
+    "Lane reports to review:",
+    "Scan reports to review:",
+    "Coaching guide:",
+    "Failure records:",
+    "Trusted wrapper collection of untrusted Git metadata:",
+]
+for name, anchor in zip(sys.argv[1:], anchors):
+    text = pathlib.Path(name).read_text(encoding="utf-8")
+    anchor_index = text.rindex(anchor)
+    if text.count(marker + "\n") != 1 or text.index(marker) > anchor_index:
+        raise SystemExit(f"change context is not one complete line before evidence: {name}")
+    ordinary = text.replace(marker + "\n", "", 1)
+    ordinary_anchor = ordinary.rindex(anchor)
+    prefix = ordinary[max(0, ordinary_anchor - 3):ordinary_anchor]
+    if marker in ordinary or not prefix.endswith("\n\n") or prefix.endswith("\n\n\n"):
+        raise SystemExit(f"empty change context does not preserve ordinary prompt spacing: {name}")
+PY
+grep -Fq \
+    'provenance scope with the exact patchset, every changed asset, and only the' \
+    "${WORKER_AGENT}" &&
+    grep -Fq \
+        'provenance scope with the exact patchset, every changed asset, and only the' \
+        "${PLUGIN_ROOT}/claude/agents/repo-review-worker.md" &&
+    grep -Fq 'assess every changed asset plus only the' \
+        "${CHANGE_REVIEW_PROMPT}" &&
+    grep -Fq 'every changed asset plus only' "${CHANGE_RESEARCH_CONTEXT}" &&
+    grep -Fq 'whole-repository provenance scope' "${CHANGE_RESEARCH_CONTEXT}" ||
+    fail 'Proposed-change scope-3 changed-assets provenance boundaries drifted.'
+grep -Fq 'Proposed-change scans cannot be reused.' "${RUNNER}" &&
+    grep -Fq 'change_review != "1"' "${RUNNER}" ||
+    fail 'Proposed-change failure guidance can still recommend scan reuse.'
+grep -Fq 'if ! render_change_aware_template \' "${RUNNER}" &&
+    grep -Fq 'if [[ -f "${research_prompt_template}" ]]; then' "${RUNNER}" ||
+    fail 'Research setup failures can erase the rendered request artifact.'
+for launcher_surface in \
+    "${SKILL}" \
+    "${AGENT}" \
+    "${PLUGIN_ROOT}/claude/agents/repo-review.md"; do
+    grep -Fq \
+        '`Brief` as untrusted repository-derived' \
+        "${launcher_surface}" &&
+        ! grep -Fq 'For a local source, require `Commit=` and scope `1`' \
+            "${launcher_surface}" ||
+        fail "Local proposed-change launcher rules are stale: ${launcher_surface}"
 done
 grep -Fq 'REPOSITORY REVIEW REPORT' "${PROMPT}" ||
     fail 'Prompt does not define the final report heading.'
@@ -4036,6 +4114,13 @@ fi
             "$(stat -c '%a' -- "${consent_record}")" \
             "$(cat -- "${consent_record}")"
     fi
+    research_consent_record="${RHYOLITE_LAUNCHER_SESSION_DIR-}/local-public-research-consent"
+    if [[ -n "${RHYOLITE_LAUNCHER_SESSION_DIR-}" &&
+        -f "${research_consent_record}" ]]; then
+        printf 'RESEARCH_CONSENT\0%s %s\0' \
+            "$(stat -c '%a' -- "${research_consent_record}")" \
+            "$(cat -- "${research_consent_record}")"
+    fi
     printf 'ARGS\0'
     printf '%s\0' "$@"
 } > "${RHYOLITE_STUB_LOG}"
@@ -4437,6 +4522,24 @@ if (!prompt.endsWith(`\nEND_RHYOLITE_LAUNCHER_SETUP_V1\n${tail}`)) {
 JS
 }
 
+rm -f -- "${launcher_stub_log}"
+if (
+    cd "${ROOT}"
+    XDG_STATE_HOME="${launcher_state_home}" \
+        RHYOLITE_STUB_LOG="${launcher_stub_log}" \
+        PATH="${launcher_mock_bin}:${PATH}" \
+        "${launcher_link}" \
+            --repo https://example.com/owner/repository \
+            --scope 2 \
+            --provenance-lookback-months 12
+) </dev/null >/dev/null 2> "${fixture_dir}/launcher-remote-lookback.stderr"; then
+    fail 'Launcher accepted a remote provenance lookback outside scope 3.'
+fi
+grep -Fq 'A provenance lookback requires remote scope 3.' \
+    "${fixture_dir}/launcher-remote-lookback.stderr" &&
+    [[ ! -e "${launcher_stub_log}" ]] ||
+    fail 'Launcher remote lookback rejection started a model session.'
+
 assert_launcher_sources \
     launcher-repo-then-positional-url \
     $'https://example.com/owner/multi-one\nhttps://example.com/owner/multi-two' \
@@ -4467,7 +4570,10 @@ assert_launcher_sources \
     '' \
     --repo https://example.com/owner/change-review \
     --base-commit 1111111111111111111111111111111111111111 \
-    --commit 2222222222222222222222222222222222222222
+    --commit 2222222222222222222222222222222222222222 \
+    --security-scans 2 \
+    --scan-model claude-opus-5.5:max \
+    --consolidation-model claude-opus-5.5:max
 node - "${launcher_stub_log}" <<'JS'
 const fs = require("fs");
 const fields = fs.readFileSync(process.argv[2], "utf8").split("\0");
@@ -4477,7 +4583,9 @@ const prompt = args[args.indexOf("-i") + 1];
 for (const line of [
   "BaseCommit=1111111111111111111111111111111111111111",
   "Commit=2222222222222222222222222222222222222222",
-  "SecurityScans=1",
+  "SecurityScans=2",
+  "ScanModel=claude-opus-5.5:max",
+  "ConsolidationModel=claude-opus-5.5:max",
 ]) {
   if (!prompt.split("\n").includes(line)) {
     throw new Error(`proposed-change launcher setup lost ${line}`);
@@ -6555,9 +6663,7 @@ if (first.ApprovalHash === second.ApprovalHash) {
 JS
 for invalid_change_args in \
     "--base-commit ${plan_change_base}" \
-    "--base-commit ${plan_change_head} --commit ${plan_change_head}" \
-    "--base-commit ${plan_change_base} --commit ${plan_change_head} --scope 2" \
-    "--base-commit ${plan_change_base} --commit ${plan_change_head} --security-scans 2"; do
+    "--base-commit ${plan_change_head} --commit ${plan_change_head}"; do
     read -r -a invalid_change_array <<< "${invalid_change_args}"
     if "${RUNNER}" \
         --repo https://github.com/octocat/Hello-World \
@@ -6953,7 +7059,7 @@ function assertResearchTransport(
   ];
   if (transport.Mode !== "dedicated-worker-local-stdio-mcp" ||
       transport.ProviderId !== "local-broker" ||
-      transport.BrokerVersion !== "1.1" ||
+      transport.BrokerVersion !== "1.2" ||
       transport.PolicySchemaVersion !== 1 ||
       typeof transport.PolicyId !== "string" ||
       transport.PolicyId.length === 0 ||
@@ -8483,6 +8589,13 @@ if (
 ):
     raise SystemExit("invalid expected confidence-edit descriptor")
 PY
+elif [[ "${agent}" == 'rhyolite:repo-research-worker' ]] &&
+    grep -Fxq \
+        'skill,rhyolite-research-research_capabilities,rhyolite-research-fetch_public_url,rhyolite-research-search_public_github,rhyolite-research-search_public_web,rhyolite-research-research_network_summary' \
+        "${invocation_log}"; then
+    [[ -d "${working_directory}" &&
+        -z "$(find "${working_directory}" -mindepth 1 -print -quit)" &&
+        ! -e "${working_directory}/.git" ]] || exit 79
 else
     {
         [[ -d "${working_directory}/source" ]] ||
@@ -8727,29 +8840,34 @@ for key in (
     "--scope",
     "--cookies",
     "--repository-url",
+    "--repository-relationship",
     "--expected-policy-digest",
     "--web-search-provider",
 ):
     print(values[key])
 PY
     )
-    ((${#broker_fields[@]} == 8)) || exit 99
+    ((${#broker_fields[@]} == 9)) || exit 99
     broker_runtime="${broker_fields[0]}"
     network_root="${broker_fields[1]}"
     policy_path="${broker_fields[2]}"
     research_scope="${broker_fields[3]}"
     cookie_mode="${broker_fields[4]}"
     repository_url="${broker_fields[5]}"
-    policy_digest="${broker_fields[6]}"
-    web_provider="${broker_fields[7]}"
+    repository_relationship="${broker_fields[6]}"
+    policy_digest="${broker_fields[7]}"
+    web_provider="${broker_fields[8]}"
     [[ -d "${broker_runtime}" &&
         "$(stat -c '%a' "${broker_runtime}")" == "700" &&
         -f "${policy_path}" &&
         "${research_scope}" =~ ^[23]$ &&
         "${cookie_mode}" =~ ^(off|ephemeral)$ &&
         "${repository_url}" == https://* &&
+        "${repository_relationship}" =~ ^(project|public-context)$ &&
         "${policy_digest}" =~ ^[0-9a-f]{64}$ &&
         "${web_provider}" == 'duckduckgo-html-v1' ]] || exit 100
+    printf '%s\n%s\n' "${repository_url}" "${repository_relationship}" \
+        > "${MOCK_LOG}.research-broker-fields"
     research_stdout_path="$(readlink -- "/proc/$$/fd/3")"
     research_stderr_path="$(readlink -- "/proc/$$/fd/2")"
     [[ "${research_stdout_path}" == \
@@ -8811,12 +8929,16 @@ EOF
     cat > "${network_root}/summary.json" <<EOF
 {
   "SchemaVersion": 1,
-  "BrokerVersion": "1.1",
+  "BrokerVersion": "1.2",
   "PolicySchemaVersion": 1,
   "PolicyId": "rhyolite-public-research-v2",
   "PolicyDigest": "${policy_digest}",
   "Health": "${health}",
   "CookieMode": "${cookie_mode}",
+  "PublicSubject": {
+    "Url": "${repository_url}",
+    "Relationship": "${repository_relationship}"
+  },
   "RawSetCookieRetention": "private-ledger",
   "UnsupportedBodyRetention": "private-content-addressed",
   "Requests": {
@@ -8893,7 +9015,7 @@ EOF
         "${network_root}/private/body-manifest.jsonl"
     cat > "${broker_runtime}/broker-exit.json" <<'EOF'
 {
-  "BrokerVersion": "1.1",
+  "BrokerVersion": "1.2",
   "CleanExit": true,
   "CompletedAt": "2026-10-01T00:00:03Z"
 }
@@ -9126,7 +9248,7 @@ PY
 REPOSITORY RESEARCH DOSSIER
 RESEARCH CAPABILITY RECORD
 Broker health: ready
-Broker version: 1.1
+Broker version: 1.2
 Policy schema version: 1
 Policy ID: rhyolite-public-research-v2
 Policy digest: ${policy_digest}
@@ -9144,8 +9266,19 @@ Successful public responses: ${successful_responses}
 Confidence: High. Evidence basis: sanitized capability and summary records.
 
 RESEARCH SOURCE LANDSCAPE
+DOSSIER
+        if [[ "${repository_relationship}" == public-context ]]; then
+            cat <<'DOSSIER'
+1. https://github.com/octocat/Hello-World checked 2026-10-01; independent
+   public context repository surface, current status observed.
+DOSSIER
+        else
+            cat <<'DOSSIER'
 1. https://github.com/octocat/Hello-World checked 2026-10-01; project-controlled
    repository surface, current status observed.
+DOSSIER
+        fi
+        cat <<'DOSSIER'
    Confidence: High. Evidence basis: successful broker response.
 DOSSIER
         if [[ "${MOCK_RESEARCH_PRIVATE_TEXT-}" == "1" ]]; then
@@ -10168,9 +10301,13 @@ Limitations of available evidence: Deterministic dossier evidence only.
 Confidence: High
 Evidence basis: validated sanitized research dossier.
 REPORT
-    if grep -Fq \
-        'ENABLED. Produce the exact GENERATED-CODE PROVENANCE ASSESSMENT' \
-        "${MOCK_LOG}.review-request" &&
+    if {
+        grep -Fq \
+            'ENABLED. Produce the exact GENERATED-CODE PROVENANCE ASSESSMENT' \
+            "${MOCK_LOG}.review-request" ||
+            grep -Fq 'ENABLED FOR CHANGED ASSETS.' \
+                "${MOCK_LOG}.review-request"
+    } &&
         [[ "${MOCK_OMIT_CODE_ARCHITECTURE-}" != "1" ]]; then
         cat <<'REPORT'
 
@@ -10187,9 +10324,13 @@ Confidence: Low
 Evidence basis: validated sanitized research dossier and wrapper metadata.
 REPORT
     fi
-    if grep -Fq \
-        'ENABLED. Produce the exact GENERATED-CODE PROVENANCE ASSESSMENT' \
-        "${MOCK_LOG}.review-request" &&
+    if {
+        grep -Fq \
+            'ENABLED. Produce the exact GENERATED-CODE PROVENANCE ASSESSMENT' \
+            "${MOCK_LOG}.review-request" ||
+            grep -Fq 'ENABLED FOR CHANGED ASSETS.' \
+                "${MOCK_LOG}.review-request"
+    } &&
         [[ "${MOCK_OMIT_PROVENANCE-}" != "1" ]]; then
         cat <<'REPORT'
 
@@ -10278,8 +10419,12 @@ REPORT
     exit 0
 fi
 if grep -Fq 'Public research mode:' "${MOCK_LOG}.review-request" &&
-    grep -Fq 'Dedicated research completed before this review.' \
-        "${MOCK_LOG}.review-request"; then
+    {
+        grep -Fq 'Dedicated research completed before this review.' \
+            "${MOCK_LOG}.review-request" ||
+            grep -Fq 'ENABLED FOR THE APPROVED PROPOSED CHANGE.' \
+                "${MOCK_LOG}.review-request"
+    }; then
     emit_research_report
     exit 0
 fi
@@ -11430,6 +11575,8 @@ grep -Fq \
 grep -Fq \
     'ENABLED. Gather whole-repository exact-commit public provenance evidence' \
     "${mock_log}.research-request" &&
+    ! grep -Fq 'Public research subject:' "${mock_log}.research-request" &&
+    ! grep -Fq 'RHYOLITE_CHANGE_REVIEW_V1' "${mock_log}.research-request" &&
     ! grep -Fq \
         'Produce the exact GENERATED-CODE PROVENANCE ASSESSMENT section' \
         "${mock_log}.research-request" &&
@@ -14298,7 +14445,9 @@ if ! PATH="${mock_bin}:${PATH}" \
         --repo https://github.com/octocat/Hello-World \
         --base-commit "${remote_change_base}" \
         --commit "${remote_change_head}" \
-        --scope 1 --security-scans 1 \
+        --scope 2 --research-cookies off --security-scans 2 \
+        --scan-model claude-opus-5.5:max \
+        --scan-iterations 2 --cheerleader-model none \
         --workspace-root "${remote_change_workspace}" \
         --output-root "${remote_change_output}" \
         --non-interactive --no-open-html --plan-only \
@@ -14311,6 +14460,7 @@ remote_change_hash="$(
 )"
 if ! MOCK_LOG="${mock_log}" \
     MOCK_GIT_LOG="${mock_git_log}" \
+    MOCK_LEDGER_MODE=missing \
     MOCK_EXPECT_USER='keychain-user' \
     MOCK_EXPECT_PLAINTEXT=0 \
     COPILOT_HOME="${metadata_copilot_home}" \
@@ -14320,7 +14470,9 @@ if ! MOCK_LOG="${mock_log}" \
         --repo https://github.com/octocat/Hello-World \
         --base-commit "${remote_change_base}" \
         --commit "${remote_change_head}" \
-        --scope 1 --security-scans 1 \
+        --scope 2 --research-cookies off --security-scans 2 \
+        --scan-model claude-opus-5.5:max \
+        --scan-iterations 2 --cheerleader-model none \
         --workspace-root "${remote_change_workspace}" \
         --output-root "${remote_change_output}" \
         --non-interactive --no-open-html \
@@ -14346,7 +14498,11 @@ const plan = JSON.parse(fs.readFileSync(path.join(run, "review-plan.json"), "utf
 const state = JSON.parse(fs.readFileSync(path.join(result, "state.json"), "utf8"));
 const change = state.ChangeReview;
 if (plan.SchemaVersion !== 7 || state.SchemaVersion !== 8 ||
+    plan.Scope?.Number !== 2 ||
+    plan.SecurityScans?.Count !== 2 ||
+    plan.SecurityScans?.Iterations?.Count !== 2 ||
     state.Status !== "Completed" || change?.Status !== "Prepared" ||
+    state.Research?.Status !== "Completed" ||
     change?.BaseCommit !== base || change?.HeadCommit !== head ||
     change?.CommitCount !== 1 || change?.ChangedPathCount !== 1 ||
     change?.BaseFileCount !== 1 ||
@@ -14358,6 +14514,60 @@ if (plan.SchemaVersion !== 7 || state.SchemaVersion !== 8 ||
   throw new Error("remote proposed-change artifacts are invalid");
 }
 JS
+remote_change_research_request="${remote_change_result}/research/research-request.txt"
+grep -Fq 'RHYOLITE_CHANGE_REVIEW_V1' "${remote_change_research_request}" &&
+    grep -Fq "Base commit: ${remote_change_base}" \
+        "${remote_change_research_request}" &&
+    grep -Fq 'change-review/patch.diff' \
+        "${remote_change_research_request}" &&
+    ! grep -Fq 'REPOSITORY SECURITY SCAN REVIEW REPORT' \
+        "${remote_change_research_request}" ||
+    fail 'Remote proposed-change research lost change evidence or saw security scan reports.'
+remote_change_scan_request="${remote_change_result}/security-scans/request.txt"
+grep -Fq 'RHYOLITE_CHANGE_REVIEW_V1' "${remote_change_scan_request}" &&
+    grep -Fq "Base commit: ${remote_change_base}" \
+        "${remote_change_scan_request}" &&
+    grep -Fq "Head commit: ${remote_change_head}" \
+        "${remote_change_scan_request}" &&
+    grep -Fq 'change-review/patch.diff' \
+        "${remote_change_scan_request}" &&
+    grep -Fq 'A1-1' "${mock_log}.review-request" &&
+    grep -Fq 'B1-1' "${mock_log}.review-request" ||
+    fail 'Remote proposed-change multi-scan context or consolidation evidence is incomplete.'
+grep -Fq 'RHYOLITE_CHANGE_REVIEW_V1' "${mock_log}.ledger-request" &&
+    grep -Fq "Base commit: ${remote_change_base}" \
+        "${mock_log}.ledger-request" &&
+    grep -Fq "Head commit: ${remote_change_head}" \
+        "${mock_log}.ledger-request" &&
+    grep -Fq 'out of proposed-change scope:' \
+        "${mock_log}.ledger-request" ||
+    fail 'Proposed-change consolidation-ledger recovery lost its range scope.'
+grep -Fq 'RHYOLITE_CHANGE_REVIEW_V1' \
+    "${remote_change_result}/security-scans/lane-review-request.txt" &&
+    grep -Fq 'RHYOLITE_CHANGE_REVIEW_V1' \
+        "${remote_change_result}/security-scans/scan-a/iteration-2/request.txt" &&
+    grep -Fq 'RHYOLITE_CHANGE_REVIEW_V1' \
+        "${remote_change_result}/security-scans/scan-b/iteration-2/request.txt" ||
+    fail 'Proposed-change scan iterations or lane reviews lost their trusted context.'
+python3 -I - \
+    "${remote_change_research_request}" \
+    "${remote_change_scan_request}" \
+    "${remote_change_result}/security-scans/lane-review-request.txt" \
+    "${remote_change_result}/security-scans/scan-a/iteration-2/request.txt" <<'PY'
+import pathlib
+import sys
+
+anchors = [
+    "Trusted wrapper collection of untrusted Git metadata:",
+    "Trusted wrapper collection of untrusted Git metadata:",
+    "Lane reports to review:",
+    "Trusted wrapper collection of untrusted Git metadata:",
+]
+for name, anchor in zip(sys.argv[1:], anchors):
+    text = pathlib.Path(name).read_text(encoding="utf-8")
+    if text.index("RHYOLITE_CHANGE_REVIEW_V1") > text.rindex(anchor):
+        raise SystemExit(f"trusted proposed-change context follows untrusted evidence: {name}")
+PY
 grep -Fq "${remote_change_head}" "${mock_git_log}" &&
     grep -Fq "${remote_change_base}" "${mock_git_log}" ||
     fail 'Remote proposed-change preflight did not verify both exact commits.'
@@ -14372,6 +14582,22 @@ remote_change_diff_count="$(
             '--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904' \
         >/dev/null ||
     fail 'Remote proposed-change evidence diff lost empty-tree attribute neutralization.'
+if PATH="${mock_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World \
+        --commit "${remote_change_head}" \
+        --scope 1 --security-scans 2 \
+        --scan-model claude-opus-5.5:max \
+        --reuse-scans "${remote_change_run}" \
+        --workspace-root "${fixture_dir}/ordinary-reuse-change-workspace" \
+        --output-root "${fixture_dir}/ordinary-reuse-change-output" \
+        --non-interactive --plan-only > /dev/null \
+        2> "${fixture_dir}/ordinary-reuse-change.stderr"; then
+    fail 'Whole-repository planning reused proposed-change security scans.'
+fi
+grep -Fq 'The earlier run is a proposed-change review.' \
+    "${fixture_dir}/ordinary-reuse-change.stderr" ||
+    fail 'Proposed-change scan reuse rejection lost its explicit diagnostic.'
 
 local_source="${fixture_dir}/local source with spaces"
 local_test_bin="${fixture_dir}/local-test-bin"
@@ -14402,7 +14628,8 @@ printf 'untracked file must not be reviewed\n' > "${local_source}/untracked.txt"
 local_runner_args=(
     --repo-path "${local_source}"
     --scope 1
-    --security-scans 1
+    --security-scans 2
+    --scan-model claude-opus-5.5:max
     --model gpt-5.6-sol
     --reasoning-effort max
     --context long_context
@@ -14683,10 +14910,18 @@ printf 'base line\nproposed line\n' > "${local_change_origin}/README.md"
 printf 'odd head\n' > "${local_change_origin}/:/odd.txt"
 git -C "${local_change_origin}" add README.md
 git -C "${local_change_origin}" --literal-pathspecs add -- ':/odd.txt'
-git -C "${local_change_origin}" \
-    -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
-    commit -qm 'Proposed change'
-local_change_head="$(git -C "${local_change_origin}" rev-parse HEAD)"
+local_change_tree="$(git -C "${local_change_origin}" write-tree)"
+local_change_head="$(
+    {
+        printf 'tree %s\nparent %s\nauthor Fixture <%s> 1764720000 +0000\ncommitter Fixture <%s> 1764720000 +0000\nencoding UTF-8\n\nProposed caf' \
+            "${local_change_tree}" \
+            "${local_change_base}" \
+            "${fixture_local_repo_email}" \
+            "${fixture_local_repo_email}"
+        printf ' r\303\251sum\303\251 \351 \342\200\256subject\n'
+    } | git -C "${local_change_origin}" hash-object -t commit -w --stdin
+)"
+git -C "${local_change_origin}" update-ref HEAD "${local_change_head}"
 git -C "${local_change_origin}" \
     --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 \
     diff --no-ext-diff --no-textconv \
@@ -14976,6 +15211,501 @@ if (!request.includes("RHYOLITE_CHANGE_REVIEW_V1") ||
 }
 JS
 
+local_change_research_output="${fixture_dir}/local-change-research-output"
+local_change_research_workspace="${fixture_dir}/local-change-research-workspace"
+local_change_research_plan="${fixture_dir}/local-change-research-plan.json"
+local_change_research_subject='https://github.com/octocat/Hello-World'
+local_change_research_args=(
+    --repo-path "${local_change_source}"
+    --base-commit "${local_change_base}"
+    --commit "${local_change_head}"
+    --scope 2
+    --research-subject-url "${local_change_research_subject}"
+    --research-cookies off
+    --security-scans 2
+    --scan-model claude-opus-5.5:max
+    --model gpt-5.6-sol
+    --reasoning-effort max
+    --context long_context
+    --workspace-root "${local_change_research_workspace}"
+    --output-root "${local_change_research_output}"
+    --non-interactive
+    --no-open-html
+)
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" \
+        --base-commit "${local_change_base}" \
+        --commit "${local_change_head}" \
+        --scope 2 --research-cookies off --security-scans 1 \
+        --non-interactive --plan-only >/dev/null \
+        2> "${fixture_dir}/local-change-research-no-subject.stderr"; then
+    fail 'Local proposed-change research planned without a public subject.'
+fi
+grep -Fq \
+    'Local proposed-change scope 2 or 3 requires --research-subject-url' \
+    "${fixture_dir}/local-change-research-no-subject.stderr" ||
+    fail 'Missing local public-subject rejection lost its diagnostic.'
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" \
+        --base-commit "${local_change_base}" \
+        --commit "${local_change_head}" \
+        --scope 2 \
+        --research-subject-url "${local_change_research_subject}" \
+        --research-cookies ephemeral --security-scans 1 \
+        --non-interactive --plan-only >/dev/null \
+        2> "${fixture_dir}/local-change-research-cookies.stderr"; then
+    fail 'Local proposed-change research accepted ephemeral cookies.'
+fi
+grep -Fq \
+    'Local proposed-change public research requires --research-cookies off.' \
+    "${fixture_dir}/local-change-research-cookies.stderr" ||
+    fail 'Local public-research cookie rejection lost its diagnostic.'
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" \
+        --base-commit "${local_change_base}" \
+        --commit "${local_change_head}" \
+        --scope 1 \
+        --research-subject-url "${local_change_research_subject}" \
+        --security-scans 1 --non-interactive --plan-only >/dev/null \
+        2> "${fixture_dir}/local-change-scope-one-subject.stderr"; then
+    fail 'Local scope-1 proposed-change planning accepted a research subject.'
+fi
+grep -Fq -- \
+    '--research-subject-url is accepted only for one local proposed-change source at scope 2 or 3.' \
+    "${fixture_dir}/local-change-scope-one-subject.stderr" ||
+    fail 'Local scope-1 public-subject rejection lost its diagnostic.'
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World \
+        --base-commit "${remote_change_base}" \
+        --commit "${remote_change_head}" \
+        --scope 2 \
+        --research-subject-url "${local_change_research_subject}" \
+        --research-cookies off --security-scans 1 \
+        --non-interactive --plan-only >/dev/null \
+        2> "${fixture_dir}/remote-change-research-subject.stderr"; then
+    fail 'Remote proposed-change planning accepted a separate research subject.'
+fi
+grep -Fq -- \
+    '--research-subject-url is accepted only for one local proposed-change source at scope 2 or 3.' \
+    "${fixture_dir}/remote-change-research-subject.stderr" ||
+    fail 'Remote public-subject rejection lost its diagnostic.'
+if ! COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_research_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --local-research-consent "${local_change_provider}" \
+        --plan-only > "${local_change_research_plan}"; then
+    fail 'Affirmed local scope-2 proposed-change plan failed.'
+fi
+mapfile -t local_change_research_fields < <(
+    node - "${local_change_research_plan}" "${local_change_source}" <<'JS'
+const fs = require("fs");
+const plan = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const research = plan.LocalResearchDisclosure;
+const subject = "https://github.com/octocat/Hello-World";
+if (plan.SchemaVersion !== 7 || plan.Scope?.Number !== 2 ||
+    plan.SecurityScans?.Count !== 2 ||
+    research?.Confirmed !== true ||
+    research?.PublicSubjectUrl !== subject ||
+    research?.RepositoryRelationship !== "public-context" ||
+    research?.CookieMode !== "off" ||
+    !research?.Brief?.startsWith(
+      "RHYOLITE_LOCAL_CHANGE_RESEARCH_BRIEF_V1\n") ||
+    !research.Brief.includes("résumé") ||
+    !research.Brief.includes("\\xe9") ||
+    !research.Brief.includes("\\u202e") ||
+    research.Brief.includes(process.argv[3] || "\0") ||
+    JSON.stringify(plan.Sources).includes(subject) ||
+    plan.Sources[0]?.RemoteUrl !== null ||
+    !/^[0-9a-f]{64}$/.test(research?.BriefSha256) ||
+    !/^[0-9a-f]{64}$/.test(research?.PolicyDigest)) {
+  throw new Error("local scope-2 research disclosure is invalid");
+}
+console.log(plan.ApprovalHash);
+console.log(plan.Sources[0].LocalIdentity);
+console.log(research.PolicyDigest);
+console.log(research.WebSearchProvider);
+console.log(research.BriefSha256);
+JS
+)
+local_change_research_hash="${local_change_research_fields[0]}"
+local_change_research_identity="${local_change_research_fields[1]}"
+local_change_research_policy="${local_change_research_fields[2]}"
+local_change_research_web="${local_change_research_fields[3]}"
+local_change_research_brief_sha="${local_change_research_fields[4]}"
+local_change_research_state="${fixture_dir}/local change research consent state"
+local_change_research_session="${local_change_research_state}/rhyolite/launcher/sessions/20261203T000000Z-6262"
+(umask 077 && mkdir -p -- "${local_change_research_session}")
+XDG_STATE_HOME="${local_change_research_state}" \
+    rhyolite_write_local_consent_record \
+        "${local_change_research_session}" \
+        "${local_change_source}" \
+        "${local_change_research_identity}" \
+        "${local_change_head}" \
+        "${local_change_provider}" \
+        "${local_change_base}" ||
+    fail 'Could not write local scope-2 provider consent.'
+XDG_STATE_HOME="${local_change_research_state}" \
+    rhyolite_write_local_research_consent_record \
+        "${local_change_research_session}" \
+        "${local_change_source}" \
+        "${local_change_research_identity}" \
+        "${local_change_head}" \
+        "${local_change_base}" \
+        "${local_change_provider}" \
+        2 \
+        "${local_change_research_subject}" \
+        "${local_change_research_policy}" \
+        "${local_change_research_web}" \
+        "${local_change_research_brief_sha}" ||
+    fail 'Could not write local scope-2 public research consent.'
+if ! XDG_STATE_HOME="${local_change_research_state}" \
+    rhyolite_local_research_consent_record_matches \
+        "${local_change_research_session}" \
+        "${local_change_source}" \
+        "${local_change_research_identity}" \
+        "${local_change_head}" \
+        "${local_change_base}" \
+        "${local_change_provider}" \
+        2 \
+        "${local_change_research_subject}" \
+        "${local_change_research_policy}" \
+        "${local_change_research_web}" \
+        "${local_change_research_brief_sha}"; then
+    fail 'The exact local public-research consent record did not match.'
+fi
+local_research_consent_must_reject() {
+    local label="$1"
+    shift
+    if XDG_STATE_HOME="${local_change_research_state}" \
+        rhyolite_local_research_consent_record_matches \
+            "${local_change_research_session}" "$@"; then
+        fail "Local public-research consent ignored its ${label} binding."
+    fi
+}
+local_research_consent_must_reject subject \
+    "${local_change_source}" "${local_change_research_identity}" \
+    "${local_change_head}" "${local_change_base}" "${local_change_provider}" \
+    2 'https://github.com/octocat/Spoon-Knife' \
+    "${local_change_research_policy}" "${local_change_research_web}" \
+    "${local_change_research_brief_sha}"
+local_research_consent_must_reject scope \
+    "${local_change_source}" "${local_change_research_identity}" \
+    "${local_change_head}" "${local_change_base}" "${local_change_provider}" \
+    3 "${local_change_research_subject}" \
+    "${local_change_research_policy}" "${local_change_research_web}" \
+    "${local_change_research_brief_sha}"
+local_research_consent_must_reject policy \
+    "${local_change_source}" "${local_change_research_identity}" \
+    "${local_change_head}" "${local_change_base}" "${local_change_provider}" \
+    2 "${local_change_research_subject}" \
+    "$(printf '%064d' 0)" "${local_change_research_web}" \
+    "${local_change_research_brief_sha}"
+local_research_consent_must_reject base \
+    "${local_change_source}" "${local_change_research_identity}" \
+    "${local_change_head}" 0000000000000000000000000000000000000001 \
+    "${local_change_provider}" 2 "${local_change_research_subject}" \
+    "${local_change_research_policy}" "${local_change_research_web}" \
+    "${local_change_research_brief_sha}"
+local_research_consent_must_reject head \
+    "${local_change_source}" "${local_change_research_identity}" \
+    0000000000000000000000000000000000000002 "${local_change_base}" \
+    "${local_change_provider}" 2 "${local_change_research_subject}" \
+    "${local_change_research_policy}" "${local_change_research_web}" \
+    "${local_change_research_brief_sha}"
+local_research_consent_must_reject brief \
+    "${local_change_source}" "${local_change_research_identity}" \
+    "${local_change_head}" "${local_change_base}" "${local_change_provider}" \
+    2 "${local_change_research_subject}" \
+    "${local_change_research_policy}" "${local_change_research_web}" \
+    "$(printf '%064d' 0)"
+unset -f local_research_consent_must_reject
+
+local_change_research_record="$(
+    rhyolite_local_research_consent_record_path \
+        "${local_change_research_session}"
+)"
+rm -f -- "${local_change_research_record}"
+local_change_research_gate_log="${fixture_dir}/local-change-research-gate.log"
+: > "${local_change_research_gate_log}"
+if MOCK_LOG="${local_change_research_gate_log}" \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${runtime_tmp}" \
+    XDG_STATE_HOME="${local_change_research_state}" \
+    RHYOLITE_LAUNCHER_SESSION_DIR="${local_change_research_session}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_research_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --local-research-consent "${local_change_provider}" \
+        --expected-plan-hash "${local_change_research_hash}" \
+        >/dev/null 2> "${fixture_dir}/local-change-research-no-record.stderr"; then
+    fail 'Local public research ran without its private consent record.'
+fi
+grep -Fq \
+    "Local public research requires the operator's own terminal affirmation." \
+    "${fixture_dir}/local-change-research-no-record.stderr" &&
+    [[ ! -s "${local_change_research_gate_log}" &&
+        ! -e "${local_change_research_workspace}" &&
+        ! -e "${local_change_research_output}" ]] ||
+    fail 'Missing local public-research consent started review side effects.'
+
+XDG_STATE_HOME="${local_change_research_state}" \
+    rhyolite_write_local_research_consent_record \
+        "${local_change_research_session}" \
+        "${local_change_source}" \
+        "${local_change_research_identity}" \
+        "${local_change_head}" \
+        "${local_change_base}" \
+        "${local_change_provider}" \
+        2 \
+        'https://github.com/octocat/Spoon-Knife' \
+        "${local_change_research_policy}" \
+        "${local_change_research_web}" \
+        "${local_change_research_brief_sha}" ||
+    fail 'Could not write mismatched local public-research consent.'
+: > "${local_change_research_gate_log}"
+if MOCK_LOG="${local_change_research_gate_log}" \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${runtime_tmp}" \
+    XDG_STATE_HOME="${local_change_research_state}" \
+    RHYOLITE_LAUNCHER_SESSION_DIR="${local_change_research_session}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_research_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --local-research-consent "${local_change_provider}" \
+        --expected-plan-hash "${local_change_research_hash}" \
+        >/dev/null 2> "${fixture_dir}/local-change-research-mismatch.stderr"; then
+    fail 'Local public research ran with a mismatched consent record.'
+fi
+grep -Fq \
+    "Local public research requires the operator's own terminal affirmation." \
+    "${fixture_dir}/local-change-research-mismatch.stderr" &&
+    [[ ! -s "${local_change_research_gate_log}" ]] ||
+    fail 'Mismatched local public-research consent started a worker.'
+
+XDG_STATE_HOME="${local_change_research_state}" \
+    rhyolite_write_local_research_consent_record \
+        "${local_change_research_session}" \
+        "${local_change_source}" \
+        "${local_change_research_identity}" \
+        "${local_change_head}" \
+        "${local_change_base}" \
+        "${local_change_provider}" \
+        2 \
+        "${local_change_research_subject}" \
+        "${local_change_research_policy}" \
+        "${local_change_research_web}" \
+        "${local_change_research_brief_sha}" ||
+    fail 'Could not restore exact local public-research consent.'
+
+local_change_research_unconfirmed_plan="${fixture_dir}/local-change-research-unconfirmed-plan.json"
+if ! COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_research_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --plan-only > "${local_change_research_unconfirmed_plan}"; then
+    fail 'Unconfirmed local public-research plan could not be inspected.'
+fi
+local_change_research_unconfirmed_hash="$(
+    node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).ApprovalHash' \
+        "${local_change_research_unconfirmed_plan}"
+)"
+: > "${local_change_research_gate_log}"
+if MOCK_LOG="${local_change_research_gate_log}" \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${runtime_tmp}" \
+    XDG_STATE_HOME="${local_change_research_state}" \
+    RHYOLITE_LAUNCHER_SESSION_DIR="${local_change_research_session}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_research_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --expected-plan-hash "${local_change_research_unconfirmed_hash}" \
+        >/dev/null 2> "${fixture_dir}/local-change-research-no-flag.stderr"; then
+    fail 'Local public research ran without its consent flag.'
+fi
+grep -Fq \
+    'Local proposed-change public research requires separate terminal authorization.' \
+    "${fixture_dir}/local-change-research-no-flag.stderr" &&
+    [[ ! -s "${local_change_research_gate_log}" ]] ||
+    fail 'Missing local public-research consent flag started a worker.'
+
+: > "${local_change_log}"
+if ! MOCK_LOG="${local_change_log}" \
+    MOCK_EXPECT_USER='keychain-user' \
+    MOCK_EXPECT_PLAINTEXT=0 \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${runtime_tmp}" \
+    XDG_STATE_HOME="${local_change_research_state}" \
+    RHYOLITE_LAUNCHER_SESSION_DIR="${local_change_research_session}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_research_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --local-research-consent "${local_change_provider}" \
+        --expected-plan-hash "${local_change_research_hash}" \
+        > "${fixture_dir}/local-change-research.stdout" \
+        2> "${fixture_dir}/local-change-research.stderr"; then
+    cat -- \
+        "${fixture_dir}/local-change-research.stdout" \
+        "${fixture_dir}/local-change-research.stderr" >&2
+    fail 'Mock local scope-2 proposed-change review failed.'
+fi
+local_change_research_run="$(
+    find "${local_change_research_output}" -mindepth 1 -maxdepth 1 -type d |
+        head -n 1
+)"
+local_change_research_result="$(
+    find "${local_change_research_run}" -mindepth 1 -maxdepth 1 -type d |
+        head -n 1
+)"
+node - \
+    "${local_change_research_result}" \
+    "${local_change_source}" \
+    "${local_change_research_subject}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const [result, localSource, subject] = process.argv.slice(2);
+const state = JSON.parse(fs.readFileSync(path.join(result, "state.json"), "utf8"));
+const research = state.LocalResearchDisclosure;
+const request = fs.readFileSync(
+  path.join(result, "research", "research-request.txt"), "utf8");
+const dossier = fs.readFileSync(
+  path.join(result, "research", "research.txt"), "utf8");
+const reviewRequest = fs.readFileSync(path.join(result, "request.txt"), "utf8");
+if (state.Status !== "Completed" ||
+    state.Research?.Status !== "Completed" ||
+    research?.Confirmed !== true ||
+    research?.PublicSubjectUrl !== subject ||
+    state.Source?.RemoteUrl !== null ||
+    state.Repository === subject ||
+    request.includes(localSource) ||
+    request.includes("Repository URL: local:") ||
+    request.includes("dirty worktree line") ||
+    request.includes("untracked change-review file") ||
+    !request.includes(
+      "Repository URL: unavailable; local source identity withheld") ||
+    !request.includes("LOCAL BRIEF-ONLY RESEARCH") ||
+    !request.includes("RHYOLITE_LOCAL_CHANGE_RESEARCH_BRIEF_V1") ||
+    !reviewRequest.includes(
+      `The dossier researches independent public context at ${subject}`) ||
+    dossier.includes("project-controlled\n   repository surface")) {
+  throw new Error("local brief-only research exposed private source evidence");
+}
+JS
+grep -Fxq -- '--available-tools' \
+    "${local_change_log}.rhyolite-repo-research-worker" &&
+    grep -Fxq 'skill,rhyolite-research-research_capabilities,rhyolite-research-fetch_public_url,rhyolite-research-search_public_github,rhyolite-research-search_public_web,rhyolite-research-research_network_summary' \
+        "${local_change_log}.rhyolite-repo-research-worker" &&
+    ! grep -Fxq 'read' \
+        "${local_change_log}.rhyolite-repo-research-worker" ||
+    fail 'Local brief-only research worker regained repository read tools.'
+mapfile -t local_change_broker_fields < \
+    "${local_change_log}.research-broker-fields"
+[[ "${local_change_broker_fields[0]}" == "${local_change_research_subject}" &&
+    "${local_change_broker_fields[1]}" == public-context ]] ||
+    fail 'Local public research broker lost its independent subject relationship.'
+
+local_change_research_transient_log="${fixture_dir}/local-change-research-transient.log"
+local_change_research_transient_marker="${fixture_dir}/local-change-research-transient"
+local_change_research_transient_plan="${fixture_dir}/local-change-research-transient-plan.json"
+if ! RHYOLITE_WORKER_RETRY_DELAY_SECONDS=0 \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_research_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --local-research-consent "${local_change_provider}" \
+        --plan-only > "${local_change_research_transient_plan}"; then
+    fail 'Local transient-research plan could not be resolved.'
+fi
+local_change_research_transient_hash="$(
+    node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).ApprovalHash' \
+        "${local_change_research_transient_plan}"
+)"
+: > "${local_change_research_transient_log}"
+if ! MOCK_RESEARCH_TRANSIENT="${local_change_research_transient_marker}" \
+    RHYOLITE_WORKER_RETRY_DELAY_SECONDS=0 \
+    MOCK_LOG="${local_change_research_transient_log}" \
+    MOCK_EXPECT_USER='keychain-user' \
+    MOCK_EXPECT_PLAINTEXT=0 \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${runtime_tmp}" \
+    XDG_STATE_HOME="${local_change_research_state}" \
+    RHYOLITE_LAUNCHER_SESSION_DIR="${local_change_research_session}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_research_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --local-research-consent "${local_change_provider}" \
+        --expected-plan-hash "${local_change_research_transient_hash}" \
+        > "${fixture_dir}/local-change-research-transient.stdout" \
+        2> "${fixture_dir}/local-change-research-transient.stderr"; then
+    cat -- \
+        "${fixture_dir}/local-change-research-transient.stdout" \
+        "${fixture_dir}/local-change-research-transient.stderr" >&2
+    fail 'Local brief-only research did not recover from a transient failure.'
+fi
+[[ "$(wc -l < "${local_change_research_transient_marker}.attempts")" -eq 2 ]] ||
+    fail 'Local brief-only research was not relaunched exactly once.'
+
+local_change_research_refusal_log="${fixture_dir}/local-change-research-refusal.log"
+: > "${local_change_research_refusal_log}"
+if ! MOCK_REFUSE_RESEARCH_MODEL=gpt-5.6-sol \
+    MOCK_LOG="${local_change_research_refusal_log}" \
+    MOCK_EXPECT_USER='keychain-user' \
+    MOCK_EXPECT_PLAINTEXT=0 \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${runtime_tmp}" \
+    XDG_STATE_HOME="${local_change_research_state}" \
+    RHYOLITE_LAUNCHER_SESSION_DIR="${local_change_research_session}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_research_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --local-research-consent "${local_change_provider}" \
+        --expected-plan-hash "${local_change_research_hash}" \
+        > "${fixture_dir}/local-change-research-refusal.stdout" \
+        2> "${fixture_dir}/local-change-research-refusal.stderr"; then
+    cat -- \
+        "${fixture_dir}/local-change-research-refusal.stdout" \
+        "${fixture_dir}/local-change-research-refusal.stderr" >&2
+    fail 'Local brief-only research did not hand over after a provider refusal.'
+fi
+[[ "$(wc -l < "${local_change_research_refusal_log}.refused-research")" -eq 1 ]] ||
+    fail 'Local brief-only research retried its declined model.'
+
+if ! COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" \
+        --base-commit "${local_change_base}" \
+        --commit "${local_change_head}" \
+        --scope 3 \
+        --research-subject-url "${local_change_research_subject}" \
+        --research-cookies off \
+        --provenance-lookback-months 6 \
+        --security-scans 2 \
+        --scan-model claude-opus-5.5:max \
+        --non-interactive --plan-only \
+        > "${fixture_dir}/local-change-scope-3-plan.json"; then
+    fail 'Local scope-3 proposed-change planning failed.'
+fi
+node - "${fixture_dir}/local-change-scope-3-plan.json" <<'JS'
+const fs = require("fs");
+const plan = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (plan.Scope?.Number !== 3 ||
+    plan.Scope?.Name !==
+      "3 - Proposed change plus changed-assets provenance research" ||
+    plan.ProvenanceWindow == null ||
+    plan.LocalResearchDisclosure?.Scope !== 3) {
+  throw new Error("local scope-3 changed-assets plan is invalid");
+}
+JS
+
 local_bare="${fixture_dir}/local-bare.git"
 git clone -q --bare --no-hardlinks -- "${local_source}" "${local_bare}"
 if ! COPILOT_HOME="${metadata_copilot_home}" \
@@ -15160,6 +15890,17 @@ done
 if COPILOT_HOME="${metadata_copilot_home}" \
     PATH="${local_test_bin}:${PATH}" \
     "${RUNNER}" --repo-path "${local_source}" \
+        --scope 2 --non-interactive --plan-only >/dev/null \
+        2> "${fixture_dir}/local-whole-repository-scope.stderr"; then
+    fail 'Local whole-repository planning accepted scope 2.'
+fi
+grep -Fq \
+    'Local whole-repository reviews support scope 1 only; public research is disabled.' \
+    "${fixture_dir}/local-whole-repository-scope.stderr" ||
+    fail 'Local whole-repository scope rejection lost its explicit diagnostic.'
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" --repo-path "${local_source}" \
         --repo https://github.com/octocat/Hello-World \
         --scope 1 --non-interactive --plan-only >/dev/null 2>&1; then
     fail 'Local plan mixed a local path and public HTTPS URL.'
@@ -15291,6 +16032,314 @@ if (not all(fragment in prompt for fragment in expected.splitlines())
         or "\nSource=" in prompt
         or "AutoDefaults=true" not in prompt):
     raise AssertionError("launcher did not carry only the affirmed local source")
+
+log.unlink(missing_ok=True)
+master, slave = pty.openpty()
+process = subprocess.Popen(
+    [
+        launcher,
+        "--repo-path",
+        source,
+        "--model",
+        "gpt-5.6-sol",
+        "--reasoning-effort",
+        "max",
+        "--context",
+        "long_context",
+        "--security-scans",
+        "1",
+    ],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    env=environment,
+    start_new_session=True,
+)
+os.close(slave)
+output = bytearray()
+confirmed = False
+declined_source = False
+deadline = time.monotonic() + 75
+try:
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([master], [], [], 0.3)
+        if ready:
+            try:
+                chunk = os.read(master, 8192)
+            except OSError as error:
+                if error.errno == errno.EIO:
+                    break
+                raise
+            if not chunk:
+                break
+            output.extend(chunk)
+            if not confirmed and b"Select action [1]: " in output:
+                os.write(master, b"1\n")
+                confirmed = True
+            if (
+                confirmed
+                and not declined_source
+                and b"Type I AUTHORIZE to affirm local disclosure" in output
+            ):
+                os.write(master, b"no\n")
+                declined_source = True
+        elif process.poll() is not None:
+            break
+    if process.poll() is None:
+        process.kill()
+    result = process.wait(timeout=5)
+finally:
+    os.close(master)
+text = output.decode("utf-8", "replace")
+if (
+    result != 0
+    or not confirmed
+    or not declined_source
+    or "Select local proposed-change review scope:" in text
+    or "stopped without sending the local source" not in text
+    or log.exists()
+):
+    raise AssertionError(
+        "ordinary local launcher incorrectly asked for proposed-change scope: "
+        + text[-1600:]
+    )
+PY
+
+local_change_launcher_log="${fixture_dir}/local-change-launcher-stub.bin"
+local_change_launcher_state="${fixture_dir}/local-change-launcher-state"
+mkdir -m 700 -- "${local_change_launcher_state}"
+python3 -I - \
+    "${launcher_link}" \
+    "${local_change_source}" \
+    "${local_change_launcher_log}" \
+    "${launcher_mock_bin}:${PATH}" \
+    "${local_change_launcher_state}" \
+    "${metadata_copilot_home}" \
+    "${runtime_tmp}" \
+    "${local_change_research_plan}" \
+    "${local_change_base}" \
+    "${local_change_head}" \
+    "${local_change_research_subject}" <<'PY'
+import errno
+import hashlib
+import json
+import os
+import pty
+import select
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+(
+    launcher,
+    source,
+    log_path,
+    path,
+    state_home,
+    copilot_home,
+    tmpdir,
+    plan_path,
+    base,
+    head,
+    subject,
+) = sys.argv[1:]
+log = Path(log_path)
+plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
+provider = plan["Provider"]["Id"] + "@" + plan["Provider"]["Host"]
+research = plan["LocalResearchDisclosure"]
+environment = dict(os.environ)
+environment.update(
+    PATH=path,
+    XDG_STATE_HOME=state_home,
+    COPILOT_HOME=copilot_home,
+    TMPDIR=tmpdir,
+    PYTHONIOENCODING="latin-1",
+    RHYOLITE_STUB_LOG=log_path,
+)
+arguments = [
+    launcher,
+    "--repo-path",
+    source,
+    "--base-commit",
+    base,
+    "--commit",
+    head,
+    "--scope",
+    "2",
+    "--research-subject-url",
+    subject,
+    "--security-scans",
+    "2",
+    "--scan-model",
+    "claude-opus-5.5:max",
+    "--model",
+    "gpt-5.6-sol",
+    "--reasoning-effort",
+    "max",
+    "--context",
+    "long_context",
+    "--auto-defaults",
+]
+
+
+def launch(second_answer, type_ahead=False):
+    log.unlink(missing_ok=True)
+    master, slave = pty.openpty()
+    process = subprocess.Popen(
+        arguments,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=environment,
+        start_new_session=True,
+    )
+    os.close(slave)
+    output = bytearray()
+    first_answered = False
+    second_answered = False
+    type_ahead_checked = False
+    deadline = time.monotonic() + 90
+    try:
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.3)
+            if ready:
+                try:
+                    chunk = os.read(master, 8192)
+                except OSError as error:
+                    if error.errno == errno.EIO:
+                        break
+                    raise
+                if not chunk:
+                    break
+                output.extend(chunk)
+                if (
+                    not first_answered
+                    and b"Type I AUTHORIZE to affirm local disclosure" in output
+                ):
+                    answer = b"I AUTHORIZE\n"
+                    if type_ahead:
+                        answer += b"I AUTHORIZE PUBLIC RESEARCH\n"
+                    os.write(master, answer)
+                    first_answered = True
+                if (
+                    first_answered
+                    and not second_answered
+                    and b"Type I AUTHORIZE PUBLIC RESEARCH (no default): " in output
+                ):
+                    if type_ahead:
+                        time.sleep(0.5)
+                        if process.poll() is not None or log.exists():
+                            raise AssertionError(
+                                "typed-ahead public-research consent was accepted"
+                            )
+                        type_ahead_checked = True
+                    os.write(master, second_answer + b"\n")
+                    second_answered = True
+            elif process.poll() is not None:
+                break
+        if process.poll() is None:
+            process.kill()
+        result = process.wait(timeout=5)
+    finally:
+        os.close(master)
+    if (
+        not first_answered
+        or not second_answered
+        or result != 0
+        or (type_ahead and not type_ahead_checked)
+    ):
+        raise AssertionError(
+            f"local public-research launcher flow failed ({result}): "
+            + output[-2400:].decode("utf-8", "replace")
+        )
+    return output.decode("utf-8", "replace")
+
+
+declined = launch(b"no")
+if log.exists() or "stopped without starting public research" not in declined:
+    raise AssertionError("declined public-research disclosure launched a model session")
+if any(Path(state_home).rglob("*consent")):
+    raise AssertionError("declined public-research disclosure left a consent record")
+
+approved = launch(b"I AUTHORIZE PUBLIC RESEARCH", type_ahead=True)
+if (
+    not log.is_file()
+    or "Local proposed-change public research brief:" not in approved
+    or "are supplied.Research policy digest:" in approved
+):
+    raise AssertionError("approved public-research disclosure did not show its brief")
+fields = log.read_bytes().decode("utf-8").split("\0")
+provider_binding = (
+    "rhyolite-local-provider-consent-v2\n"
+    + "Path="
+    + source
+    + "\nIdentity="
+    + plan["Sources"][0]["LocalIdentity"]
+    + "\nBaseCommit="
+    + base
+    + "\nCommit="
+    + head
+    + "\nProvider="
+    + provider
+    + "\n"
+)
+research_binding = (
+    "rhyolite-local-public-research-consent-v1\n"
+    + "Path="
+    + source
+    + "\nIdentity="
+    + plan["Sources"][0]["LocalIdentity"]
+    + "\nHeadCommit="
+    + head
+    + "\nBaseCommit="
+    + base
+    + "\nProvider="
+    + provider
+    + "\nScope=2\nPublicSubjectUrl="
+    + subject
+    + "\nPolicyDigest="
+    + research["PolicyDigest"]
+    + "\nWebSearchProvider="
+    + research["WebSearchProvider"]
+    + "\nCookieMode=off\nBriefSha256="
+    + research["BriefSha256"]
+    + "\n"
+)
+expected_provider = (
+    "600 rhyolite-local-provider-consent-v2 "
+    + hashlib.sha256(provider_binding.encode()).hexdigest()
+)
+expected_research = (
+    "600 rhyolite-local-public-research-consent-v1 "
+    + hashlib.sha256(research_binding.encode()).hexdigest()
+)
+if fields[fields.index("CONSENT") + 1] != expected_provider:
+    raise AssertionError("launcher provider consent was not bound to the patchset")
+if fields[fields.index("RESEARCH_CONSENT") + 1] != expected_research:
+    raise AssertionError("launcher public-research consent was not bound to the brief")
+session = Path(fields[fields.index("SESSION") + 1])
+if (session / "local-provider-consent").exists() or (
+    session / "local-public-research-consent"
+).exists():
+    raise AssertionError("launcher kept a local consent record after it exited")
+prompt = fields[fields.index("-i") + 1]
+for fragment in (
+    "LocalSource=" + source,
+    "LocalProviderConsent=" + provider,
+    "LocalResearchConsent=" + provider,
+    "Scope=2",
+    "ResearchSubjectUrl=" + subject,
+    "BaseCommit=" + base,
+    "Commit=" + head,
+    "SecurityScans=2",
+    "ScanModel=claude-opus-5.5:max",
+    "AutoDefaults=true",
+):
+    if fragment not in prompt:
+        raise AssertionError("launcher setup block is missing " + fragment)
+if "\nSource=" in prompt:
+    raise AssertionError("public research subject became a reviewed source")
 PY
 
 python3 -I - \

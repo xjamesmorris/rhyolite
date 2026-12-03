@@ -847,6 +847,7 @@ harness_research_worker_argv() {
     local mcp_config_path="${10}"
     local broker_tools="${11}"
     local transcript_path="${12}"
+    local evidence_mode="${13:-snapshot}"
     local tool_name
     local runtime_tools=''
     local separator=''
@@ -863,6 +864,14 @@ harness_research_worker_argv() {
             'The Copilot research worker paths are invalid.'
         return 1
     }
+    case "${evidence_mode}" in
+        snapshot|brief-only) ;;
+        *)
+            rhyolite_harness_set_error \
+                'The Copilot research evidence mode is invalid.'
+            return 1
+            ;;
+    esac
     while IFS= read -r tool_name; do
         runtime_tools+="${separator}rhyolite-research-${tool_name}"
         separator=','
@@ -887,8 +896,18 @@ harness_research_worker_argv() {
         --disallow-temp-dir
         --sync-session=off
         --secret-env-vars "${authentication_variables}"
-        --available-tools "view,glob,rg,skill,${runtime_tools}"
-        --allow-tool read
+    )
+    if [[ "${evidence_mode}" == snapshot ]]; then
+        output_arguments+=(
+            --available-tools "view,glob,rg,skill,${runtime_tools}"
+            --allow-tool read
+        )
+    else
+        output_arguments+=(
+            --available-tools "skill,${runtime_tools}"
+        )
+    fi
+    output_arguments+=(
         "${allow_arguments[@]}"
         --deny-tool write
         --deny-tool shell

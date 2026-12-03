@@ -1094,7 +1094,9 @@ harness_research_worker_argv() {
     local mcp_config_path="${10}"
     local broker_tools="${11}"
     local transcript_path="${12}"
+    local evidence_mode="${13:-snapshot}"
     local settings_json
+    local research_tools='Read,Glob,Grep'
 
     claude_require_array_destination "${destination_name}" || return 1
     [[ "${session_root}" == /* && -d "${session_root}" &&
@@ -1141,6 +1143,15 @@ harness_research_worker_argv() {
             'The Claude Code research worker paths are invalid.'
         return 1
     }
+    case "${evidence_mode}" in
+        snapshot) ;;
+        brief-only) research_tools='' ;;
+        *)
+            rhyolite_harness_set_error \
+                'The Claude Code research evidence mode is invalid.'
+            return 1
+            ;;
+    esac
     settings_json="$(claude_settings_json research "${reasoning_effort}")" || {
         rhyolite_harness_set_error \
             'Could not build Claude Code research settings.'
@@ -1166,7 +1177,7 @@ harness_research_worker_argv() {
         --settings "${settings_json}"
         --mcp-config "${mcp_config_path}"
         --strict-mcp-config
-        --tools Read,Glob,Grep
+        --tools "${research_tools}"
         --allowedTools "$(claude_research_allowed_tools "${broker_tools}")"
         --disallowedTools "$(claude_denied_review_tools)"
         --disable-slash-commands

@@ -5,7 +5,10 @@
 Tagged version `0.11.0` reviews anonymously readable public HTTPS Git
 repositories. The development checkout also supports explicitly selected
 local Git repositories containing only non-sensitive committed material
-that the operator may submit to the selected model provider.
+that the operator may submit to the selected model provider. Local
+whole-repository review remains scope 1. Local exact proposed-change review
+may use scopes 2/3 only with Copilot or Claude and the separate public-research
+disclosure described below.
 
 Do not use this version with:
 
@@ -33,6 +36,26 @@ provider; advanced direct-runner use may select explicit `none`. Search terms
 and public result requests are sent only through the approval-bound broker and
 must contain public project terminology, not private data.
 
+For local proposed-change scope 2/3, the operator selects one anonymously
+readable public HTTPS project or upstream repository as independent research
+context. That URL never becomes the reviewed source identity, `RemoteUrl`, or
+a Git clone input. Before any networked worker starts, the launcher displays
+an approval-bound brief containing only the public subject URL, base/head
+commits, scope, changed paths, and sanitized range commit subjects, clears
+typed-ahead input, and requires the separate exact phrase
+`I AUTHORIZE PUBLIC RESEARCH`. The consent is bound to the path, filesystem
+identity, base/head, provider, scope, subject URL, policy digest, web-search
+provider, cookie mode, and brief digest, and is deleted when the launcher
+exits.
+
+The local networked research worker runs in an empty read-only root without
+snapshot read/search tools. It receives no local path, source snapshot, patch,
+base-file contents, refs, source identities, commit bodies, or security scan
+reports. Only the offline main review worker correlates the validated public
+dossier with private patch evidence. Local research fixes cookie replay to
+`off`; ordinary provider disclosure and effective-plan approval do not
+authorize these public queries.
+
 The web-search adapter has a fixed HTTPS endpoint and fixed headers. It accepts
 no credentials, configurable endpoint, caller headers, request body, proxy,
 browser state, challenge bypass, or fallback provider. It returns only bounded
@@ -46,7 +69,8 @@ locally in a private per-repository ledger for transport analysis. They
 are never supplied to a model or rendered report. When replay is
 enabled, only bounded exact-host Secure cookies are eligible; the jar
 starts empty, is isolated to one repository/run, and is destroyed after
-the research phase.
+the research phase. Local proposed-change research is the stricter case:
+replay is always off.
 
 The research-source assessment records public URLs, source categories,
 check dates, freshness, ownership, and access failures. It never

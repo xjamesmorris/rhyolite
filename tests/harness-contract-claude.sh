@@ -3169,6 +3169,25 @@ JS
     printf '%s\0' "${research_arguments[@]}" > "${research_root}/actual.vector"
     cmp -s "${research_root}/expected.vector" "${research_root}/actual.vector" ||
         fail 'Claude Code research argv changed from its golden vector.'
+    declare -a brief_research_arguments=()
+    harness_research_worker_argv brief_research_arguments \
+        "${research_session_root}" "${PLUGIN_ROOT}" \
+        research-brief-github--octocat--hello-world-20261001-120000-abc \
+        "${research_session_id}" claude-opus-5-5 max long_context \
+        "${claude_auth_csv}" "${research_config}" \
+        "${claude_research_tools_csv}" "${research_transcript}" brief-only ||
+        fail 'Claude Code brief-only research argv could not be built.'
+    printf '%s\n' "${brief_research_arguments[@]}" \
+        > "${research_root}/brief-actual.txt"
+    if ! awk 'previous == "--tools" && $0 == "" { found = 1 }
+              { previous = $0 }
+              END { exit found ? 0 : 1 }' \
+        "${research_root}/brief-actual.txt"; then
+        fail 'Claude Code brief-only research argv retained repository tools.'
+    fi
+    assert_contains "${research_root}/brief-actual.txt" \
+        "${claude_research_allowed}" \
+        'Claude Code brief-only broker tools'
     for rejected in \
         'search_public_web,../tool' \
         'research_capabilities;id'; do

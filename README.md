@@ -81,11 +81,13 @@ when a public source cannot be fetched. Use
 from an interactive terminal. The launcher shows the exact committed HEAD
 and model provider, then requires a separate, non-default disclosure
 affirmation before starting the agent; you must still approve the effective
-plan. Only committed files are reviewed, with scope 1 and no public
-research. **Local does not mean offline:** the chosen model provider
-processes the committed snapshot. Do not select a path or content that
-you may not send to that provider. This works with `--harness copilot`,
-`claude`, or `codex`; local and URL sources cannot be mixed.
+plan. Ordinary whole-repository local review uses scope 1 and no public
+research. Exact proposed-change review can instead use scopes 1 through 3
+and multiple scans with Copilot or Claude; see
+[Review a proposed change](#review-a-proposed-change). **Local does not mean
+offline:** the chosen model provider processes the committed snapshot. Do not
+select a path or content that you may not send to that provider. Local and URL
+sources cannot be mixed.
 
 ## What's included
 
@@ -1246,6 +1248,10 @@ family. Every choice can also be given on the command line:
 --base-commit SHA                      Review the exact base..commit
                                        proposed change.
 --commit SHA                           Review this exact commit.
+--scope 1|2|3|default                  Preselect the review scope.
+--research-subject-url URL             Public project or upstream context
+                                       for local proposed-change scope 2/3.
+--provenance-lookback-months N|default Scope-3 public lineage window.
 --model default                        Review model without a prompt.
 --reasoning-effort default             Review effort without a prompt.
 --auto-defaults                        Accept the default for every choice
@@ -1278,6 +1284,8 @@ direct runner accepts the same `--security-scans`, `--scan-model`,
 `--scan-model`.
 `--scan-concurrency`, `--scan-iterations`, and `--iteration-mode` are not
 remembered.
+Proposed-change reviews never reuse scans, because their scan evidence is
+bound to one exact base-to-head range. Local reviews also never reuse scans.
 `run-parallel-reviews.sh --harness copilot --suggest-scan-models --model
 <review model>` prints up to three suggested `MODEL VENDOR` lines, or the
 least-used suggested model once no model adds diversity.
@@ -1307,16 +1315,68 @@ codebase:
   --repo-path /absolute/path/to/repository \
   --base-commit <base-sha> \
   --commit <head-sha> \
-  --security-scans 1
+  --scope 1 \
+  --security-scans 2 \
+  --scan-model claude-opus-5.5:max
 ```
 
-The base must be an ancestor of the checked-out head, and the first release
-accepts only a merge-free range, scope 1, and the integrated security pass.
+The base must be an ancestor of the checked-out head, and the range must be
+merge-free. Copilot and Claude proposed-change reviews support scopes 1
+through 3, one through six security scans, and iterative scans. Codex support
+is intentionally deferred here: it remains scope 1 with one integrated
+security pass. Every security session receives the same trusted range context
+before its scan, lane-review, briefing, coaching, failure-analysis, or report
+recovery evidence. The consolidator rejects unrelated findings with the
+fixed `out of proposed-change scope:` reason.
+
 The worker receives a read-only head snapshot plus a runner-generated escaped
-diff, range manifest, and base versions of changed or deleted paths. Findings
-focus on defects introduced or exposed by the patchset and the unchanged call
-paths, interfaces, trust boundaries, tests, documentation, build, migration,
-deployment, and rollback surfaces needed to assess it.
+attribute-neutral diff, range manifest, and base versions of changed or
+deleted paths. Findings focus on defects introduced or exposed by the
+patchset and the unchanged call paths, interfaces, trust boundaries, tests,
+documentation, build, migration, deployment, and rollback surfaces needed to
+assess it.
+
+Scope 2 adds public claim, community, and prior-art research relevant to the
+changed subsystem. Scope 3 additionally assesses lineage, license and
+attribution consistency, chronology, and generated-code provenance for every
+changed asset plus only the unchanged context needed to establish that
+lineage. For a remote source, its canonical URL is the public research
+subject:
+
+```bash
+./rhyolite \
+  --repo https://github.com/owner/repository \
+  --base-commit <base-sha> \
+  --commit <head-sha> \
+  --scope 3 \
+  --provenance-lookback-months 6 \
+  --security-scans 2 \
+  --scan-model claude-opus-5.5:max
+```
+
+For a local source at scope 2 or 3, also provide one anonymously readable
+public project or upstream URL:
+
+```bash
+./rhyolite \
+  --repo-path /absolute/path/to/repository \
+  --base-commit <base-sha> \
+  --commit <head-sha> \
+  --scope 2 \
+  --research-subject-url https://github.com/owner/public-project \
+  --security-scans 2 \
+  --scan-model claude-opus-5.5:max
+```
+
+That URL is independent research context, never the reviewed source identity
+or a clone input. After the ordinary provider disclosure, the launcher shows
+a bounded brief containing only the public URL, base/head, scope, changed
+paths, and sanitized range commit subjects. It clears typed-ahead input and
+requires the separate exact phrase `I AUTHORIZE PUBLIC RESEARCH`. The
+network-enabled worker runs without repository read/search tools and receives
+no local path, snapshot, patch, base files, refs, identities, commit bodies,
+or security scan reports. It uses cookies `off`; the offline main worker
+correlates the validated public dossier with the private patch.
 
 Remote review uses the same exact `--base-commit` and `--commit` SHA values.
 Remote plan-only remains offline; execution verifies that both commits are
@@ -1358,6 +1418,17 @@ subjects, and base versions of changed or deleted files. Do not use this flag
 for sensitive material:
 it authorizes disclosure to the selected external provider, not an
 offline review.
+
+For local proposed-change scope 2 or 3, also pass
+`--research-subject-url <public-https-repository>`, `--research-cookies off`,
+and `--local-research-consent <Provider.Id@Provider.Host>`. Plan-only records
+the bounded brief and its digest under `LocalResearchDisclosure`. Execution
+requires a second fresh terminal answer, exactly
+`I AUTHORIZE PUBLIC RESEARCH`, or a matching launcher-created digest-only
+record bound to the path, filesystem identity, base/head, provider, scope,
+public subject, policy digest, web-search provider, cookie mode, and brief
+digest. Ordinary provider consent and plan approval do not authorize public
+queries.
 
 When an output root or scope is omitted in a terminal, the runner offers
 the safe default and scope guidance interactively. Use

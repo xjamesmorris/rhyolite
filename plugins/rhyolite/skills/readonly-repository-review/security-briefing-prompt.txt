@@ -86,5 +86,6 @@ HYPOTHESES TO TEST
 GUIDANCE FOR EVERY SCAN
 <concise, constructive guidance that every scan's next iteration receives>
 END_RHYOLITE_SECURITY_BRIEFING_PACKET_V1
+{{CHANGE_REVIEW_CONTEXT}}
 
 Scan reports to review:

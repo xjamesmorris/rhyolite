@@ -484,6 +484,23 @@ declare -a codex_research_env=()
         "${RHYOLITE_HARNESS_ERROR_DETAIL}" \
         'Codex research tool-list mismatch detail'
 ) || fail 'Codex research tool-list mismatch regression failed.'
+(
+    declare -a codex_brief_argv=()
+    if harness_research_worker_argv \
+        codex_brief_argv "${codex_session_root}" "${PLUGIN_ROOT}" \
+        codex-research '00000000-0000-4000-8000-000000000023' \
+        gpt-5.6-sol max long_context FIXTURE_CODEX_KEY \
+        "${codex_research_config}" \
+        research_capabilities,fetch_public_url,search_public_github,search_public_web,research_network_summary \
+        "${fixture_root}/codex-research-session.md" brief-only \
+        >/dev/null 2>&1; then
+        fail 'Codex research argv accepted brief-only local research.'
+    fi
+    assert_equal \
+        'Codex does not support brief-only local research.' \
+        "${RHYOLITE_HARNESS_ERROR_DETAIL}" \
+        'Codex brief-only research rejection detail'
+) || fail 'Codex brief-only research rejection regression failed.'
 harness_research_worker_argv \
     codex_research_argv \
     "${codex_session_root}" \
@@ -2185,6 +2202,73 @@ assert args[args.index("--commit") + 1] == sys.argv[2]
 assert "--auto-defaults" in args
 assert args[args.index("--model") + 1] == "gpt-5.6-sol"
 PY
+codex_launcher_local="${fixture_root}/codex-launcher-local"
+git init -q "${codex_launcher_local}"
+printf 'base\n' > "${codex_launcher_local}/README.md"
+git -C "${codex_launcher_local}" add README.md
+git -C "${codex_launcher_local}" \
+    -c user.name=Fixture -c user.email=reviewer@example.invalid \
+    commit -qm 'Codex local base'
+codex_launcher_local_base="$(
+    git -C "${codex_launcher_local}" rev-parse HEAD
+)"
+printf 'base\nhead\n' > "${codex_launcher_local}/README.md"
+git -C "${codex_launcher_local}" add README.md
+git -C "${codex_launcher_local}" \
+    -c user.name=Fixture -c user.email=reviewer@example.invalid \
+    commit -qm 'Codex local head'
+codex_launcher_local_head="$(
+    git -C "${codex_launcher_local}" rev-parse HEAD
+)"
+printf 'Select action [1]: \t1\nType I AUTHORIZE to affirm local disclosure\tI AUTHORIZE\n' \
+    > "${fixture_root}/codex-launcher-local.steps"
+rm -f -- "${codex_launcher_capture}"
+(
+    cd -- "${codex_launcher_caller}"
+    env -u RHYOLITE_HARNESS -u RHYOLITE_LAUNCHER_HARNESS \
+        HOME="${fixture_root}/codex-launcher-home" \
+        CODEX_HOME="${codex_home}" \
+        FIXTURE_CODEX_KEY='fixture-secret-value' \
+        XDG_STATE_HOME="${codex_launcher_state}" \
+        RHYOLITE_CODEX_LAUNCHER_CAPTURE="${codex_launcher_capture}" \
+        RHYOLITE_CODEX_FAKE_CALLS="${codex_launcher_calls}" \
+        PATH="${codex_fake_bin}:/usr/bin:/bin" \
+        python3 -I "${codex_terminal_driver}" \
+        "${fixture_root}/codex-launcher-local.stdout" \
+        "${fixture_root}/codex-launcher-local.terminal" \
+        "${fixture_root}/codex-launcher-local.steps" \
+        --stdout-tty \
+        -- \
+        "${codex_launcher_plugin}/bin/rhyolite" \
+        --harness codex \
+        --repo-path "${codex_launcher_local}" \
+        --base-commit "${codex_launcher_local_base}" \
+        --commit "${codex_launcher_local_head}" \
+        --model gpt-5.6-sol \
+        --reasoning-effort max \
+        --context long_context
+) || {
+    cat -- "${fixture_root}/codex-launcher-local.terminal" >&2 || true
+    fail 'Staged Codex local proposed-change launcher branch failed.'
+}
+assert_not_contains \
+    "${fixture_root}/codex-launcher-local.terminal" \
+    'Select local proposed-change review scope:' \
+    'Staged Codex local proposed-change scope prompt'
+python3 -I - \
+    "${codex_launcher_capture}" \
+    "${codex_launcher_local}" \
+    "${codex_launcher_local_base}" \
+    "${codex_launcher_local_head}" <<'PY'
+import pathlib
+import sys
+
+args = [item.decode() for item in pathlib.Path(sys.argv[1]).read_bytes().split(b"\0") if item]
+assert args[args.index("--repo-path") + 1] == sys.argv[2]
+assert args[args.index("--base-commit") + 1] == sys.argv[3]
+assert args[args.index("--commit") + 1] == sys.argv[4]
+assert "--auto-defaults" not in args
+PY
 # A launch with stdin or stderr off the terminal stops before the plaque and
 # the controller, even when the other stream is a terminal.
 printf '1\n' > "${fixture_root}/codex-launcher-piped.stdin"
@@ -2835,6 +2919,27 @@ codex_e2e_arguments=(
     --non-interactive
     --no-open-html
 )
+codex_change_scope_stderr="${fixture_root}/codex-change-scope.stderr"
+if "${codex_e2e_environment[@]}" "${codex_e2e_runner}" \
+    --harness codex \
+    --repo https://github.com/octocat/Hello-World \
+    --base-commit 6fd1a60b01f91b314f59955a4e4d4e80d8edf11d \
+    --commit 7fd1a60b01f91b314f59955a4e4d4e80d8edf11d \
+    --scope 2 --research-cookies off --security-scans 1 \
+    --model gpt-5.6-sol --reasoning-effort max --context long_context \
+    --workspace-root "${fixture_root}/codex-change-scope-workspace" \
+    --output-root "${fixture_root}/codex-change-scope-output" \
+    --non-interactive --no-open-html --plan-only \
+    >/dev/null 2>"${codex_change_scope_stderr}"; then
+    fail 'Codex planned proposed-change public research.'
+fi
+grep -Fq \
+    'Proposed-change public research is unavailable for this harness.' \
+    "${codex_change_scope_stderr}" &&
+    grep -Fq \
+        'proposed-change scopes 2 and 3 are not yet supported on that transport' \
+        "${codex_change_scope_stderr}" ||
+    fail 'Codex proposed-change scope-2/3 rejection lost its explicit diagnostic.'
 "${codex_e2e_environment[@]}" "${codex_e2e_runner}" \
     "${codex_e2e_arguments[@]}" --plan-only \
     > "${fixture_root}/codex-e2e-plan.json" \

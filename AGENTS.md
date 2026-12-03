@@ -205,6 +205,16 @@ supported and must not drive new work.
   explicit approval of the effective plan. Without a terminal, scans are
   resolved only when a scan option or `--auto-defaults` is given; otherwise
   guided setup asks.
+  `--scope 1|2|3|default`, `--research-subject-url URL`, and
+  `--provenance-lookback-months N|default` let the launcher resolve local
+  proposed-change research before the model session starts. Copilot and
+  Claude local proposed-change reviews support scopes 1 through 3 and one
+  through six security scans. For scope 2 or 3, the launcher displays a
+  runner-generated bounded public-research brief, clears typed-ahead input,
+  and requires the separate exact phrase `I AUTHORIZE PUBLIC RESEARCH`.
+  It keeps a second digest-only consent record, bound to the path, filesystem
+  identity, base/head, provider, scope, public subject URL, policy digest,
+  web-search provider, cookie mode, and brief digest, until launcher exit.
   With `--harness claude` it starts Claude Code with `--plugin-dir`,
   `--agent rhyolite:repo-review`, `--strict-mcp-config`, a permission rule
   that allows only the bundled runner, and the trusted setup block appended
@@ -385,7 +395,10 @@ supported and must not drive new work.
   three explicit same-origin HTTP 301 discovery hops before anonymously
   cloning and pinning the exact commit. Explicit local `--repo-path` uses
   a separate, offline source-identity recheck and isolated bare import
-  without hardlinks or alternates; it cannot run scope 2/3 or reuse scans.
+  without hardlinks or alternates. Ordinary local whole-repository review
+  remains scope 1 only. Local proposed-change review may run scopes 2/3 and
+  multiple scans with Copilot or Claude after its separate public-research
+  disclosure; no local review may reuse scans.
   Both paths create a read-only `.git`-free snapshot, supply bounded Git
   metadata, and create isolated
   harness homes, and invokes workers with write/shell/custom
@@ -402,7 +415,13 @@ supported and must not drive new work.
   MCP config, validates at least one successful public response, the dossier,
   permissions, and cleanup, then passes only the read-only sanitized
   dossier/summary to the main worker. No child receives `web_fetch` or
-  `--allow-all-urls`.
+  `--allow-all-urls`. For a local proposed change, the network-enabled
+  research worker runs in an empty read-only root without snapshot read/search
+  tools and receives only the approval-bound public subject URL and a bounded
+  brief of base/head, scope, changed paths, and sanitized range commit
+  subjects. It never receives the local path, snapshot, patch, base files,
+  refs, identities, commit bodies, or security scan reports; the offline main
+  worker performs the private/public correlation.
 - The offline snapshot-read transport is specified in
   `docs/SNAPSHOT-TRANSPORT.md`. Contract v11 requires
   `harness_snapshot_transport` and `harness_configure_snapshot_transport`.
@@ -466,13 +485,18 @@ supported and must not drive new work.
 - Review mode is separate approval-bound plan data from review scope.
   Whole-repository mode keeps the existing exact-commit snapshot contract.
   Proposed-change mode is selected only by exact `--base-commit` and
-  `--commit` SHA-1 values for one repository, requires scope 1 and one
-  integrated security scan, verifies a merge-free ancestor range, and gives
-  the worker the read-only head snapshot plus runner-generated diff,
-  changed-path base-file, and range-manifest evidence. Its findings cover
-  defects introduced or exposed by the patchset and unchanged files only
-  where an affected interface, call path, trust boundary, test, documentation,
-  build, migration, deployment, or rollback surface requires them.
+  `--commit` SHA-1 values for one repository, verifies a merge-free ancestor
+  range, and gives the worker the read-only head snapshot plus runner-generated
+  diff, changed-path base-file, and range-manifest evidence. Copilot and
+  Claude support scopes 1 through 3 and one through six scans in this mode;
+  Codex remains scope 1 with one integrated scan. Scope 2 researches claims,
+  community evidence, and prior art relevant to the changed subsystem.
+  Scope 3 additionally limits lineage, license/attribution, chronology, and
+  generated-code provenance to every changed asset plus only the unchanged
+  context needed to establish affected lineage. Findings cover defects
+  introduced or exposed by the patchset and unchanged files only where an
+  affected interface, call path, trust boundary, test, documentation, build,
+  migration, deployment, or rollback surface requires them.
 - The dedicated security pass is scope-invariant within each review mode.
   Every scope, including
   scope 1, runs the same complete pass inside the review worker under the
@@ -772,9 +796,19 @@ supported and must not drive new work.
   base-file reads complete without lazy fetching. Its isolated import uses
   local Git transport with `--no-local`, which re-hashes received objects;
   it never follows source worktree files.
-  Local sources use scope 1 only, without public research or
-  cross-run security-scan reuse. A local source and a remote URL may not
-  share a run.
+  Ordinary local whole-repository review uses scope 1 only and no public
+  research. No local review supports cross-run security-scan reuse. The
+  December 3, 2026 safety decision permits local proposed-change scopes 2/3
+  only on a native snapshot transport and only after a second terminal
+  disclosure. The
+  operator supplies an anonymously readable public HTTPS subject URL that is
+  independent context, never source identity or a clone input; local research
+  fixes cookies to `off`. The launcher displays a bounded brief containing
+  only that URL, base/head, scope, changed paths, and sanitized range subjects,
+  clears typed-ahead input, and requires exact `I AUTHORIZE PUBLIC RESEARCH`.
+  The networked worker receives the brief and broker tools only, while the
+  offline main worker retains the private snapshot and patch. A local source
+  and a remote URL may not share a run.
 - Keep canonical, symlink-aware separation between clone, snapshot, runtime
   home, and writable output roots. Unsafe URLs, non-public DNS answers,
   credential or proxy inheritance, path overlap, incomplete reports, and

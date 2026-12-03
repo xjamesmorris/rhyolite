@@ -1136,6 +1136,38 @@ printf '%s\0' "${copilot_research_arguments[@]}" \
 cmp -s "${fixture_root}/copilot-research-expected.vector" \
     "${fixture_root}/copilot-research-actual.vector" ||
     fail 'Copilot research worker argv changed from the pre-Contract-v5 runner vector.'
+declare -a copilot_brief_research_arguments=()
+harness_research_worker_argv \
+    copilot_brief_research_arguments \
+    "${worker_session_root}" \
+    "${PLUGIN_ROOT}" \
+    research-brief-fixture-run \
+    "${worker_session_id}" \
+    gpt-5.6-sol \
+    max \
+    long_context \
+    "${authentication_variables_csv}" \
+    "${research_mcp_config_path}" \
+    research_capabilities,fetch_public_url,search_public_github,search_public_web,research_network_summary \
+    "${research_transcript_path}" \
+    brief-only ||
+    fail 'Copilot adapter could not build brief-only research argv.'
+printf '%s\n' "${copilot_brief_research_arguments[@]}" \
+    > "${fixture_root}/copilot-brief-research.argv"
+assert_contains \
+    "${fixture_root}/copilot-brief-research.argv" \
+    'skill,rhyolite-research-research_capabilities,rhyolite-research-fetch_public_url,rhyolite-research-search_public_github,rhyolite-research-search_public_web,rhyolite-research-research_network_summary' \
+    'Copilot brief-only research tools'
+assert_not_contains \
+    "${fixture_root}/copilot-brief-research.argv" \
+    'view,glob,rg' \
+    'Copilot brief-only repository tools'
+if awk 'previous == "--allow-tool" && $0 == "read" { found = 1 }
+        { previous = $0 }
+        END { exit found ? 0 : 1 }' \
+    "${fixture_root}/copilot-brief-research.argv"; then
+    fail 'Copilot brief-only research argv allows repository reads.'
+fi
 harness_finalize_research_session "${fixture_root}" /dev/null ||
     fail 'Copilot research finalization is not an explicit success.'
 copilot_structured_output="${fixture_root}/copilot-structured-output.jsonl"

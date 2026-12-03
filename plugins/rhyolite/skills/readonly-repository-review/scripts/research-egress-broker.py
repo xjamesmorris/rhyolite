@@ -28,7 +28,7 @@ from http.cookies import SimpleCookie
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 
-BROKER_VERSION = "1.1"
+BROKER_VERSION = "1.2"
 POLICY_SCHEMA_VERSION = 1
 NETWORK_SCHEMA_VERSION = 1
 MCP_PROTOCOL_VERSION = "2025-06-18"
@@ -3856,6 +3856,7 @@ class ResearchBroker:
         network_root: pathlib.Path,
         repository_url: str,
         cookie_mode: str,
+        repository_relationship: str = "project",
         *,
         resolver: PublicResolver | None = None,
         transport: PinnedHttpsTransport | Any | None = None,
@@ -3865,6 +3866,11 @@ class ResearchBroker:
     ) -> None:
         if cookie_mode not in {"off", "ephemeral"}:
             raise BrokerError("invalid_cookie_mode", "Cookie mode is invalid")
+        if repository_relationship not in {"project", "public-context"}:
+            raise BrokerError(
+                "invalid_repository_relationship",
+                "Repository relationship is invalid",
+            )
         self.policy = policy
         self.network_root = network_root
         # The trusted runner reads the exact accepted dossier bytes from this
@@ -3879,6 +3885,7 @@ class ResearchBroker:
         self.body_manifest_path = self.private_root / "body-manifest.jsonl"
         self.cookie_mode = cookie_mode
         self.repository = validate_public_https_url(repository_url, policy)
+        self.repository_relationship = repository_relationship
         self.resolver = resolver or PublicResolver()
         self.transport = transport or PinnedHttpsTransport(self.private_root)
         self.sleep = sleep
@@ -3926,6 +3933,7 @@ class ResearchBroker:
                 "PolicySchemaVersion": POLICY_SCHEMA_VERSION,
                 "PolicyDigest": self.policy.digest,
                 "CookieMode": self.cookie_mode,
+                "RepositoryRelationship": self.repository_relationship,
             },
         )
 
@@ -3970,6 +3978,8 @@ class ResearchBroker:
             return sequence
 
     def endpoint_ownership(self, host: str) -> str:
+        if self.repository_relationship == "public-context":
+            return "independent-or-platform"
         if host == self.repository.host or host.endswith(f".{self.repository.host}"):
             return "project-controlled"
         return "independent-or-platform"
@@ -4002,6 +4012,10 @@ class ResearchBroker:
             "PolicyDigest": self.policy.digest,
             "Health": "ready",
             "CookieMode": self.cookie_mode,
+            "PublicSubject": {
+                "Url": self.repository.url,
+                "Relationship": self.repository_relationship,
+            },
             "RawSetCookieRetention": "private-ledger",
             "UnsupportedBodyRetention": "private-content-addressed",
             "Requests": {
@@ -6040,6 +6054,11 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--cookies", choices=("off", "ephemeral"))
     parser.add_argument("--network-root")
     parser.add_argument("--repository-url")
+    parser.add_argument(
+        "--repository-relationship",
+        choices=("project", "public-context"),
+        default="project",
+    )
     parser.add_argument("--runtime-root")
     parser.add_argument("--expected-policy-digest")
     parser.add_argument("--describe-policy", action="store_true")
@@ -6085,6 +6104,7 @@ def run_snapshot_server(arguments: argparse.Namespace) -> int:
         arguments.scope,
         arguments.network_root,
         arguments.repository_url,
+        arguments.repository_relationship != "project",
         arguments.expected_policy_digest,
         arguments.describe_policy,
         arguments.web_search_provider,
@@ -6320,6 +6340,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             network_root,
             arguments.repository_url,
             arguments.cookies or "off",
+            arguments.repository_relationship,
             accepted_candidate_path=runtime_root / "accepted-dossier.txt",
         )
         server = McpServer(broker)

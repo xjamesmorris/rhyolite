@@ -460,6 +460,67 @@ rhyolite_local_consent_record_matches() {
     [[ "${line}" == "${version} ${digest}" ]]
 }
 
+RHYOLITE_LOCAL_RESEARCH_CONSENT_RECORD_VERSION='rhyolite-local-public-research-consent-v1'
+
+rhyolite_local_research_consent_digest() {
+    printf '%s\nPath=%s\nIdentity=%s\nHeadCommit=%s\nBaseCommit=%s\nProvider=%s\nScope=%s\nPublicSubjectUrl=%s\nPolicyDigest=%s\nWebSearchProvider=%s\nCookieMode=off\nBriefSha256=%s\n' \
+        "${RHYOLITE_LOCAL_RESEARCH_CONSENT_RECORD_VERSION}" \
+        "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" |
+        rhyolite_sha256
+}
+
+rhyolite_local_research_consent_record_path() {
+    printf '%s/local-public-research-consent\n' "${1%/}"
+}
+
+rhyolite_write_local_research_consent_record() {
+    local session_dir="$1"
+    local digest record temporary
+
+    shift
+    digest="$(rhyolite_local_research_consent_digest "$@")" || return 1
+    [[ "${digest}" =~ ^[0-9a-f]{64}$ ]] || return 1
+    record="$(rhyolite_local_research_consent_record_path "${session_dir}")"
+    temporary="${record}.tmp"
+    rm -f -- "${temporary}" || return 1
+    (
+        umask 077
+        set -o noclobber
+        printf '%s %s\n' \
+            "${RHYOLITE_LOCAL_RESEARCH_CONSENT_RECORD_VERSION}" "${digest}" \
+            > "${temporary}"
+    ) || return 1
+    chmod 600 -- "${temporary}" &&
+        mv -f -- "${temporary}" "${record}"
+}
+
+rhyolite_local_research_consent_record_matches() {
+    local session_dir="$1"
+    local expected_uid record digest line record_size
+
+    shift
+    [[ "${session_dir}" == /* &&
+        "${session_dir##*/}" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9]+(-[0-9]+)?$ &&
+        "${session_dir%/*}" == "$(rhyolite_launcher_home)/sessions" ]] ||
+        return 1
+    rhyolite_secure_user_path \
+        "$(rhyolite_launcher_state_anchor)" "${session_dir}" || return 1
+    expected_uid="$(id -u 2>/dev/null)" || return 1
+    [[ -d "${session_dir}" && ! -L "${session_dir}" &&
+        "$(stat -c '%u %a' -- "${session_dir}" 2>/dev/null)" == \
+            "${expected_uid} 700" ]] || return 1
+    record="$(rhyolite_local_research_consent_record_path "${session_dir}")"
+    record_size=$((${#RHYOLITE_LOCAL_RESEARCH_CONSENT_RECORD_VERSION} + 66))
+    [[ -f "${record}" && ! -L "${record}" &&
+        "$(stat -c '%u %a %h %s' -- "${record}" 2>/dev/null)" == \
+            "${expected_uid} 600 1 ${record_size}" ]] || return 1
+    digest="$(rhyolite_local_research_consent_digest "$@")" || return 1
+    [[ "${digest}" =~ ^[0-9a-f]{64}$ ]] || return 1
+    IFS= read -r line < "${record}" || return 1
+    [[ "${line}" == \
+        "${RHYOLITE_LOCAL_RESEARCH_CONSENT_RECORD_VERSION} ${digest}" ]]
+}
+
 rhyolite_json_escape() {
     local value="$1"
     value="${value//\\/\\\\}"
