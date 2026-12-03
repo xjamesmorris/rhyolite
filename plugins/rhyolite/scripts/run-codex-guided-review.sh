@@ -11,6 +11,7 @@ reasoning_effort=''
 context_tier=''
 initial_output=''
 commit=''
+base_commit=''
 mechanical_model=''
 auto_defaults=0
 local_repository=''
@@ -85,6 +86,13 @@ while (($# > 0)); do
             commit="$2"
             shift 2
             ;;
+        --base-commit)
+            [[ $# -ge 2 && -z "${base_commit}" &&
+                "$2" =~ ^[0-9a-f]{40}$ ]] ||
+                fail_controller arguments
+            base_commit="$2"
+            shift 2
+            ;;
         --mechanical-model)
             [[ $# -ge 2 && -z "${mechanical_model}" &&
                 "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}:(high|xhigh|max)$ ]] ||
@@ -112,6 +120,17 @@ done
     "${reasoning_effort}" =~ ^[a-z]{1,32}$ ]] &&
     [[ ${#repositories[@]} -gt 0 || -n "${local_repository}" ]] ||
     fail_controller validation
+if [[ -n "${base_commit}" ]]; then
+    if [[ -z "${commit}" || "${base_commit}" == "${commit}" ]] ||
+        ! {
+            { [[ -n "${local_repository}" ]] &&
+                ((${#repositories[@]} == 0)); } ||
+                { [[ -z "${local_repository}" ]] &&
+                    ((${#repositories[@]} == 1)); }
+        }; then
+        fail_controller validation
+    fi
+fi
 if [[ -n "${local_repository}" ]]; then
     [[ ${#repositories[@]} -eq 0 &&
         "${local_repository}" =~ ^/[A-Za-z0-9._/@+=,:\ -]+$ &&
@@ -440,6 +459,9 @@ for source in plan.get("Sources") or []:
         commit = source.get("RequestedCommit") or "the default branch at clone time"
         path = source.get("LocalPath") if source.get("Kind") == "LocalPath" else source.get("RemoteUrl")
         print(f"  Source: {text(path)} at {text(commit)}")
+change = plan.get("ChangeReview")
+if isinstance(change, dict):
+    print(f"  Proposed change: {text(change.get('BaseCommit'))}..{text(change.get('HeadCommit'))}")
 scope = plan.get("Scope")
 if isinstance(scope, dict):
     # The scope name already starts with its number.
@@ -1014,13 +1036,25 @@ while true; do
             ;;
         full)
             ask_output
-            ask_scope
+            if [[ -n "${base_commit}" ]]; then
+                current_scope=1
+                current_lookback=NULL
+                current_cookies=NULL
+            else
+                ask_scope
+            fi
             write_session_record \
                 "${session_directory}/codex-setup-${setup_sequence}.json" \
                 continue || fail_controller session-record
             ;;
         scope)
-            ask_scope
+            if [[ -n "${base_commit}" ]]; then
+                current_scope=1
+                current_lookback=NULL
+                current_cookies=NULL
+            else
+                ask_scope
+            fi
             write_session_record \
                 "${session_directory}/codex-setup-${setup_sequence}.json" \
                 continue || fail_controller session-record
@@ -1057,6 +1091,9 @@ while true; do
     if [[ -n "${commit}" ]]; then
         runner_arguments+=(--commit "${commit}")
     fi
+    if [[ -n "${base_commit}" ]]; then
+        runner_arguments+=(--base-commit "${base_commit}")
+    fi
     if [[ -n "${mechanical_model}" ]]; then
         runner_arguments+=(--mechanical-model "${mechanical_model}")
     fi
@@ -1078,7 +1115,8 @@ while true; do
     chmod 600 -- "${plan_path}" "${plan_error}"
     approval_hash="$(
         python3 -I - "${plan_path}" \
-            "${local_repository}" "${local_consent_provider}" <<'PY'
+            "${local_repository}" "${local_consent_provider}" \
+            "${base_commit}" <<'PY'
 import json
 import re
 import sys
@@ -1088,7 +1126,20 @@ with open(sys.argv[1], encoding="utf-8") as stream:
 approval = value.get("ApprovalHash")
 if not isinstance(approval, str) or not re.fullmatch(r"[0-9a-f]{64}", approval):
     raise SystemExit(1)
-local_path, consent = sys.argv[2:]
+local_path, consent, expected_base = sys.argv[2:]
+change = value.get("ChangeReview")
+if expected_base:
+    sources = value.get("Sources")
+    if (not isinstance(change, dict) or change.get("BaseCommit") != expected_base
+            or not isinstance(sources, list) or len(sources) != 1
+            or change.get("HeadCommit") != sources[0].get("RequestedCommit")
+            or change.get("Range") != "base..head"
+            or change.get("BaseMustBeAncestor") is not True
+            or value.get("Scope", {}).get("Number") != 1
+            or value.get("SecurityScans", {}).get("Count") != 1):
+        raise SystemExit(1)
+elif "ChangeReview" in value:
+    raise SystemExit(1)
 if local_path:
     sources = value.get("Sources")
     disclosure = value.get("LocalDisclosure")

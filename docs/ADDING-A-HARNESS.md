@@ -10,7 +10,9 @@ Read [../AGENTS.md](../AGENTS.md) and
 ## Status and scope
 
 - The implemented production seam is Contract v11.
-- The current review plan is schema 5 and repository/run state is schema 6.
+- Ordinary remote review uses plan schema 5 and state schema 6; ordinary
+  local review uses plan schema 6 and state schema 7. Proposed-change review
+  uses plan schema 7 and state schema 8 for either source kind.
 - Production supports exactly three harnesses: GitHub Copilot CLI
   (`copilot`), Claude Code (`claude`), and OpenAI Codex CLI (`codex`). A
   contract refactor does not itself add another supported harness. The
@@ -653,7 +655,7 @@ If a capability changes the effective review, it must be resolved before plan
 approval and either represented directly in approval-bound data or
 deterministically implied by the approved harness and contract version.
 
-## Plan schema 5 and approval hash
+## Plan schemas and approval hash
 
 Contract v7 retains the Contract-v3 approved runtime selection and plan
 schema 5. It includes these exact top-level fields:
@@ -679,6 +681,11 @@ schema 5. It includes these exact top-level fields:
 ```
 
 The provider array shown above is abbreviated.
+
+Ordinary local review adds its schema-6 local identity and disclosure fields.
+Proposed-change review uses schema 7 and adds the exact approval-bound
+`ChangeReview` base, head, range policy, evidence protocol and limits, and
+local shallow-boundary/metric data when applicable.
 
 Requirements:
 
@@ -712,7 +719,9 @@ or runtime-home path as approval identity.
 Repository state, run state, manifest entries, and generated handoffs move
 together: public HTTPS sources use state schema 6; explicitly selected
 local Git sources use state schema 7 for `LocalIdentity` and nullable
-`RemoteUrl`. Both carry safe execution identity sufficient to explain
+`RemoteUrl`; proposed-change review uses state schema 8 for either source
+kind and carries its saved `ChangeReview` evidence identity. All carry safe
+execution identity sufficient to explain
 how the approved review ran:
 
 ```json

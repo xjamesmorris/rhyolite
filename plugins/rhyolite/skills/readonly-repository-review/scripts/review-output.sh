@@ -4894,6 +4894,7 @@ write_review_handoff() {
     local resume_policy="${28:-}"
     local repair_summary="${29:-}"
     local refusal_summary="${30:-}"
+    local change_review_summary="${31:-Disabled}"
     local continuation
 
     if [[ -n "${session_id}" ]]; then
@@ -4922,6 +4923,9 @@ write_review_handoff() {
         printf '    Forwarded environment variable names: %s\n\n' \
             "${provider_env_names}"
         printf 'Scope:\n\n    %s\n\n' "${scope}"
+        if [[ "${change_review_summary}" != Disabled ]]; then
+            printf 'Change review:\n\n    %s\n\n' "${change_review_summary}"
+        fi
         printf 'Planning estimate:\n\n    %s\n\n' "${scope_estimate}"
         printf 'Provenance window:\n\n'
         while IFS= read -r line || [[ -n "${line}" ]]; do

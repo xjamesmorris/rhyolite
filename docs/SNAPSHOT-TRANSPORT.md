@@ -38,8 +38,10 @@ is SHA-256 of canonical ASCII JSON with sorted keys and compact separators,
 excluding the digest itself. The whole object is approval-hash material and
 appears in the saved plan, repository and research state, manifest, and run
 state. Runtime paths and file contents are never approval identity.
-Plan schema 5, state schema 6, and preference schema 3 retain their meanings;
-the new transport member is an additive, harness-specific extension.
+Ordinary remote plan schema 5, ordinary remote state schema 6, and preference
+schema 3 retain their meanings; ordinary local review uses plan/state 6/7,
+and proposed-change review uses plan/state 7/8. The transport member remains
+an additive, harness-specific extension.
 Native plans and states omit it. Retry policy separately discloses increasing
 delays in `WorkerRecoveryPolicy.RetryBackoff` for every harness.
 The advanced `RHYOLITE_WORKER_RETRY_DELAY_SECONDS` override accepts only a
@@ -58,8 +60,12 @@ boolean or floating-point versions, invalid identifiers, and mixed phases
 are rejected.
 
 One tree grant is required: `Id=snapshot`, `Kind=tree`, and the canonical
-`Path` of one runner-created `<run workspace>/<repository>-session/source`
-directory. Bash validates the complete tree before launch: current-user
+`Path` of either one runner-created
+`<run workspace>/<repository>-session/source` directory for ordinary review,
+or one `<run workspace>/<repository>-session/review-input` directory for
+proposed-change review. The latter contains exactly `source/` for the head
+snapshot and `change-review/` for the manifest, escaped diff, and changed-path
+base files. Bash validates the complete tree before launch: current-user
 ownership, no write bits, canonical separation from output/harness/broker
 homes, no `.git` components, symbolic links, hard links, special files,
 control characters, backslashes, or paths outside the approved depth/size
@@ -74,7 +80,8 @@ harness keeps the integrated security pass, which is identical in every
 scope. Scan grants must also make the same-session scan report request wait
 for the scan's previous broker, as review continuations do.
 
-Research receives the tree alone. A review after successful research may
+Research receives the ordinary source tree alone; proposed-change review is
+scope 1 and never starts research. A review after successful research may
 also receive the complete pair `research-dossier` and
 `research-network-summary`. Each is an individual file grant with exact
 `Id`, `Kind=file`, canonical `Path`, integer `SizeBytes`, and `Sha256`.

@@ -663,6 +663,9 @@ build_launcher_setup_block() {
     fi
     printf 'ReasoningEffort=%s\n' "${reasoning_effort}"
     printf 'ContextTier=%s\n' "${context_tier}"
+    if [[ -n "${LAUNCHER_BASE_COMMIT}" ]]; then
+        printf 'BaseCommit=%s\n' "${LAUNCHER_BASE_COMMIT}"
+    fi
     if [[ -n "${LAUNCHER_COMMIT}" ]]; then
         printf 'Commit=%s\n' "${LAUNCHER_COMMIT}"
     fi
@@ -1056,6 +1059,7 @@ LAUNCHER_CONSOLIDATION_SPEC=''
 LAUNCHER_MIN_SUCCESSFUL_SCANS=''
 LAUNCHER_REUSE_SCANS=''
 LAUNCHER_COMMIT=''
+LAUNCHER_BASE_COMMIT=''
 LAUNCHER_MECHANICAL_SPEC=''
 # With iterative scans: a cheerleader MODEL:EFFORT, none, or empty for the
 # default, the review model.
@@ -1356,7 +1360,7 @@ Usage:
            [--mechanical-model MODEL[:EFFORT]|default]
            [--cheerleader-model MODEL[:EFFORT]|default|none]
            [--min-successful-scans 1-6|default]
-           [--reuse-scans RUN_FOLDER] [--commit SHA]
+           [--reuse-scans RUN_FOLDER] [--base-commit SHA] [--commit SHA]
            [--auto-defaults] [--yolo]
            [--] [URL...] [initial review request...]
 
@@ -1452,6 +1456,9 @@ Options:
                       lane coaching matches.
   --commit SHA        Review this exact 40-character commit of the one
                       repository.
+  --base-commit SHA   Review the exact base..commit proposed change for the
+                      one repository. Requires --commit, scope 1, and one
+                      integrated security scan.
   --auto-defaults     Use the remembered or default value for every setting
                       that is not on the command line, here and in guided
                       setup (output, scope, cookies, and lookback). A local
@@ -1507,16 +1514,19 @@ main() {
     local cheerleader_model_input='' cheerleader_access_spec=''
     local min_successful_scans_input=''
     local commit_input=''
+    local base_commit_input=''
     local reuse_scans_input=''
     local local_path_input=''
     local local_path_without_slash=''
     local local_plan_json=''
     local local_plan_fields=''
     local local_plan_rest=''
+    local local_plan_metrics=''
     local local_plan_error=''
     local local_provider_id=''
     local local_provider_host=''
     local local_commit=''
+    local local_base_commit=''
     local local_identity=''
     local local_consent_answer=''
     local scan_index
@@ -1922,6 +1932,19 @@ main() {
                 commit_input="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
                 shift 2
                 ;;
+            --base-commit)
+                [ "$#" -ge 2 ] && [[ "$2" =~ ^[0-9A-Fa-f]{40}$ ]] ||
+                    fail \
+                        'launcher argument validation' \
+                        'The requested change-review base commit is invalid.' \
+                        '--base-commit requires a full 40-character hexadecimal commit SHA.' \
+                        'Pass the exact patchset base SHA together with --commit HEAD.' \
+                        2
+                base_commit_input="$(
+                    printf '%s' "$2" | tr '[:upper:]' '[:lower:]'
+                )"
+                shift 2
+                ;;
             --reuse-scans)
                 [ "$#" -ge 2 ] && [ -n "$2" ] ||
                     fail \
@@ -2273,13 +2296,39 @@ main() {
                 2
         preference_repositories=("${repositories[@]}")
     fi
-    if [[ -n "${commit_input}" || -n "${reuse_scans_input}" ]] &&
+    if [[ -n "${base_commit_input}" && -z "${commit_input}" ]]; then
+        fail \
+            'launcher argument validation' \
+            'A proposed-change review requires an exact head commit.' \
+            '--base-commit was provided without --commit.' \
+            'Pass --base-commit BASE --commit HEAD for one repository.' \
+            2
+    fi
+    if [[ -n "${base_commit_input}" &&
+        "${base_commit_input}" == "${commit_input}" ]]; then
+        fail \
+            'launcher argument validation' \
+            'The proposed-change range is empty.' \
+            '--base-commit and --commit name the same commit.' \
+            'Pass the exact commit before the patchset as --base-commit and its proposed head as --commit.' \
+            2
+    fi
+    if [[ -n "${base_commit_input}" && -n "${reuse_scans_input}" ]]; then
+        fail \
+            'launcher argument validation' \
+            'Change review cannot reuse whole-repository security scans.' \
+            '--base-commit and --reuse-scans were both provided.' \
+            'Remove --reuse-scans; the integrated security pass will assess the exact patchset.' \
+            2
+    fi
+    if [[ -n "${commit_input}" || -n "${base_commit_input}" ||
+        -n "${reuse_scans_input}" ]] &&
         ((${#preference_repositories[@]} != 1)); then
         fail \
             'launcher argument validation' \
-            '--commit and --reuse-scans apply to exactly one repository.' \
+            '--commit and --reuse-scans apply to exactly one repository. --base-commit also applies to exactly one repository.' \
             "${#preference_repositories[@]} repositories were requested." \
-            'Review that repository on its own, or remove --commit and --reuse-scans.' \
+            'Review that repository on its own, or remove the exact-commit, change-review, and scan-reuse options.' \
             2
     fi
     if [[ -n "${reuse_scans_input}" ]]; then
@@ -2298,6 +2347,10 @@ main() {
         fi
     fi
     LAUNCHER_COMMIT="${commit_input}"
+    LAUNCHER_BASE_COMMIT="${base_commit_input}"
+    if [[ -n "${LAUNCHER_BASE_COMMIT}" ]]; then
+        LAUNCHER_SINGLE_SECURITY_PASS=1
+    fi
 
     for repository in "${preference_repositories[@]}"; do
         if rhyolite_read_preference \
@@ -2504,12 +2557,21 @@ main() {
                 "${consolidation_model_input}" != default ]] ||
             [[ -n "${cheerleader_model_input}" &&
                 "${cheerleader_model_input}" != default ]]; then
-            fail \
-                'launcher argument validation' \
-                'Independent security scans are unavailable for this harness.' \
-                "${LAUNCHER_HARNESS_DISPLAY} reads the snapshot only through the offline snapshot transport, whose grants do not cover security scan reports." \
-                'Remove --security-scans 2 through 6, --scan-model, --scan-concurrency, --scan-iterations, --iteration-mode, --consolidation-model, --cheerleader-model, --min-successful-scans, and --reuse-scans; the integrated security pass is identical in every scope.' \
-                2
+            if [[ -n "${LAUNCHER_BASE_COMMIT}" ]]; then
+                fail \
+                    'launcher argument validation' \
+                    'Proposed-change review currently uses one integrated security scan.' \
+                    'A multi-scan, iterative, consolidation, coaching, or scan-reuse option was provided with --base-commit.' \
+                    'Remove the extra scan options and use --security-scans 1.' \
+                    2
+            else
+                fail \
+                    'launcher argument validation' \
+                    'Independent security scans are unavailable for this harness.' \
+                    "${LAUNCHER_HARNESS_DISPLAY} reads the snapshot only through the offline snapshot transport, whose grants do not cover security scan reports." \
+                    'Remove --security-scans 2 through 6, --scan-model, --scan-concurrency, --scan-iterations, --iteration-mode, --consolidation-model, --cheerleader-model, --min-successful-scans, and --reuse-scans; the integrated security pass is identical in every scope.' \
+                    2
+            fi
         fi
         LAUNCHER_SECURITY_SCAN_COUNT=1
     elif ((is_interactive || LAUNCHER_AUTO_DEFAULTS)) ||
@@ -2901,6 +2963,9 @@ main() {
         if [[ -n "${commit_input}" ]]; then
             local_plan_arguments+=(--commit "${commit_input}")
         fi
+        if [[ -n "${base_commit_input}" ]]; then
+            local_plan_arguments+=(--base-commit "${base_commit_input}")
+        fi
         local_plan_error="${session_dir}/local-source-plan.stderr"
         if ! local_plan_json="$(
             bash "${plugin_root}/skills/readonly-repository-review/scripts/run-parallel-reviews.sh" \
@@ -2922,7 +2987,9 @@ import sys
 plan = json.load(sys.stdin)
 source, = plan["Sources"]
 provider = plan["Provider"]
-assert (plan["SchemaVersion"] == 6 and source["Kind"] == "LocalPath"
+base = sys.argv[2]
+expected_schema = 7 if base else 6
+assert (plan["SchemaVersion"] == expected_schema and source["Kind"] == "LocalPath"
         and source["LocalPath"] == sys.argv[1]
         and source["RemoteUrl"] is None
         and plan["LocalDisclosure"]["Confirmed"] is False
@@ -2931,13 +2998,21 @@ assert (plan["SchemaVersion"] == 6 and source["Kind"] == "LocalPath"
 assert re.fullmatch(r"[0-9a-f]{40}", source["RequestedCommit"])
 assert re.fullmatch(r"[0-9]+:[0-9]+/[0-9]+:[0-9]+/[0-9]+:[0-9]+",
                     source["LocalIdentity"])
+change = plan.get("ChangeReview")
+if base:
+    assert (isinstance(change, dict) and change["BaseCommit"] == base
+            and change["HeadCommit"] == source["RequestedCommit"]
+            and change["Range"] == "base..head"
+            and change["BaseMustBeAncestor"] is True)
+else:
+    assert "ChangeReview" not in plan
 assert re.fullmatch(r"[a-z][a-z0-9-]{0,63}", provider["Id"])
 assert isinstance(provider["Host"], str) and provider["Host"]
 print(provider["Id"])
 print(provider["Host"])
 print(source["RequestedCommit"])
 print(source["LocalIdentity"])
-' "${LAUNCHER_LOCAL_PATH}" <<< "${local_plan_json}"
+' "${LAUNCHER_LOCAL_PATH}" "${base_commit_input}" <<< "${local_plan_json}"
         )" ||
             fail \
                 'launcher local source planning' \
@@ -2951,6 +3026,7 @@ print(source["LocalIdentity"])
         local_plan_rest="${local_plan_rest#*$'\n'}"
         local_commit="${local_plan_rest%%$'\n'*}"
         local_identity="${local_plan_rest#*$'\n'}"
+        local_base_commit="${base_commit_input}"
         rm -f -- "${local_plan_error}"
         python3 -I -c \
             'import sys, termios; termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)' \
@@ -2961,12 +3037,46 @@ print(source["LocalIdentity"])
                 'A fresh answer is required after the source and provider are displayed.' \
                 'Run the launcher again from an interactive terminal.' \
                 2
-        printf '\nLocal Git source: %s\nCommitted HEAD: %s\n' \
-            "${LAUNCHER_LOCAL_PATH}" "${local_commit}" >&2
+        printf '\nLocal Git source: %s\n' "${LAUNCHER_LOCAL_PATH}" >&2
+        if [[ -n "${local_base_commit}" ]]; then
+            printf 'Committed base: %s\nCommitted head: %s\nPatchset: %s..%s\n' \
+                "${local_base_commit}" "${local_commit}" \
+                "${local_base_commit}" "${local_commit}" >&2
+            local_plan_metrics="$(
+                python3 -I -c '
+import json
+import sys
+
+metrics = json.load(sys.stdin)["ChangeReview"]["PlannedMetrics"]
+print("{} commits; {} changed paths; +{}/-{} lines; {} base-file bytes".format(
+    metrics["CommitCount"],
+    metrics["ChangedPathCount"],
+    metrics["Additions"],
+    metrics["Deletions"],
+    metrics["BaseFileBytes"],
+))
+' <<< "${local_plan_json}"
+            )" ||
+                fail \
+                    'launcher local source planning' \
+                    'The proposed-change range metrics were unavailable.' \
+                    'The trusted runner plan did not contain bounded local range metrics.' \
+                    'Restore the trusted runner and retry.' \
+                    2
+            printf 'Range size: %s\n' "${local_plan_metrics}" >&2
+        else
+            printf 'Committed HEAD: %s\n' "${local_commit}" >&2
+        fi
         printf 'Model provider: %s (%s)\n' \
             "${local_provider_id}" "${local_provider_host}" >&2
+        if [[ -n "${local_base_commit}" ]]; then
+            printf '%s\n' \
+                'This is a provider-backed review, not an offline scan. The provider may receive the committed head snapshot, escaped base-to-head patch, range commit subjects, base versions of changed or deleted files, and Git metadata. Uncommitted files are excluded.' >&2
+        else
+            printf '%s\n' \
+                'This is a provider-backed review, not an offline scan. The source path, committed files, and Git metadata can be sent to this provider. Uncommitted files are excluded.' >&2
+        fi
         printf '%s\n' \
-            'This is a provider-backed review, not an offline scan. The source path, committed files, and Git metadata can be sent to this provider. Uncommitted files are excluded.' \
             'Only authorize if this path and committed content are non-sensitive and you may submit them to the displayed provider.' >&2
         printf 'Type I AUTHORIZE to affirm local disclosure (no default): ' >&2
         IFS= read -r local_consent_answer || local_consent_answer=''
@@ -2988,7 +3098,8 @@ print(source["LocalIdentity"])
             "${LAUNCHER_LOCAL_PATH}" \
             "${local_identity}" \
             "${local_commit}" \
-            "${LAUNCHER_LOCAL_CONSENT_PROVIDER}" ||
+            "${LAUNCHER_LOCAL_CONSENT_PROVIDER}" \
+            "${local_base_commit}" ||
             fail \
                 'launcher local disclosure' \
                 'The local disclosure affirmation could not be recorded.' \
@@ -3050,6 +3161,9 @@ print(source["LocalIdentity"])
         fi
         if [[ -n "${LAUNCHER_COMMIT}" ]]; then
             codex_arguments+=(--commit "${LAUNCHER_COMMIT}")
+        fi
+        if [[ -n "${LAUNCHER_BASE_COMMIT}" ]]; then
+            codex_arguments+=(--base-commit "${LAUNCHER_BASE_COMMIT}")
         fi
         if [[ -n "${LAUNCHER_MECHANICAL_SPEC}" ]]; then
             codex_arguments+=(--mechanical-model "${LAUNCHER_MECHANICAL_SPEC}")

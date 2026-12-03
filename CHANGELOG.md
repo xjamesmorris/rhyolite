@@ -4,6 +4,13 @@
 
 ### Added
 
+- Proposed-change review with exact `--base-commit BASE --commit HEAD`
+  ranges for one local or remote repository. The approval-bound scope-1
+  mode verifies a merge-free ancestor range, keeps one integrated security
+  pass, and gives the worker a read-only head snapshot plus an escaped,
+  attribute-neutralized diff, range manifest, and base versions of changed
+  or deleted paths. Local shallow sources are accepted only when the complete
+  range is already present and separately disclosed to the selected provider.
 - Lane coaching for iterative scans, adapted from the "cheerleader" consult
   of the BinChomp exploit pipeline (Valentina Palmiotti, BSides Canberra
   2026). Before a lane's next iteration, when its latest iteration added no

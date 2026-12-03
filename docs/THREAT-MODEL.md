@@ -184,10 +184,15 @@
 - Separate clone and artifact directory per repository.
 - Local mode resolves an input's ancestor symlinks once to a physical
   plan-bound path and rejects a symlink at the repository itself, linked
-  Git directories, alternates, promisor/shallow stores, executable hooks,
-  filter configuration, and group/other-writable Git metadata. It copies
-  Git objects into an isolated bare clone without hardlinks, rechecks
-  path identity and HEAD before and after import, and makes the clone
+  Git directories, alternates, promisor stores, executable hooks, filter
+  configuration, and group/other-writable Git metadata. Ordinary review
+  rejects shallow stores. Proposed-change review may accept one only when
+  the exact merge-free base..head range is complete and approval-bound. A
+  complete local source copies Git objects into an isolated bare clone without
+  hardlinks; a shallow proposed-change source uses local Git transport with
+  `--no-local`, so `index-pack` re-hashes received objects without network
+  access. Both paths recheck
+  path identity and HEAD before and after import, and make the clone
   and archive snapshot read-only before any worker. It never reads
   uncommitted worktree content or consults `origin`.
 - Local disclosure must be explicitly affirmed in the launcher terminal

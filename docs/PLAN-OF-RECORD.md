@@ -55,6 +55,12 @@ Rhyolite is a **Linux-only, Bash-first** product for this release, with
   affirm that its path and committed content are non-sensitive and
   authorized for the selected model provider ID and host. A local source does not make
   provider-backed review offline. URL and local sources cannot be mixed.
+- Proposed-change review binds one exact merge-free ancestor range with
+  `--base-commit` and `--commit`, uses scope 1 and one integrated security
+  pass, and supplies the head snapshot plus runner-generated diff, range
+  manifest, and changed-path base evidence. It may accept a shallow local
+  source only when the complete approved range is already present; ordinary
+  local whole-repository review still requires complete history.
 - Codex is supported only through the launcher, and no interactive Codex
   session runs. The launcher's Bash controller asks the setup and approval
   questions itself in the terminal, generates the plan, runs the approved
@@ -101,7 +107,9 @@ decision; compatibility must not be preserved speculatively.
   validated runtime selection. Remote sources keep plan schema 5 and
   state schema 6; explicit local sources use plan schema 6 and state
   schema 7 to bind `LocalIdentity`, nullable `RemoteUrl`, and
-  `LocalDisclosure`. The validated provider summary has `Id`, `Host`,
+  `LocalDisclosure`; proposed-change review uses plan schema 7 and state
+  schema 8 for either source kind with approval-bound `ChangeReview`.
+  The validated provider summary has `Id`, `Host`,
   and `ForwardedEnvVarNames`.
 - Contract v5 moves the dedicated scope 2/3 research worker behind four
   adapter functions and gates scope 2/3 on the adapter's `web_research`

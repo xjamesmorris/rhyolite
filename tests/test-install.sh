@@ -131,6 +131,7 @@ const required = [
     "claude/commands/version.md", "claude/hooks.json",
     "skills/readonly-repository-review/SKILL.md",
     "skills/readonly-repository-review/review-prompt.txt",
+    "skills/readonly-repository-review/change-review-prompt.txt",
     "skills/readonly-repository-review/research-prompt.txt",
     "skills/readonly-repository-review/research-policy.json",
     "skills/readonly-repository-review/research-event-integers.json",

@@ -192,9 +192,10 @@ supported and must not drive new work.
   remember it, a Copilot model that was not already checked gets the same
   pre-launch check, and the launcher passes it as `CheerleaderModel=`.
   `--min-successful-scans
-  1-6|default`, `--commit <full-sha>`, and `--reuse-scans <run output
-  folder>` add `MinimumSuccessfulScans=`, `Commit=`, and `ReuseScans=` to the
-  setup block; `--commit` and `--reuse-scans` require exactly one
+  1-6|default`, `--base-commit <full-sha>`, `--commit <full-sha>`, and
+  `--reuse-scans <run output folder>` add `MinimumSuccessfulScans=`,
+  `BaseCommit=`, `Commit=`, and `ReuseScans=` to the setup block;
+  `--base-commit`, `--commit`, and `--reuse-scans` require exactly one
   repository, `--reuse-scans` requires multiple scans and resolves the
   folder to a canonical absolute path that is not a symbolic link, and the
   runner verifies the earlier run itself. `--auto-defaults` accepts the
@@ -462,12 +463,28 @@ supported and must not drive new work.
   remediation priorities, and overall conclusions carry High/Medium/Low
   confidence with an evidence basis. Completeness, clarity, and correctness
   take priority over speed.
-- The dedicated security pass is scope-invariant. Every scope, including
+- Review mode is separate approval-bound plan data from review scope.
+  Whole-repository mode keeps the existing exact-commit snapshot contract.
+  Proposed-change mode is selected only by exact `--base-commit` and
+  `--commit` SHA-1 values for one repository, requires scope 1 and one
+  integrated security scan, verifies a merge-free ancestor range, and gives
+  the worker the read-only head snapshot plus runner-generated diff,
+  changed-path base-file, and range-manifest evidence. Its findings cover
+  defects introduced or exposed by the patchset and unchanged files only
+  where an affected interface, call path, trust boundary, test, documentation,
+  build, migration, deployment, or rollback surface requires them.
+- The dedicated security pass is scope-invariant within each review mode.
+  Every scope, including
   scope 1, runs the same complete pass inside the review worker under the
   same approved model, reasoning effort, context tier, and default session
   timeout (240 minutes); scopes 2 and 3 only add research, corroboration,
   prior-art, and provenance work. The review prompt, shared skill, and both
-  worker agents carry the same scope-invariance paragraph. Never make
+  worker agents carry the same scope-invariance paragraph. In
+  proposed-change mode the complete pass covers every changed
+  security-relevant file and every unchanged file needed to trace an affected
+  trust boundary, privilege transition, externally reachable entry point, or
+  untrusted-input path; it does not become an unrelated whole-repository
+  inventory. Never make
   security coverage, depth, instructions, or time depend on scope, and never
   describe a scope as using a different or cheaper model. The same defect
   checklist (untrusted arithmetic and bounds, privilege checks including
@@ -737,13 +754,24 @@ supported and must not drive new work.
   consent. Because `--local-provider-consent` is a fixed provider string
   that an agent could supply itself, the launcher keeps a private,
   digest-only record of the terminal affirmation, bound to the canonical
-  path, filesystem identity, committed HEAD, and provider ID and host, in
+  path, filesystem identity, committed HEAD, optional proposed-change base
+  commit, and provider ID and host, in
   its session directory until it exits. The runner executes a local review
   only with that matching record or, outside a launcher session, its own
   terminal `I AUTHORIZE` answer. An orchestrator that can already write
   files or run arbitrary commands as the user can forge the record and
   read local files directly; keep its approvals narrow (tracked as T28 in
   `docs/TASKS.md`).
+  In proposed-change mode, disclosure explicitly covers the committed head
+  snapshot, escaped base-to-head patch, range commit subjects, and base
+  versions of changed or deleted files. Ordinary local review still rejects
+  shallow Git metadata. Proposed-change review may accept a shallow local
+  source only when the exact base and head commits and trees are present, the
+  base is an ancestor of the head, the range is merge-free, no shallow
+  boundary falls inside the open range, and all later archive, diff, and
+  base-file reads complete without lazy fetching. Its isolated import uses
+  local Git transport with `--no-local`, which re-hashes received objects;
+  it never follows source worktree files.
   Local sources use scope 1 only, without public research or
   cross-run security-scan reuse. A local source and a remote URL may not
   share a run.
@@ -867,10 +895,12 @@ supported and must not drive new work.
   retention, network-log policy, and dossier-validation protocol, attempt
   limit, canonicalization, and digest algorithm. Scope 1 fixes the object to
   disabled and clears stale cookie consent.
-- Harness Contract v11 is implemented. Remote plans retain schema 5 and
+- Harness Contract v11 is implemented. Ordinary remote plans retain schema 5 and
   remote state retains schema 6; the opt-in local source uses plan schema
   6 and state schema 7 for bound `LocalIdentity`, nullable `RemoteUrl`,
-  and plan `LocalDisclosure`. It makes `Harness`, validated `Provider`,
+  and plan `LocalDisclosure`. Proposed-change plans use schema 7 and state
+  schema 8 for either source kind and require the approval-bound
+  `ChangeReview` object. It makes `Harness`, validated `Provider`,
   `Model`, `ReasoningEffort`, and
   `ContextTier` approval-bound, and
   defines `Provider` as an object with `Id`, `Host`, and

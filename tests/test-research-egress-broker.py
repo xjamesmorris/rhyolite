@@ -12,6 +12,7 @@ import io
 import json
 import os
 import pathlib
+import shutil
 import signal
 import stat
 import subprocess
@@ -3448,6 +3449,61 @@ fi
         self.assertEqual(cleanup.returncode, 0, cleanup.stderr.decode())
         self.assertFalse(self.runtime.exists())
         self.assertEqual(self.run_snapshot_helper("cleanup", str(self.runtime), broker_module.snapshot_policy_digest(), "review").returncode, 0)
+
+    def test_snapshot_bash_grants_exact_change_review_input_tree(self) -> None:
+        arguments = self.prepare_trusted_bash_transport()
+        session = self.snapshot.parent
+        review_input = session / "review-input"
+        review_input.mkdir(mode=0o700)
+        os.chmod(session, 0o700)
+        os.chmod(review_input, 0o700)
+        source = review_input / "source"
+        shutil.copytree(self.snapshot, source, copy_function=shutil.copy2)
+        self.snapshot = source
+        evidence = review_input / "change-review"
+        evidence.mkdir(mode=0o700)
+        (evidence / "manifest.txt").write_text(
+            "RHYOLITE_CHANGE_REVIEW_V1\n", encoding="utf-8"
+        )
+        for path in (source, evidence):
+            for child in path.rglob("*"):
+                os.chmod(child, 0o500 if child.is_dir() else 0o400)
+            os.chmod(path, 0o500)
+        os.chmod(review_input, 0o500)
+        arguments[2] = str(review_input)
+        completed = self.run_snapshot_helper("prepare", *arguments)
+        self.assertEqual(completed.returncode, 0, completed.stderr.decode())
+        grants = broker_module.load_snapshot_grants(
+            self.manifest, self.runtime, broker_module.snapshot_policy_digest()
+        )
+        self.assertEqual(set(grants.grants), {"snapshot"})
+        self.assertEqual(grants.grants["snapshot"].path, review_input.resolve())
+        grants.close()
+        cleanup = self.run_snapshot_helper(
+            "cleanup",
+            str(self.runtime),
+            broker_module.snapshot_policy_digest(),
+            "review",
+        )
+        self.assertEqual(cleanup.returncode, 0, cleanup.stderr.decode())
+        self.runtime.mkdir(mode=0o700)
+        self.manifest = self.runtime / "snapshot-grants.json"
+        os.chmod(review_input, 0o700)
+        extra = review_input / "unexpected"
+        extra.write_text("not approved\n", encoding="utf-8")
+        os.chmod(extra, 0o400)
+        os.chmod(review_input, 0o500)
+        rejected = self.run_snapshot_helper("prepare", *arguments)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertFalse(self.manifest.exists())
+        os.chmod(review_input, 0o700)
+        extra.unlink()
+        os.chmod(review_input, 0o500)
+        rejected = self.run_snapshot_helper(
+            "prepare", *arguments, str(self.dossier), str(self.summary)
+        )
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertFalse(self.manifest.exists())
 
     def test_snapshot_bash_rejects_arbitrary_and_private_grants(self) -> None:
         arguments = self.prepare_trusted_bash_transport(include_files=True)

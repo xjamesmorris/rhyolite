@@ -1243,6 +1243,8 @@ family. Every choice can also be given on the command line:
                                        otherwise every scan).
 --reuse-scans RUN_FOLDER               Reuse the completed scans of an
                                        earlier run of the same commit.
+--base-commit SHA                      Review the exact base..commit
+                                       proposed change.
 --commit SHA                           Review this exact commit.
 --model default                        Review model without a prompt.
 --reasoning-effort default             Review effort without a prompt.
@@ -1265,13 +1267,15 @@ scope `1`), so the only remaining step is approving the
 ```
 
 Without a terminal and without `--auto-defaults` or a scan option, the
-launcher leaves the scan questions to guided setup. `--commit` and
+launcher leaves the scan questions to guided setup. `--base-commit`,
+`--commit`, and
 `--reuse-scans` apply to exactly one repository. When you edit the security
 scans at plan approval, guided setup also asks how many must succeed. The
 direct runner accepts the same `--security-scans`, `--scan-model`,
 `--scan-concurrency`, `--scan-iterations`, `--iteration-mode`,
 `--consolidation-model`, `--min-successful-scans`, `--reuse-scans`, and
-`--commit` options and defaults to one scan plus one per `--scan-model`.
+`--base-commit` and `--commit` options and defaults to one scan plus one per
+`--scan-model`.
 `--scan-concurrency`, `--scan-iterations`, and `--iteration-mode` are not
 remembered.
 `run-parallel-reviews.sh --harness copilot --suggest-scan-models --model
@@ -1292,6 +1296,34 @@ summary begins with one triage sentence that names the strongest
 evidence-backed concern and its confidence. Triage output is advisory and
 never a verdict about a person; human review is required before sharing or
 acting on it.
+
+## Review a proposed change
+
+Use exact base and head commits to assess a patchset against the existing
+codebase:
+
+```bash
+./rhyolite \
+  --repo-path /absolute/path/to/repository \
+  --base-commit <base-sha> \
+  --commit <head-sha> \
+  --security-scans 1
+```
+
+The base must be an ancestor of the checked-out head, and the first release
+accepts only a merge-free range, scope 1, and the integrated security pass.
+The worker receives a read-only head snapshot plus a runner-generated escaped
+diff, range manifest, and base versions of changed or deleted paths. Findings
+focus on defects introduced or exposed by the patchset and the unchanged call
+paths, interfaces, trust boundaries, tests, documentation, build, migration,
+deployment, and rollback surfaces needed to assess it.
+
+Remote review uses the same exact `--base-commit` and `--commit` SHA values.
+Remote plan-only remains offline; execution verifies that both commits are
+anonymously readable and that the range is valid. Ordinary local review still
+requires complete history. Proposed-change review may use a shallow local
+source only when the complete base..head range and required objects are
+already present.
 
 ## Use the batch runner directly
 
@@ -1319,8 +1351,10 @@ generate a fresh plan with the affirmation flag and approve that plan's
 hash before execution. Execution then asks you to type `I AUTHORIZE` in
 an interactive terminal; with `--non-interactive`, without a terminal, or
 inside a Rhyolite launcher session it never asks and stops unless the
-launcher recorded that affirmation for the same path, filesystem
-identity, HEAD, and provider. Do not use this flag
+launcher recorded that affirmation for the same path, filesystem identity,
+HEAD, optional proposed-change base, and provider. Proposed-change disclosure
+includes the committed head snapshot, escaped base-to-head patch, range commit
+subjects, and base versions of changed or deleted files. Do not use this flag
 for sensitive material:
 it authorizes disclosure to the selected external provider, not an
 offline review.

@@ -372,13 +372,29 @@ rhyolite_sha256() {
 }
 
 RHYOLITE_LOCAL_CONSENT_RECORD_VERSION='rhyolite-local-provider-consent-v1'
+RHYOLITE_LOCAL_CONSENT_RECORD_VERSION_V2='rhyolite-local-provider-consent-v2'
 
 # The digest binds one terminal affirmation to the exact local source and
 # provider, so the record never stores the source path itself.
 rhyolite_local_consent_digest() {
-    printf '%s\nPath=%s\nIdentity=%s\nCommit=%s\nProvider=%s\n' \
-        "${RHYOLITE_LOCAL_CONSENT_RECORD_VERSION}" "$1" "$2" "$3" "$4" |
-        rhyolite_sha256
+    local base_commit="${5-}"
+
+    if [[ -n "${base_commit}" ]]; then
+        printf '%s\nPath=%s\nIdentity=%s\nBaseCommit=%s\nCommit=%s\nProvider=%s\n' \
+            "${RHYOLITE_LOCAL_CONSENT_RECORD_VERSION_V2}" \
+            "$1" "$2" "${base_commit}" "$3" "$4"
+    else
+        printf '%s\nPath=%s\nIdentity=%s\nCommit=%s\nProvider=%s\n' \
+            "${RHYOLITE_LOCAL_CONSENT_RECORD_VERSION}" "$1" "$2" "$3" "$4"
+    fi | rhyolite_sha256
+}
+
+rhyolite_local_consent_record_version() {
+    if [[ -n "${1-}" ]]; then
+        printf '%s' "${RHYOLITE_LOCAL_CONSENT_RECORD_VERSION_V2}"
+    else
+        printf '%s' "${RHYOLITE_LOCAL_CONSENT_RECORD_VERSION}"
+    fi
 }
 
 rhyolite_local_consent_record_path() {
@@ -390,10 +406,12 @@ rhyolite_write_local_consent_record() {
     local digest
     local record
     local temporary
+    local version
 
-    digest="$(rhyolite_local_consent_digest "$2" "$3" "$4" "$5")" ||
+    digest="$(rhyolite_local_consent_digest "$2" "$3" "$4" "$5" "${6-}")" ||
         return 1
     [[ "${digest}" =~ ^[0-9a-f]{64}$ ]] || return 1
+    version="$(rhyolite_local_consent_record_version "${6-}")"
     record="$(rhyolite_local_consent_record_path "${session_dir}")"
     temporary="${record}.tmp"
     rm -f -- "${temporary}" || return 1
@@ -401,7 +419,7 @@ rhyolite_write_local_consent_record() {
         umask 077
         set -o noclobber
         printf '%s %s\n' \
-            "${RHYOLITE_LOCAL_CONSENT_RECORD_VERSION}" "${digest}" \
+            "${version}" "${digest}" \
             > "${temporary}"
     ) || return 1
     chmod 600 -- "${temporary}" &&
@@ -417,6 +435,7 @@ rhyolite_local_consent_record_matches() {
     local digest
     local line
     local record_size
+    local version
 
     [[ "${session_dir}" == /* &&
         "${session_dir##*/}" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9]+(-[0-9]+)?$ &&
@@ -429,15 +448,16 @@ rhyolite_local_consent_record_matches() {
         "$(stat -c '%u %a' -- "${session_dir}" 2>/dev/null)" == \
             "${expected_uid} 700" ]] || return 1
     record="$(rhyolite_local_consent_record_path "${session_dir}")"
-    record_size=$((${#RHYOLITE_LOCAL_CONSENT_RECORD_VERSION} + 66))
+    version="$(rhyolite_local_consent_record_version "${6-}")"
+    record_size=$((${#version} + 66))
     [[ -f "${record}" && ! -L "${record}" &&
         "$(stat -c '%u %a %h %s' -- "${record}" 2>/dev/null)" == \
             "${expected_uid} 600 1 ${record_size}" ]] || return 1
-    digest="$(rhyolite_local_consent_digest "$2" "$3" "$4" "$5")" ||
+    digest="$(rhyolite_local_consent_digest "$2" "$3" "$4" "$5" "${6-}")" ||
         return 1
     [[ "${digest}" =~ ^[0-9a-f]{64}$ ]] || return 1
     IFS= read -r line < "${record}" || return 1
-    [[ "${line}" == "${RHYOLITE_LOCAL_CONSENT_RECORD_VERSION} ${digest}" ]]
+    [[ "${line}" == "${version} ${digest}" ]]
 }
 
 rhyolite_json_escape() {

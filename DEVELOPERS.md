@@ -199,7 +199,7 @@ Changes to these surfaces normally move together:
 - `bin/rhyolite`, `scripts/launcher-preferences.sh`, the guided setup
   instructions, and launcher smoke tests for startup preferences.
 - `skills/readonly-repository-review/review-prompt.txt`,
-  `research-prompt.txt`, `research-policy.json`,
+  `change-review-prompt.txt`, `research-prompt.txt`, `research-policy.json`,
   `research-event-integers.json`,
   `scripts/research-egress-broker.py`,
   `scripts/launch-research-egress-broker.sh`,

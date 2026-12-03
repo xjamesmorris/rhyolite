@@ -15,6 +15,7 @@ BASH_CONSOLIDATION_FIXTURE="${ROOT}/tests/fixtures/bash-consolidation.sh"
 HARNESS_COMMON="${PLUGIN_ROOT}/lib/harness/common.sh"
 COPILOT_HARNESS="${PLUGIN_ROOT}/lib/harness/copilot.sh"
 PROMPT="${SKILL_ROOT}/review-prompt.txt"
+CHANGE_REVIEW_PROMPT="${SKILL_ROOT}/change-review-prompt.txt"
 RESEARCH_PROMPT="${SKILL_ROOT}/research-prompt.txt"
 RESEARCH_POLICY="${SKILL_ROOT}/research-policy.json"
 RESEARCH_EVENT_INTEGER_CONTRACT="${SKILL_ROOT}/research-event-integers.json"
@@ -180,6 +181,7 @@ required_files=(
     "${SKILL}"
     "${SOURCE_ASSESSMENT_SKILL}"
     "${PROMPT}"
+    "${CHANGE_REVIEW_PROMPT}"
     "${RESEARCH_PROMPT}"
     "${RESEARCH_POLICY}"
     "${RESEARCH_EVENT_INTEGER_CONTRACT}"
@@ -2186,6 +2188,28 @@ for placeholder in "${placeholders[@]}"; do
     grep -Fq -- "${placeholder}" "${PROMPT}" ||
         fail "Prompt placeholder is missing: ${placeholder}"
 done
+change_review_placeholders=(
+    '{{BASE_COMMIT}}'
+    '{{HEAD_COMMIT}}'
+    '{{SOURCE_PATH}}'
+    '{{CHANGE_EVIDENCE_PATH}}'
+    '{{CHANGE_TRANSPORT_INSTRUCTIONS}}'
+)
+for placeholder in "${change_review_placeholders[@]}"; do
+    grep -Fq -- "${placeholder}" "${CHANGE_REVIEW_PROMPT}" ||
+        fail "Change-review prompt placeholder is missing: ${placeholder}"
+done
+grep -Fq 'RHYOLITE_CHANGE_REVIEW_V1' "${CHANGE_REVIEW_PROMPT}" &&
+    grep -Fq 'replaces the whole-snapshot coverage sentence' \
+        "${CHANGE_REVIEW_PROMPT}" &&
+    grep -Fq 'base:<path>:line' "${CHANGE_REVIEW_PROMPT}" ||
+    fail 'Change-review prompt lost its mode, precedence, or base citation contract.'
+grep -Fq 'change-preface.txt' "${RUNNER}" &&
+    grep -Fq 'if ! change_access_instructions="$(' "${RUNNER}" &&
+    grep -Fq 'change_review_transport_instructions' "${RUNNER}" &&
+    grep -Fq 'pending_preface="${change_preface_file}"' "${RUNNER}" &&
+    ! grep -Fq 'cat >> "${change_preface_file}"' "${RUNNER}" ||
+    fail 'Change-review report recovery does not keep its persistent and one-time prefaces separate.'
 research_placeholders=(
     '{{REPOSITORY_URL}}'
     '{{REPOSITORY_PATH}}'
@@ -4043,6 +4067,7 @@ launcher_version="$("${launcher_link}" --version)"
     "${launcher_help}" == *'[--] [URL...] [initial review request...]'* &&
     "${launcher_help}" == *'--repo URL          Add a public HTTPS Git repository to review.'* &&
     "${launcher_help}" == *'--repo-path PATH'* &&
+    "${launcher_help}" == *'--base-commit SHA'* &&
     "${launcher_help}" == *'--yolo'* &&
     "${launcher_help}" == *'gpt-5.6-sol'* &&
     "${launcher_help}" == *'claude-opus-5.5'* &&
@@ -4436,6 +4461,29 @@ assert_launcher_sources \
     --repo https://example.com/owner/multi-one.git \
     -- \
     'Review (https://example.com/owner/multi-one) and https://example.com/owner/multi-two, then compare.'
+assert_launcher_sources \
+    launcher-proposed-change \
+    'https://example.com/owner/change-review' \
+    '' \
+    --repo https://example.com/owner/change-review \
+    --base-commit 1111111111111111111111111111111111111111 \
+    --commit 2222222222222222222222222222222222222222
+node - "${launcher_stub_log}" <<'JS'
+const fs = require("fs");
+const fields = fs.readFileSync(process.argv[2], "utf8").split("\0");
+if (fields.at(-1) === "") fields.pop();
+const args = fields.slice(fields.indexOf("ARGS") + 1);
+const prompt = args[args.indexOf("-i") + 1];
+for (const line of [
+  "BaseCommit=1111111111111111111111111111111111111111",
+  "Commit=2222222222222222222222222222222222222222",
+  "SecurityScans=1",
+]) {
+  if (!prompt.split("\n").includes(line)) {
+    throw new Error(`proposed-change launcher setup lost ${line}`);
+  }
+}
+JS
 
 rm -f -- "${launcher_stub_log}"
 launcher_invalid_request_url_stderr="${fixture_dir}/launcher-invalid-request-url.stderr"
@@ -4510,7 +4558,7 @@ for plan_flag in \
     --output-root --scope --provenance-lookback-months --research-cookies \
     --remember-preferences --allow-unlisted-model --no-open-html \
     --security-scans --scan-model --consolidation-model \
-    --min-successful-scans --commit --reuse-scans \
+    --min-successful-scans --base-commit --commit --reuse-scans \
     --plan-only --non-interactive --expected-plan-hash; do
     plan_flag_pattern="(^|[^-[:alnum:]])${plan_flag}([^-[:alnum:]]|\$)"
     grep -Eq -- "${plan_flag_pattern}" <<< "${runner_help}" ||
@@ -6447,6 +6495,82 @@ plan_scope_three_lookback=9
 [[ ! -e "${plan_scope_three_workspace}" && ! -e "${plan_scope_three_output}" ]] ||
     fail 'Bash scope 3 plan-only created workspace or output roots.'
 
+plan_change_workspace="${fixture_dir}/plan workspace change"
+plan_change_output="${fixture_dir}/plan output change"
+plan_change_json="${fixture_dir}/plan-change.json"
+plan_change_other_json="${fixture_dir}/plan-change-other.json"
+plan_change_base='1111111111111111111111111111111111111111'
+plan_change_other_base='3333333333333333333333333333333333333333'
+plan_change_head='2222222222222222222222222222222222222222'
+"${RUNNER}" \
+    --repo https://github.com/octocat/Hello-World \
+    --base-commit "${plan_change_base}" \
+    --commit "${plan_change_head}" \
+    --scope 1 \
+    --security-scans 1 \
+    --workspace-root "${plan_change_workspace}" \
+    --output-root "${plan_change_output}" \
+    --non-interactive \
+    --plan-only > "${plan_change_json}"
+"${RUNNER}" \
+    --repo https://github.com/octocat/Hello-World \
+    --base-commit "${plan_change_other_base}" \
+    --commit "${plan_change_head}" \
+    --scope 1 \
+    --security-scans 1 \
+    --workspace-root "${plan_change_workspace}" \
+    --output-root "${plan_change_output}" \
+    --non-interactive \
+    --plan-only > "${plan_change_other_json}"
+[[ ! -e "${plan_change_workspace}" && ! -e "${plan_change_output}" ]] ||
+    fail 'Remote proposed-change plan-only created workspace or output roots.'
+node - \
+    "${plan_change_json}" \
+    "${plan_change_other_json}" \
+    "${plan_change_base}" \
+    "${plan_change_other_base}" \
+    "${plan_change_head}" <<'JS'
+const fs = require("fs");
+const [firstPath, secondPath, firstBase, secondBase, head] =
+  process.argv.slice(2);
+const first = JSON.parse(fs.readFileSync(firstPath, "utf8"));
+const second = JSON.parse(fs.readFileSync(secondPath, "utf8"));
+for (const [plan, base] of [[first, firstBase], [second, secondBase]]) {
+  const change = plan.ChangeReview;
+  if (plan.SchemaVersion !== 7 || plan.Scope?.Number !== 1 ||
+      plan.SecurityScans?.Count !== 1 ||
+      plan.Sources?.[0]?.RequestedCommit !== head ||
+      change?.Protocol !== "RHYOLITE_CHANGE_REVIEW_V1" ||
+      change?.BaseCommit !== base || change?.HeadCommit !== head ||
+      change?.Range !== "base..head" ||
+      change?.MergeCommits !== "rejected" ||
+      change?.PlannedMetrics !== null ||
+      change?.LocalSource !== null) {
+    throw new Error("remote proposed-change plan is invalid");
+  }
+}
+if (first.ApprovalHash === second.ApprovalHash) {
+  throw new Error("changing the proposed-change base did not change approval");
+}
+JS
+for invalid_change_args in \
+    "--base-commit ${plan_change_base}" \
+    "--base-commit ${plan_change_head} --commit ${plan_change_head}" \
+    "--base-commit ${plan_change_base} --commit ${plan_change_head} --scope 2" \
+    "--base-commit ${plan_change_base} --commit ${plan_change_head} --security-scans 2"; do
+    read -r -a invalid_change_array <<< "${invalid_change_args}"
+    if "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World \
+        "${invalid_change_array[@]}" \
+        --workspace-root "${plan_change_workspace}" \
+        --output-root "${plan_change_output}" \
+        --non-interactive --plan-only >/dev/null 2>&1; then
+        fail "Runner accepted invalid proposed-change arguments: ${invalid_change_args}"
+    fi
+done
+[[ ! -e "${plan_change_workspace}" && ! -e "${plan_change_output}" ]] ||
+    fail 'Invalid proposed-change planning created workspace or output roots.'
+
 date_mock_bin="${fixture_dir}/date-mock-bin"
 mkdir -p -- "${date_mock_bin}"
 cat > "${date_mock_bin}/date" <<EOF
@@ -7528,7 +7652,7 @@ for argument in "$@"; do
             command_name='version'
             break
             ;;
-        version|ls-remote|init|clone|cat-file|fetch|checkout|rev-parse|config|ls-files|ls-tree|for-each-ref|log|status|diff|archive)
+        version|ls-remote|init|clone|cat-file|fetch|checkout|rev-parse|merge-base|rev-list|config|ls-files|ls-tree|for-each-ref|log|status|diff|archive)
             command_name="${argument}"
             break
             ;;
@@ -7595,14 +7719,45 @@ case "${command_name}" in
                 >&2
             exit 88
         fi
+        if [[ "${working_directory}" == *-preflight ]]; then
+            printf '%s\n' "${@: -1}" > "${working_directory}/.mock-fetch-head"
+        fi
         ;;
     cat-file)
         if [[ "${MOCK_REQUIRE_POST_CLONE_FETCH-}" == 1 &&
             "${working_directory}" == *-readonly ]]; then
             exit 89
         fi
+        if [[ " $* " == *" -s "* ]]; then
+            printf '%s\n' '17'
+        elif [[ " $* " == *" blob "* ]]; then
+            printf '%s\n' '# mock base repository'
+        fi
         ;;
-    checkout|diff)
+    checkout|merge-base)
+        ;;
+    rev-list)
+        if [[ " $* " == *" --count "* ]]; then
+            printf '%s\n' '1'
+        fi
+        ;;
+    diff)
+        if [[ " $* " == *" --name-status "* &&
+            " $* " == *" -z "* ]]; then
+            printf 'M\0README.md\0'
+        elif [[ " $* " == *" --name-status "* ]]; then
+            printf 'M\tREADME.md\n'
+        else
+            cat <<'EOF'
+diff --git a/README.md b/README.md
+index 1111111111111111111111111111111111111111..2222222222222222222222222222222222222222 100644
+--- a/README.md
++++ b/README.md
+@@ -1 +1,2 @@
+ # mock repository
++proposed remote line
+EOF
+        fi
         ;;
     status)
         if [[ "${MOCK_BLOCK_GIT_STATUS_AFTER_REPAIR-}" == "1" &&
@@ -7663,8 +7818,12 @@ case "${command_name}" in
             printf '%s\n' "${MOCK_LOCAL_REPO}"
         elif [[ "${working_directory}" == *-preflight &&
             " $* " == *" FETCH_HEAD^{commit} "* ]]; then
-            printf '%s\n' \
-                '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d'
+            if [[ -f "${working_directory}/.mock-fetch-head" ]]; then
+                cat -- "${working_directory}/.mock-fetch-head"
+            else
+                printf '%s\n' \
+                    '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d'
+            fi
         elif [[ "${working_directory}" == "${MOCK_LOCAL_REPO-}" &&
             " $* " == *" HEAD "* ]]; then
             printf '%s\n' \
@@ -7682,7 +7841,12 @@ case "${command_name}" in
         printf '%s\n' 'README.md'
         ;;
     ls-tree)
-        printf '%s\n' 'README.md'
+        if [[ " $* " == *" --format=%(objectmode) %(objecttype) %(objectname) "* ]]; then
+            printf '%s\n' \
+                '100644 blob 1111111111111111111111111111111111111111'
+        else
+            printf '%s\n' 'README.md'
+        fi
         ;;
     for-each-ref)
         printf '%s\t%s\n' \
@@ -7690,6 +7854,11 @@ case "${command_name}" in
             'Object ID (attacker-controlled evidence): 7fd1a60b01f91b314f59955a4e4d4e80d8edf11d'
         ;;
     log)
+        if [[ " $* " == *" --reverse "* ]]; then
+            printf '%s\n' \
+                '7fd1a60b01f91b314f59955a4e4d4e80d8edf11d Proposed remote change'
+            exit 0
+        fi
         [[ " $* " == *" -n 100 "* ]] || exit 101
         [[ " $* " == *"%cn"* ]] || exit 102
         [[ " $* " == *"%(trailers:key=Co-authored-by"* ]] || exit 103
@@ -7771,6 +7940,9 @@ MOCK_GIT
 cat > "${mock_bin}/python3" <<'MOCK_PYTHON'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1-}" == "-I" ]]; then
+    exec /usr/bin/python3 "$@"
+fi
 if [[ "${1-}" == "-c" ]] &&
     {
         [[ "${2-}" == *'Invalid trusted report-repair state'* ]] ||
@@ -8312,8 +8484,11 @@ if (
     raise SystemExit("invalid expected confidence-edit descriptor")
 PY
 else
-    [[ -d "${working_directory}/source" &&
-        ! -e "${working_directory}/.git" ]] || exit 79
+    {
+        [[ -d "${working_directory}/source" ]] ||
+            [[ -d "${working_directory}/review-input/source" ]]
+    } &&
+        [[ ! -e "${working_directory}/.git" ]] || exit 79
 fi
 
 if [[ "${MOCK_COPILOT_BLOCK-}" == "1" ]] ||
@@ -14109,6 +14284,95 @@ grep -Fq \
 [[ ! -e "${mock_local_output}" && ! -e "${mock_local_workspace}" ]] ||
     fail 'Mock Bash local review created output or workspace roots.'
 
+remote_change_base='6fd1a60b01f91b314f59955a4e4d4e80d8edf11d'
+remote_change_head='7fd1a60b01f91b314f59955a4e4d4e80d8edf11d'
+remote_change_workspace="${fixture_dir}/remote-change-workspace"
+remote_change_output="${fixture_dir}/remote-change-output"
+remote_change_plan="${fixture_dir}/remote-change-plan.json"
+remote_change_stdout="${fixture_dir}/remote-change.stdout"
+remote_change_stderr="${fixture_dir}/remote-change.stderr"
+: > "${mock_log}"
+: > "${mock_git_log}"
+if ! PATH="${mock_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World \
+        --base-commit "${remote_change_base}" \
+        --commit "${remote_change_head}" \
+        --scope 1 --security-scans 1 \
+        --workspace-root "${remote_change_workspace}" \
+        --output-root "${remote_change_output}" \
+        --non-interactive --no-open-html --plan-only \
+        > "${remote_change_plan}"; then
+    fail 'Remote proposed-change plan failed.'
+fi
+remote_change_hash="$(
+    node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).ApprovalHash' \
+        "${remote_change_plan}"
+)"
+if ! MOCK_LOG="${mock_log}" \
+    MOCK_GIT_LOG="${mock_git_log}" \
+    MOCK_EXPECT_USER='keychain-user' \
+    MOCK_EXPECT_PLAINTEXT=0 \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${runtime_tmp}" \
+    PATH="${mock_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World \
+        --base-commit "${remote_change_base}" \
+        --commit "${remote_change_head}" \
+        --scope 1 --security-scans 1 \
+        --workspace-root "${remote_change_workspace}" \
+        --output-root "${remote_change_output}" \
+        --non-interactive --no-open-html \
+        --expected-plan-hash "${remote_change_hash}" \
+        > "${remote_change_stdout}" 2> "${remote_change_stderr}"; then
+    cat -- "${remote_change_stdout}" "${remote_change_stderr}" >&2
+    fail 'Remote proposed-change execution failed.'
+fi
+remote_change_run="$(
+    find "${remote_change_output}" -mindepth 1 -maxdepth 1 -type d |
+        head -n 1
+)"
+remote_change_result="${remote_change_run}/github--octocat--hello-world"
+node - \
+    "${remote_change_run}" \
+    "${remote_change_result}" \
+    "${remote_change_base}" \
+    "${remote_change_head}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const [run, result, base, head] = process.argv.slice(2);
+const plan = JSON.parse(fs.readFileSync(path.join(run, "review-plan.json"), "utf8"));
+const state = JSON.parse(fs.readFileSync(path.join(result, "state.json"), "utf8"));
+const change = state.ChangeReview;
+if (plan.SchemaVersion !== 7 || state.SchemaVersion !== 8 ||
+    state.Status !== "Completed" || change?.Status !== "Prepared" ||
+    change?.BaseCommit !== base || change?.HeadCommit !== head ||
+    change?.CommitCount !== 1 || change?.ChangedPathCount !== 1 ||
+    change?.BaseFileCount !== 1 ||
+    !fs.readFileSync(change.Patch, "utf8").includes("+proposed remote line") ||
+    fs.readFileSync(path.join(change.BaseFiles, "README.md"), "utf8") !==
+      "# mock base repository\n" ||
+    !fs.readFileSync(path.join(result, "request.txt"), "utf8")
+      .includes("RHYOLITE_CHANGE_REVIEW_V1")) {
+  throw new Error("remote proposed-change artifacts are invalid");
+}
+JS
+grep -Fq "${remote_change_head}" "${mock_git_log}" &&
+    grep -Fq "${remote_change_base}" "${mock_git_log}" ||
+    fail 'Remote proposed-change preflight did not verify both exact commits.'
+remote_change_diff_count="$(
+    grep '^clone-operation diff ' "${mock_git_log}" |
+        grep -Ec -- ' --binary | --name-status '
+)"
+((remote_change_diff_count > 0)) &&
+    ! grep '^clone-operation diff ' "${mock_git_log}" |
+        grep -E -- ' --binary | --name-status ' |
+        grep -Fv -- \
+            '--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904' \
+        >/dev/null ||
+    fail 'Remote proposed-change evidence diff lost empty-tree attribute neutralization.'
+
 local_source="${fixture_dir}/local source with spaces"
 local_test_bin="${fixture_dir}/local-test-bin"
 local_test_log="${fixture_dir}/local-test-copilot.log"
@@ -14397,6 +14661,320 @@ if rhyolite_read_preference \
     "${local_preference_home}"; then
     fail 'Local preference was reused for a remote URL.'
 fi
+
+local_change_origin="${fixture_dir}/local-change-origin"
+local_change_source="${fixture_dir}/local change source"
+local_change_workspace="${fixture_dir}/local-change-workspace"
+local_change_output="${fixture_dir}/local-change-output"
+local_change_log="${fixture_dir}/local-change-copilot.log"
+local_change_plan="${fixture_dir}/local-change-plan.json"
+git init -q "${local_change_origin}"
+printf 'base line\n' > "${local_change_origin}/README.md"
+mkdir -p -- "${local_change_origin}/:"
+printf 'odd base\n' > "${local_change_origin}/:/odd.txt"
+printf 'README.md -diff\n' > "${local_change_origin}/.gitattributes"
+git -C "${local_change_origin}" add README.md .gitattributes
+git -C "${local_change_origin}" --literal-pathspecs add -- ':/odd.txt'
+git -C "${local_change_origin}" \
+    -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+    commit -qm 'Change-review base'
+local_change_base="$(git -C "${local_change_origin}" rev-parse HEAD)"
+printf 'base line\nproposed line\n' > "${local_change_origin}/README.md"
+printf 'odd head\n' > "${local_change_origin}/:/odd.txt"
+git -C "${local_change_origin}" add README.md
+git -C "${local_change_origin}" --literal-pathspecs add -- ':/odd.txt'
+git -C "${local_change_origin}" \
+    -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+    commit -qm 'Proposed change'
+local_change_head="$(git -C "${local_change_origin}" rev-parse HEAD)"
+git -C "${local_change_origin}" \
+    --attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 \
+    diff --no-ext-diff --no-textconv \
+    "${local_change_base}" "${local_change_head}" -- README.md |
+    grep -Fq '+proposed line' ||
+    fail 'Empty-tree attributes did not expose a working-tree -diff change.'
+git -C "${local_change_origin}" \
+    diff --no-ext-diff --no-textconv \
+    "${local_change_base}" "${local_change_head}" -- README.md |
+    grep -Fq 'Binary files' ||
+    fail 'The attribute-neutralization fixture does not hide the change without the override.'
+git clone -q --depth=2 "file://${local_change_origin}" "${local_change_source}"
+printf 'dirty worktree line\n' >> "${local_change_source}/README.md"
+printf 'untracked change-review file\n' > "${local_change_source}/untracked.txt"
+local_change_args=(
+    --repo-path "${local_change_source}"
+    --base-commit "${local_change_base}"
+    --commit "${local_change_head}"
+    --scope 1
+    --security-scans 1
+    --model gpt-5.6-sol
+    --reasoning-effort max
+    --context long_context
+    --workspace-root "${local_change_workspace}"
+    --output-root "${local_change_output}"
+    --non-interactive
+    --no-open-html
+)
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" \
+        --scope 1 \
+        --security-scans 1 \
+        --workspace-root "${fixture_dir}/local-change-ordinary-workspace" \
+        --output-root "${fixture_dir}/local-change-ordinary-output" \
+        --non-interactive --plan-only > /dev/null \
+        2> "${fixture_dir}/local-change-ordinary.stderr"; then
+    fail 'Ordinary local review accepted a shallow repository.'
+fi
+grep -Fq 'Local whole-repository review requires complete Git history' \
+    "${fixture_dir}/local-change-ordinary.stderr" ||
+    fail 'Ordinary shallow local rejection lost its explicit diagnostic.'
+
+local_change_invalid="${fixture_dir}/local-change-invalid"
+git init -q -b main "${local_change_invalid}"
+printf 'base\n' > "${local_change_invalid}/README.md"
+git -C "${local_change_invalid}" add README.md
+git -C "${local_change_invalid}" \
+    -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+    commit -qm 'Invalid-range base'
+local_change_invalid_base="$(
+    git -C "${local_change_invalid}" rev-parse HEAD
+)"
+git -C "${local_change_invalid}" switch -qc side
+printf 'side\n' > "${local_change_invalid}/side.txt"
+git -C "${local_change_invalid}" add side.txt
+git -C "${local_change_invalid}" \
+    -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+    commit -qm 'Unrelated side'
+local_change_unrelated="$(
+    git -C "${local_change_invalid}" rev-parse HEAD
+)"
+git -C "${local_change_invalid}" switch -q main
+printf 'head\n' >> "${local_change_invalid}/README.md"
+git -C "${local_change_invalid}" add README.md
+git -C "${local_change_invalid}" \
+    -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+    commit -qm 'Invalid-range head'
+local_change_invalid_head="$(
+    git -C "${local_change_invalid}" rev-parse HEAD
+)"
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_invalid}" \
+        --base-commit "${local_change_unrelated}" \
+        --commit "${local_change_invalid_head}" \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        > /dev/null 2> "${fixture_dir}/local-change-unrelated.stderr"; then
+    fail 'Local proposed-change planning accepted a non-ancestor base.'
+fi
+grep -Fq 'Local --base-commit must be an ancestor of --commit' \
+    "${fixture_dir}/local-change-unrelated.stderr" ||
+    fail 'Non-ancestor proposed-change rejection lost its diagnostic.'
+git -C "${local_change_invalid}" \
+    -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+    merge -q --no-ff side -m 'Merge side'
+local_change_merge_head="$(
+    git -C "${local_change_invalid}" rev-parse HEAD
+)"
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_invalid}" \
+        --base-commit "${local_change_invalid_base}" \
+        --commit "${local_change_merge_head}" \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        > /dev/null 2> "${fixture_dir}/local-change-merge.stderr"; then
+    fail 'Local proposed-change planning accepted a merge commit.'
+fi
+grep -Fq 'Local change review currently requires a merge-free base..head range' \
+    "${fixture_dir}/local-change-merge.stderr" ||
+    fail 'Merge-containing proposed-change rejection lost its diagnostic.'
+
+mkdir -p -- "${local_change_source}/.git/fixture/build"
+ln -s -- "${local_change_source}" \
+    "${local_change_source}/.git/fixture/build/source"
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_args[@]}" \
+        --plan-only > /dev/null \
+        2> "${fixture_dir}/local-change-special.stderr"; then
+    fail 'Proposed-change planning accepted a symbolic link in local Git metadata.'
+fi
+grep -Fq 'fixture/build/source' \
+    "${fixture_dir}/local-change-special.stderr" ||
+    fail 'Local Git metadata rejection did not name the offending special path.'
+rm -f -- "${local_change_source}/.git/fixture/build/source"
+if ! COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_args[@]}" \
+        --plan-only > "${local_change_plan}"; then
+    fail 'Shallow local proposed-change source could not be planned.'
+fi
+local_change_provider="$(
+    node -e '
+      const p = JSON.parse(require("fs").readFileSync(process.argv[1]));
+      const change = p.ChangeReview;
+      if (p.SchemaVersion !== 7 || p.Sources[0]?.Kind !== "LocalPath" ||
+          p.Sources[0]?.RequestedCommit !== process.argv[3] ||
+          change?.Protocol !== "RHYOLITE_CHANGE_REVIEW_V1" ||
+          change?.BaseCommit !== process.argv[2] ||
+          change?.HeadCommit !== process.argv[3] ||
+          change?.Range !== "base..head" ||
+          change?.BaseMustBeAncestor !== true ||
+          change?.LocalSource?.Shallow !== true ||
+          !/^[0-9a-f]{64}$/.test(change?.LocalSource?.ShallowBoundarySha256) ||
+          change?.PlannedMetrics?.CommitCount !== 1 ||
+          change?.PlannedMetrics?.ChangedPathCount !== 2 ||
+          change?.PlannedMetrics?.Additions !== 2 ||
+          change?.PlannedMetrics?.Deletions !== 1 ||
+          change?.PlannedMetrics?.BaseFileBytes !== 19 ||
+          p.Scope?.Number !== 1 || p.SecurityScans?.Count !== 1 ||
+          p.LocalDisclosure?.Scope !==
+            "committed head snapshot, escaped base-to-head patch, range commit subjects, and base versions of changed or deleted files only") {
+        throw new Error("local proposed-change plan is invalid");
+      }
+      process.stdout.write(p.Provider.Id + "@" + p.Provider.Host);
+    ' "${local_change_plan}" "${local_change_base}" "${local_change_head}"
+)" || fail 'Local proposed-change plan lost its range or shallow binding.'
+if ! COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --plan-only > "${local_change_plan}"; then
+    fail 'Affirmed local proposed-change plan failed.'
+fi
+local_change_hash="$(
+    node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).ApprovalHash' \
+        "${local_change_plan}"
+)"
+local_change_identity="$(
+    node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).Sources[0].LocalIdentity' \
+        "${local_change_plan}"
+)"
+local_change_state="${fixture_dir}/local change consent state"
+local_change_session="${local_change_state}/rhyolite/launcher/sessions/20261202T000000Z-5252"
+(umask 077 && mkdir -p -- "${local_change_session}")
+XDG_STATE_HOME="${local_change_state}" \
+    rhyolite_write_local_consent_record \
+        "${local_change_session}" \
+        "${local_change_source}" \
+        "${local_change_identity}" \
+        "${local_change_head}" \
+        "${local_change_provider}" ||
+    fail 'Could not write the ordinary local disclosure record.'
+if XDG_STATE_HOME="${local_change_state}" \
+    rhyolite_local_consent_record_matches \
+        "${local_change_session}" \
+        "${local_change_source}" \
+        "${local_change_identity}" \
+        "${local_change_head}" \
+        "${local_change_provider}" \
+        "${local_change_base}"; then
+    fail 'An ordinary local disclosure record authorized proposed-change evidence.'
+fi
+XDG_STATE_HOME="${local_change_state}" \
+    rhyolite_write_local_consent_record \
+        "${local_change_session}" \
+        "${local_change_source}" \
+        "${local_change_identity}" \
+        "${local_change_head}" \
+        "${local_change_provider}" \
+        "${local_change_base}" ||
+    fail 'Could not write the proposed-change local disclosure record.'
+if XDG_STATE_HOME="${local_change_state}" \
+    rhyolite_local_consent_record_matches \
+        "${local_change_session}" \
+        "${local_change_source}" \
+        "${local_change_identity}" \
+        "${local_change_head}" \
+        "${local_change_provider}"; then
+    fail 'A proposed-change local disclosure record authorized ordinary review.'
+fi
+if ! MOCK_LOG="${local_change_log}" \
+    MOCK_EXPECT_USER='keychain-user' \
+    MOCK_EXPECT_PLAINTEXT=0 \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${runtime_tmp}" \
+    XDG_STATE_HOME="${local_change_state}" \
+    RHYOLITE_LAUNCHER_SESSION_DIR="${local_change_session}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --expected-plan-hash "${local_change_hash}" \
+        > "${fixture_dir}/local-change.stdout" \
+        2> "${fixture_dir}/local-change.stderr"; then
+    sed -n '1,140p' \
+        "${fixture_dir}/local-change.stdout" \
+        "${fixture_dir}/local-change.stderr" >&2
+    fail 'Mock provider-backed local proposed-change review failed.'
+fi
+local_change_run="$(
+    find "${local_change_output}" -mindepth 1 -maxdepth 1 -type d |
+        head -n 1
+)"
+local_change_result="$(
+    find "${local_change_run}" -mindepth 1 -maxdepth 1 -type d |
+        head -n 1
+)"
+node - \
+    "${local_change_run}" \
+    "${local_change_result}" \
+    "${local_change_base}" \
+    "${local_change_head}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const [run, result, base, head] = process.argv.slice(2);
+const plan = JSON.parse(fs.readFileSync(path.join(run, "review-plan.json"), "utf8"));
+const state = JSON.parse(fs.readFileSync(path.join(result, "state.json"), "utf8"));
+const runState = JSON.parse(fs.readFileSync(path.join(run, "state.json"), "utf8"));
+const change = state.ChangeReview;
+if (plan.SchemaVersion !== 7 || state.SchemaVersion !== 8 ||
+    runState.SchemaVersion !== 8 || state.Status !== "Completed" ||
+    change?.Status !== "Prepared" || change?.BaseCommit !== base ||
+    change?.HeadCommit !== head || change?.CommitCount !== 1 ||
+    change?.ChangedPathCount !== 2 || change?.BaseFileCount !== 2 ||
+    !/^[0-9a-f]{64}$/.test(change?.PatchSha256) ||
+    runState.ChangeReview?.BaseCommit !== base ||
+    runState.Repositories[0]?.ChangeReview?.PatchSha256 !==
+      change.PatchSha256) {
+  throw new Error("saved proposed-change state is invalid");
+}
+for (const evidence of [
+  change.EvidenceRoot,
+  change.Manifest,
+  change.Patch,
+  change.BaseFiles,
+]) {
+  if (!evidence || !fs.existsSync(evidence)) {
+    throw new Error(`missing change evidence: ${evidence}`);
+  }
+  if ((fs.statSync(evidence).mode & 0o222) !== 0) {
+    throw new Error(`writable change evidence: ${evidence}`);
+  }
+}
+if (fs.readFileSync(path.join(state.Paths.ReadOnlyCheckout, "README.md"), "utf8") !==
+      "base line\nproposed line\n" ||
+    fs.existsSync(path.join(state.Paths.ReadOnlyCheckout, "untracked.txt")) ||
+    fs.readFileSync(path.join(change.BaseFiles, "README.md"), "utf8") !==
+      "base line\n" ||
+    fs.readFileSync(path.join(change.BaseFiles, ":", "odd.txt"), "utf8") !==
+      "odd base\n" ||
+    !fs.readFileSync(change.Manifest, "utf8").startsWith(
+      "RHYOLITE_CHANGE_REVIEW_V1\n") ||
+    !fs.readFileSync(change.Patch, "utf8").includes("+proposed line")) {
+  throw new Error("proposed-change evidence does not match committed base and head");
+}
+const request = fs.readFileSync(path.join(result, "request.txt"), "utf8");
+if (!request.includes("RHYOLITE_CHANGE_REVIEW_V1") ||
+    !request.includes(`Base commit: ${base}`) ||
+    !request.includes(`Head commit: ${head}`) ||
+    request.includes("dirty worktree line") ||
+    request.includes("untracked change-review file")) {
+  throw new Error("proposed-change request lost its range or included dirty content");
+}
+JS
 
 local_bare="${fixture_dir}/local-bare.git"
 git clone -q --bare --no-hardlinks -- "${local_source}" "${local_bare}"
@@ -14836,8 +15414,11 @@ if MOCK_PREFLIGHT_FAIL=1 \
 fi
 [[ ! -s "${mock_log}" ]] ||
     fail 'Mock preflight access failure unexpectedly started a worker.'
-grep -Fq 'ls-remote ' "${mock_git_log}" ||
+if ! grep -Fq 'ls-remote ' "${mock_git_log}"; then
+    sed -n '1,120p' \
+        "${preflight_fail_stdout}" "${preflight_fail_stderr}" >&2
     fail 'Mock preflight access failure did not invoke anonymous ls-remote.'
+fi
 ! grep -Fq 'clone ' "${mock_git_log}" ||
     fail 'Mock preflight access failure unexpectedly started a clone.'
 grep -Fq 'RHYOLITE ERROR' "${preflight_fail_stdout}" &&

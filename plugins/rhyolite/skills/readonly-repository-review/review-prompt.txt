@@ -276,7 +276,9 @@ Before returning a specialist handoff, or before integrating the dedicated
 security pass when no specialist exists, compare the complete candidate
 security-pass output against every item below:
 1. Scope: analyze only the exact read-only snapshot and commit named by the
-   parent request, and return only the security pass requested by the parent.
+   parent request, plus the exact trusted-wrapper base and change-evidence
+   paths when the request contains `RHYOLITE_CHANGE_REVIEW_V1`, and return
+   only the security pass requested by the parent.
 2. Evidence: every included finding is high-confidence and
    security-significant, cites exact `path:line` support, and states the source
    behavior that creates the issue.

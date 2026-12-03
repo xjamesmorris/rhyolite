@@ -161,6 +161,15 @@ checks applied at install; time-of-check to time-of-use gaps; error paths
 that leave privileged state behind; and parser behavior on malformed,
 truncated, and oversized input.
 
+When the trusted parent request contains the exact
+`RHYOLITE_CHANGE_REVIEW_V1` marker, it selects the separate proposed-change
+mode. In that mode, follow the marker's exact base, head, evidence, and
+patchset scope: inspect every changed security-relevant file and every
+affected trust boundary, privilege transition, externally reachable entry
+point, and untrusted-input path needed to assess the change, but do not turn
+the task into an unrelated whole-repository inventory. Keep the same
+security evidence standard and defect checklist.
+
 Apply the complete SECURITY PASS RETURN SELF-CHECK block below to that
 dedicated pass before integrating any result into the report.
 
@@ -169,7 +178,9 @@ Before returning a specialist handoff, or before integrating the dedicated
 security pass when no specialist exists, compare the complete candidate
 security-pass output against every item below:
 1. Scope: analyze only the exact read-only snapshot and commit named by the
-   parent request, and return only the security pass requested by the parent.
+   parent request, plus the exact trusted-wrapper base and change-evidence
+   paths when the request contains `RHYOLITE_CHANGE_REVIEW_V1`, and return
+   only the security pass requested by the parent.
 2. Evidence: every included finding is high-confidence and
    security-significant, cites exact `path:line` support, and states the source
    behavior that creates the issue.

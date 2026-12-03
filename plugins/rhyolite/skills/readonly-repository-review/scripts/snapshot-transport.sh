@@ -106,6 +106,7 @@ snapshot_transport_prepare() {
     local destination_name="$1" runtime_root="$2" phase="$3" snapshot="$4"
     local policy_digest="$5" workspace_root="$6" output_root="$7" harness_home="$8"
     local dossier="${9-}" summary="${10-}" grant_path grant_id size digest mode excluded index
+    local snapshot_kind
     local manifest="${runtime_root}/snapshot-grants.json"
     local -a grants=() ids=()
     [[ "${destination_name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ &&
@@ -124,11 +125,35 @@ snapshot_transport_prepare() {
             return 1
         fi
     done
-    local session_directory="${snapshot%/source}"
-    [[ "${snapshot##*/}" == source &&
-        "${session_directory%/*}" == "${workspace_root}" &&
+    local session_directory
+    case "${snapshot##*/}" in
+        source)
+            snapshot_kind=source
+            session_directory="${snapshot%/source}"
+            ;;
+        review-input)
+            snapshot_kind=change-review
+            session_directory="${snapshot%/review-input}"
+            [[ "${phase}" == review &&
+                -d "${snapshot}/source" &&
+                -d "${snapshot}/change-review" &&
+                ! -L "${snapshot}/source" &&
+                ! -L "${snapshot}/change-review" &&
+                "$(find -P "${snapshot}" -mindepth 1 -maxdepth 1 \
+                    -printf '%f\n' | LC_ALL=C sort)" == \
+                    $'change-review\nsource' ]] || {
+                snapshot_transport_error 'Change-review snapshot grants require the runner-created source and evidence directories.'
+                return 1
+            }
+            ;;
+        *)
+            snapshot_transport_error 'Snapshot grants must name one runner-created source or change-review input directory.'
+            return 1
+            ;;
+    esac
+    [[ "${session_directory%/*}" == "${workspace_root}" &&
         "${session_directory##*/}" == *-session ]] || {
-        snapshot_transport_error 'Snapshot grants must name one runner-created session source directory.'
+        snapshot_transport_error 'Snapshot grants must belong to one runner-created session directory.'
         return 1
     }
     if snapshot_transport_overlap "${snapshot}" "${output_root}" ||
@@ -141,7 +166,8 @@ snapshot_transport_prepare() {
     snapshot_transport_require_non_git "${harness_home}" || return 1
     snapshot_transport_validate_tree "${snapshot}" "${runtime_root}/.tree-inventory" || return 1
     if [[ -n "${dossier}" || -n "${summary}" ]]; then
-        [[ "${phase}" == review && -n "${dossier}" && -n "${summary}" &&
+        [[ "${snapshot_kind}" == source &&
+            "${phase}" == review && -n "${dossier}" && -n "${summary}" &&
             "${dossier##*/}" == research.txt && "${summary##*/}" == network-summary.json &&
             "${dossier%/*}" == "${summary%/*}" &&
             "${dossier%/*}" == "${session_directory}/research-evidence" ]] ||
