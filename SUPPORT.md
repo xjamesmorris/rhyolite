@@ -39,6 +39,15 @@ source/output/scope/provenance selections. If the runner reports a
 plan-hash mismatch, include the mismatch message and the regenerated
 `EFFECTIVE REVIEW PLAN` summary if available.
 
+For a proposed-change report, also include the review mode, scope, scan count
+and iteration mode, and the base/head commit IDs. For local scope 2/3, say
+whether failure occurred before provider consent, before
+`I AUTHORIZE PUBLIC RESEARCH`, during research, or during offline synthesis.
+Include the public subject URL only when it is already intentionally public.
+Do not paste the local path, bounded brief, plan JSON, private research
+artifacts, or committed content into a public issue unless you have inspected
+and approved it for publication.
+
 ## Pre-publication note
 
 GitHub private vulnerability reporting can be enabled only after the

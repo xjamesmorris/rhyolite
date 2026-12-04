@@ -80,9 +80,15 @@ harness keeps the integrated security pass, which is identical in every
 scope. Scan grants must also make the same-session scan report request wait
 for the scan's previous broker, as review continuations do.
 
-Research receives the ordinary source tree alone; proposed-change review is
-scope 1 and never starts research. A review after successful research may
-also receive the complete pair `research-dossier` and
+Research over this offline transport receives the ordinary source tree alone.
+The current offline-transport implementation, Codex, keeps proposed-change
+review at scope 1 with one integrated security pass: its grants do not cover
+independent scan reports, and its adapter rejects the native `brief-only`
+local-research mode. Native Copilot and Claude proposed-change scope 2/3
+reviews do not use this snapshot transport for research; their networked
+worker receives only the separately approved bounded public-subject brief and
+no snapshot grant. A review over this transport after successful ordinary
+remote research may also receive the complete pair `research-dossier` and
 `research-network-summary`. Each is an individual file grant with exact
 `Id`, `Kind=file`, canonical `Path`, integer `SizeBytes`, and `Sha256`.
 The only eligible files are the runner's validated, sanitized

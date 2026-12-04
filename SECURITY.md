@@ -153,11 +153,21 @@ The supported runner path:
   uses an isolated bare copy with no hardlinks or shared objects. It
   archives only committed content and makes both copy and snapshot
   read-only before workers start. Local imports never perform DNS,
-  network Git, submodule fetches, or public research.
+  network Git, or submodule fetches. Ordinary local whole-repository review
+  starts no public research. Local proposed-change scope 2/3 may start only
+  the approval-bound broker after separate consent; its networked worker gets
+  a bounded public-subject brief and no local path, snapshot, patch, base
+  files, refs, identities, commit bodies, or security scan reports.
 - Requires an additional explicit affirmation that a local path and
   committed HEAD are non-sensitive and authorized for submission to
   the selected model provider ID and host. Local review is provider-backed, not
   offline; neither `--auto-defaults` nor normal plan approval is consent.
+- Requires a second fresh terminal affirmation for local proposed-change
+  scope 2/3 before any public query derived from changed paths or range
+  subjects. The public subject URL is independent context, not source
+  identity or a clone input; cookies are fixed off, typed-ahead input is
+  discarded, and both digest-only consent records are removed on launcher
+  exit.
 - Escapes all untrusted report and metadata content before writing HTML.
 - Keeps canonical report bodies inert in Markdown and HTML. Only exact
   allowlisted report headings become trusted generated TOCs/anchors.

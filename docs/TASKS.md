@@ -7,7 +7,7 @@ and their priorities. It records work state only:
 still report bugs and request features through the routes in
 [SUPPORT.md](../SUPPORT.md).
 
-**Last updated:** 2026-11-27
+**Last updated:** 2026-12-03
 
 ## Priorities
 
@@ -29,6 +29,7 @@ Status values:
 
 | ID | Priority | Status | Task |
 | --- | --- | --- | --- |
+| T30 | P1 | Verify | Observe proposed-change scope 2/3 and multi-scan review live |
 | T29 | P1 | Verify | Observe the new security scan lane features live |
 | T25 | P2 | Verify | Observe a reused-scan review and a scan report request live |
 | T26 | P2 | Needs triage | Check Claude Code's managed settings before a review |
@@ -38,6 +39,30 @@ Status values:
 | T11 | P3 | Deferred | Deferred review and platform features |
 
 ## Tasks
+
+### T30 (P1, Verify): Observe proposed-change scope 2/3 and multi-scan review live
+
+- **Problem:** Exact proposed-change scope 1 completed live against the KAP
+  RFC v4 patchset, but native scope 2/3, independent scans, iterative lanes,
+  and local `brief-only` research are verified only by mocked Copilot and
+  Claude harnesses. The privacy boundary, dual terminal consent, relaunch and
+  refusal handover, changed-assets provenance scope, and patchset-scoped
+  consolidation need live confirmation before release confidence is complete.
+- **Next step:** with one explicitly approved non-sensitive local patchset and
+  its independent public subject URL, complete a scope 3 review with two scans
+  and two per-lane iterations under Copilot, then Claude. Confirm the plan's
+  `ChangeReview` and `LocalResearchDisclosure`, both terminal affirmations,
+  `research-request.txt` contains only the bounded brief, every scan and
+  ledger-recovery request restates the range, and the canonical report limits
+  provenance to changed assets and affected lineage context. Record both run
+  IDs and inspect refusal/relaunch artifacts if either provider declines a
+  request.
+- **Done when:** one Copilot and one Claude run complete, or their truthful
+  failure artifacts establish a harness defect; neither research request
+  contains a local path, source/patch bytes, refs, identities, commit bodies,
+  or scan reports; and every defect found is fixed or separately tracked.
+- **Source:** proposed-change scope expansion and Claude Fable 5.2 review,
+  2026-12-03.
 
 ### T29 (P1, Verify): Observe the new security scan lane features live
 
@@ -178,6 +203,9 @@ Each item needs an explicit project decision before work starts:
 - A conference or CFP context input.
 - Broker or provider changes, such as authenticated code search.
 - Scope renames.
+- Codex proposed-change scope 2/3, independent scans, and iterative lanes;
+  this requires a separately approved extension of the offline snapshot
+  transport and `brief-only` research isolation.
 - Additional platform support and private repository support, as
   [DEVELOPERS.md](../DEVELOPERS.md) describes.
 

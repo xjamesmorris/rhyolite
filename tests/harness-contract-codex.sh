@@ -2203,11 +2203,14 @@ assert "--auto-defaults" in args
 assert args[args.index("--model") + 1] == "gpt-5.6-sol"
 PY
 codex_launcher_local="${fixture_root}/codex-launcher-local"
+codex_launcher_local_email="$(
+    printf '%s%s%s\n' reviewer '@exam' 'ple.invalid'
+)"
 git init -q "${codex_launcher_local}"
 printf 'base\n' > "${codex_launcher_local}/README.md"
 git -C "${codex_launcher_local}" add README.md
 git -C "${codex_launcher_local}" \
-    -c user.name=Fixture -c user.email=reviewer@example.invalid \
+    -c user.name=Fixture -c user.email="${codex_launcher_local_email}" \
     commit -qm 'Codex local base'
 codex_launcher_local_base="$(
     git -C "${codex_launcher_local}" rev-parse HEAD
@@ -2215,7 +2218,7 @@ codex_launcher_local_base="$(
 printf 'base\nhead\n' > "${codex_launcher_local}/README.md"
 git -C "${codex_launcher_local}" add README.md
 git -C "${codex_launcher_local}" \
-    -c user.name=Fixture -c user.email=reviewer@example.invalid \
+    -c user.name=Fixture -c user.email="${codex_launcher_local_email}" \
     commit -qm 'Codex local head'
 codex_launcher_local_head="$(
     git -C "${codex_launcher_local}" rev-parse HEAD

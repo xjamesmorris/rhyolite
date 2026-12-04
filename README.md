@@ -411,7 +411,9 @@ the checkout:
   security pass, which is the same in every scope. `--security-scans 2`
   through `6`, `--scan-model`, `--scan-concurrency`,
   `--consolidation-model`, `--min-successful-scans`, and `--reuse-scans`
-  are rejected, and `--yolo` is unavailable.
+  are rejected, and `--yolo` is unavailable. Codex proposed-change review is
+  scope 1 only; use Copilot or Claude for proposed-change scope 2/3,
+  independent scans, or iterative scan lanes.
 - **Model substitution and refusals:** when the provider answers with
   another model, Codex records a `model rerouted` notice, and Rhyolite
   rejects the session. A reroute for high-risk cyber activity or a
@@ -512,7 +514,10 @@ Launcher-guided setup collects public HTTPS URLs or one explicit
 `--repo-path` and the model before Copilot starts. For a local source,
 the launcher validates the path and committed HEAD, displays the selected
 provider, and asks for separate disclosure affirmation in its terminal
-before passing the path to any agent. Manual in-session setup asks only
+before passing the path to any agent. For local proposed-change scope 2/3 it
+also displays the complete bounded public-research brief, discards typed-ahead
+input, and requires exact `I AUTHORIZE PUBLIC RESEARCH` before any broker
+query. Manual in-session setup asks only
 for public HTTPS URLs; it never discovers local repositories or inspects
 local origins. If the orchestration directory is inside a Git
 worktree, the runner stops and requires a clean restart before planning
@@ -1377,6 +1382,9 @@ network-enabled worker runs without repository read/search tools and receives
 no local path, snapshot, patch, base files, refs, identities, commit bodies,
 or security scan reports. It uses cookies `off`; the offline main worker
 correlates the validated public dossier with the private patch.
+The effective plan contains the selected local path and the untrusted bounded
+brief, so treat plan artifacts as local review data and do not paste them into
+a public issue without inspection.
 
 Remote review uses the same exact `--base-commit` and `--commit` SHA values.
 Remote plan-only remains offline; execution verifies that both commits are
@@ -1543,8 +1551,9 @@ Each repository output directory creates:
 - `request.txt`: exact rendered request.
 - `errors.txt`: sanitized standard error output.
 - `state.json`: source kind, public remote URL, requested and resolved
-  commits, status, scope, `ResearchTransport`, `ReportRepair`, research status/paths, and
-  saved session IDs.
+  commits, status, scope, `ChangeReview`, `LocalResearchDisclosure`,
+  `ResearchTransport`, `ReportRepair`, research status/paths, and saved
+  session IDs.
 - `handoff.md`: safe continuation guidance, research/private-evidence
   warning, and artifact inventory.
 - `agent-state/`: isolated Copilot home and persisted session state.
@@ -1845,7 +1854,12 @@ For a non-sensitive, provider-authorized local Git source, use
 separate terminal disclosure question. The agent is not started until
 that affirmation. Only one local source is supported per launcher
 invocation; use the direct runner for multiple explicitly selected
-local sources.
+local sources. For an exact local patchset, add `--base-commit` and
+`--commit`; Copilot and Claude then support scopes 1–3 and multiple scans.
+Local scope 2/3 also requires `--research-subject-url` and the second public
+research affirmation described in
+[Review a proposed change](#review-a-proposed-change). Codex remains scope 1
+with one integrated pass for proposed changes.
 
 To review several repositories in one run, repeat `--repo`, separate URLs
 with commas or spaces, or list them after the options:
