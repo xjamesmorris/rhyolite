@@ -7,7 +7,7 @@ and their priorities. It records work state only:
 still report bugs and request features through the routes in
 [SUPPORT.md](../SUPPORT.md).
 
-**Last updated:** 2026-12-03
+**Last updated:** 2026-12-04
 
 ## Priorities
 
@@ -45,13 +45,20 @@ Status values:
 - **Problem:** Exact proposed-change scope 1 completed live against the KAP
   RFC v4 patchset, but native scope 2/3, independent scans, iterative lanes,
   and local `brief-only` research are verified only by mocked Copilot and
-  Claude harnesses. The privacy boundary, dual terminal consent, relaunch and
-  refusal handover, changed-assets provenance scope, and patchset-scoped
-  consolidation need live confirmation before release confidence is complete.
+  Claude harnesses. Local `--branch BRANCH [--base-ref REF]` selection,
+  immutable `RefSelection` approval, ref-movement rejection, and shallow
+  merge-base checks are also mock-verified only. The privacy boundary, dual
+  terminal consent, relaunch and refusal handover, changed-assets provenance
+  scope, and patchset-scoped consolidation need live confirmation before
+  release confidence is complete.
 - **Next step:** with one explicitly approved non-sensitive local patchset and
   its independent public subject URL, complete a scope 3 review with two scans
-  and two per-lane iterations under Copilot, then Claude. Confirm the plan's
-  `ChangeReview` and `LocalResearchDisclosure`, both terminal affirmations,
+  and two per-lane iterations under Copilot, then Claude. Use `--branch` and
+  explicit `--base-ref` for at least one run. The current sanitized KAP source
+  has only `refs/heads/kap/rfc-v4`, so either regenerate it with an approved
+  base ref or use another approved source; do not guess a parent commit.
+  Confirm the plan's `ChangeReview.RefSelection`,
+  `LocalResearchDisclosure`, both terminal affirmations,
   `research-request.txt` contains only the bounded brief, every scan and
   ledger-recovery request restates the range, and the canonical report limits
   provenance to changed assets and affected lineage context. Record both run
@@ -61,8 +68,8 @@ Status values:
   failure artifacts establish a harness defect; neither research request
   contains a local path, source/patch bytes, refs, identities, commit bodies,
   or scan reports; and every defect found is fixed or separately tracked.
-- **Source:** proposed-change scope expansion and Claude Fable 5.2 review,
-  2026-12-03.
+- **Source:** proposed-change scope expansion, Claude Fable 5.2 review, and
+  Claude Opus 5.5 branch-ref review, 2026-12-03 through 2026-12-04.
 
 ### T29 (P1, Verify): Observe the new security scan lane features live
 
