@@ -59,6 +59,14 @@ Rhyolite is a **Linux-only, Bash-first** product for this release, with
 - Proposed-change review binds one exact merge-free ancestor range with
   `--base-commit` and `--commit` and supplies the head snapshot plus
   runner-generated diff, range manifest, and changed-path base evidence.
+  For one explicit local source, `--branch BRANCH [--base-ref REF]` may
+  resolve those SHAs offline: the branch must be the current committed local
+  branch; the base is its single merge base with one unambiguous local or
+  remote-tracking ref, or with its configured local upstream when
+  `--base-ref` is omitted. Automatic remote-tracking upstreams are rejected;
+  select one explicitly. The plan approval-binds `ChangeReview.RefSelection` and execution
+  rechecks every ref and resolved commit. Remote refs remain unsupported
+  because remote plan-only resolution stays offline.
   Copilot and Claude support scopes 1 through 3 and one through six security
   scans; Codex remains scope 1 with one integrated pass. Every security phase
   is explicitly patchset-scoped. Scope 2 adds changed-subsystem claims,

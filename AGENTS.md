@@ -192,10 +192,12 @@ supported and must not drive new work.
   remember it, a Copilot model that was not already checked gets the same
   pre-launch check, and the launcher passes it as `CheerleaderModel=`.
   `--min-successful-scans
-  1-6|default`, `--base-commit <full-sha>`, `--commit <full-sha>`, and
+  1-6|default`, `--base-commit <full-sha>`, `--commit <full-sha>`,
+  `--branch <name>`, `--base-ref <ref>`, and
   `--reuse-scans <run output folder>` add `MinimumSuccessfulScans=`,
-  `BaseCommit=`, `Commit=`, and `ReuseScans=` to the setup block;
-  `--base-commit`, `--commit`, and `--reuse-scans` require exactly one
+  `BaseCommit=`, `Commit=`, `Branch=`, `BaseRef=`, and `ReuseScans=` to the
+  setup block; `--base-commit`, `--commit`, `--branch`, `--base-ref`, and
+  `--reuse-scans` require exactly one
   repository, `--reuse-scans` requires multiple scans and resolves the
   folder to a canonical absolute path that is not a symbolic link, and the
   runner verifies the earlier run itself. `--auto-defaults` accepts the
@@ -485,8 +487,15 @@ supported and must not drive new work.
 - Review mode is separate approval-bound plan data from review scope.
   Whole-repository mode keeps the existing exact-commit snapshot contract.
   Proposed-change mode is selected only by exact `--base-commit` and
-  `--commit` SHA-1 values for one repository, verifies a merge-free ancestor
-  range, and gives the worker the read-only head snapshot plus runner-generated
+  `--commit` SHA-1 values for one repository, or for one explicit local source
+  by `--branch BRANCH [--base-ref REF]`. Ref mode accepts only the current
+  local branch under the inert ASCII grammar
+  `^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`, resolves the base from one unambiguous local or
+  remote-tracking ref or a configured local upstream, rejects automatic
+  remote-tracking upstreams, uses their single merge
+  base, performs no fetch, and approval-binds `ChangeReview.RefSelection`.
+  Remote ref mode is unsupported because remote planning remains offline.
+  Both modes verify a merge-free ancestor range and give the worker the read-only head snapshot plus runner-generated
   diff, changed-path base-file, and range-manifest evidence. Copilot and
   Claude support scopes 1 through 3 and one through six scans in this mode;
   Codex remains scope 1 with one integrated scan. Scope 2 researches claims,
@@ -796,6 +805,12 @@ supported and must not drive new work.
   base-file reads complete without lazy fetching. Its isolated import uses
   local Git transport with `--no-local`, which re-hashes received objects;
   it never follows source worktree files.
+  Optional local `--branch`/`--base-ref` selection resolves only safe refs
+  already present in that Git metadata. Ref values use only the documented
+  inert ASCII grammar and never arbitrary revision syntax. The branch tip must equal current
+  committed HEAD; the base is one single merge base with the explicit ref or
+  configured upstream. Plan approval binds the full refs, resolution mode,
+  base-ref tip, base commit, and head commit, and execution rechecks them.
   Ordinary local whole-repository review uses scope 1 only and no public
   research. No local review supports cross-run security-scan reuse. The
   December 3, 2026 safety decision permits local proposed-change scopes 2/3

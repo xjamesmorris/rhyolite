@@ -1017,6 +1017,18 @@ call_count="$(
 )"
 call_count="${call_count//[[:space:]]/}"
 printf '%s\0' "$@" > "${RHYOLITE_CODEX_CONTROLLER_CAPTURE}/call-$((call_count + 1)).nul"
+argument_value() {
+    local wanted="$1"
+    shift
+    while (($#)); do
+        if [[ "$1" == "${wanted}" && $# -ge 2 ]]; then
+            printf '%s' "$2"
+            return 0
+        fi
+        shift
+    done
+    return 1
+}
 if [[ " $* " == *' --request-stop '* ]]; then
     touch "${RHYOLITE_CODEX_CONTROLLER_CAPTURE}/stop-called"
     if [[ "${RHYOLITE_CODEX_CONTROLLER_STOP:-}" == fail ]]; then
@@ -1035,6 +1047,57 @@ if [[ " $* " == *' --request-stop '* ]]; then
     exit 0
 fi
 if [[ " $* " == *' --plan-only '* ]]; then
+    if [[ " $* " == *' --branch '* ]]; then
+        repo_path="$(argument_value --repo-path "$@")"
+        consent="$(argument_value --local-provider-consent "$@")"
+        base="$(argument_value --base-commit "$@")"
+        head="$(argument_value --commit "$@")"
+        branch="$(argument_value --branch "$@")"
+        base_ref="$(argument_value --base-ref "$@")"
+        python3 -I - \
+            "${repo_path}" "${consent}" "${base}" "${head}" \
+            "${branch}" "${base_ref}" <<'PY'
+import json
+import sys
+
+path, consent, base, head, branch, base_ref = sys.argv[1:]
+provider_id, provider_host = consent.split("@", 1)
+print(json.dumps({
+    "ApprovalHash": "a" * 64,
+    "Harness": "codex",
+    "Model": "gpt-5.6-sol",
+    "ReasoningEffort": "max",
+    "ContextTier": "long_context",
+    "Scope": {"Number": 1, "Name": "1 - Core proposed-change review"},
+    "SecurityScans": {"Count": 1},
+    "Provider": {"Id": provider_id, "Host": provider_host},
+    "LocalDisclosure": {
+        "Confirmed": True,
+        "ProviderId": provider_id,
+        "ProviderHost": provider_host,
+    },
+    "Sources": [{
+        "Kind": "LocalPath",
+        "LocalPath": path,
+        "RemoteUrl": None,
+        "RequestedCommit": head,
+    }],
+    "ChangeReview": {
+        "BaseCommit": base,
+        "HeadCommit": head,
+        "Range": "base..head",
+        "BaseMustBeAncestor": True,
+        "RefSelection": {
+            "HeadRef": "refs/heads/" + branch,
+            "BaseRef": "refs/heads/" + base_ref,
+            "BaseMode": "explicit",
+            "BaseRefTipCommit": base,
+        },
+    },
+}, separators=(",", ":")))
+PY
+        exit 0
+    fi
     printf '%s\n' \
         '{"ApprovalHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Harness":"codex","Model":"gpt-5.6-sol","ReasoningEffort":"max","ContextTier":"long_context","Scope":{"Number":1,"Name":"1 - Core repository review"}}'
     exit 0
@@ -1095,6 +1158,60 @@ CODEX_RUNNER_FIXTURE
 chmod 700 -- \
     "${codex_controller_plugin}/scripts/run-codex-guided-review.sh" \
     "${codex_controller_plugin}/skills/readonly-repository-review/scripts/run-parallel-reviews.sh"
+
+codex_controller_reject_arguments() {
+    local name="$1"
+    local expected="$2"
+    shift 2
+    local session="${fixture_root}/codex-controller-reject-${name}-session"
+    local stderr="${fixture_root}/codex-controller-reject-${name}.stderr"
+
+    mkdir -m 700 -- "${session}"
+    if "${codex_controller_plugin}/scripts/run-codex-guided-review.sh" \
+        --plugin-root "${codex_controller_plugin}" \
+        --working-directory "${codex_controller_work}" \
+        --session-directory "${session}" \
+        --model gpt-5.6-sol --reasoning-effort max --context long_context \
+        "$@" >/dev/null 2>"${stderr}"; then
+        fail "Codex controller accepted invalid branch arguments: ${name}."
+    fi
+    grep -Fq "Codex guided review controller failed: ${expected}" \
+        "${stderr}" ||
+        fail "Codex controller ${name} failed after argument validation."
+}
+codex_controller_fixture_consent="$(
+    printf '%s%s%s\n' fixture '@provider' '.example'
+)"
+codex_controller_reject_arguments remote-branch validation \
+    --repo https://github.com/octocat/Hello-World --branch feature
+codex_controller_reject_arguments base-without-branch validation \
+    --repo-path "${codex_controller_work}" \
+    --local-provider-consent "${codex_controller_fixture_consent}" \
+    --base-ref main
+codex_controller_reject_arguments incomplete-assertions validation \
+    --repo-path "${codex_controller_work}" \
+    --local-provider-consent "${codex_controller_fixture_consent}" \
+    --branch feature --commit "$(printf '1%.0s' {1..40})"
+codex_controller_reject_arguments unsafe-branch arguments \
+    --repo-path "${codex_controller_work}" \
+    --local-provider-consent "${codex_controller_fixture_consent}" \
+    --branch 'bad;branch'
+codex_controller_reject_arguments unsafe-base-ref arguments \
+    --repo-path "${codex_controller_work}" \
+    --local-provider-consent "${codex_controller_fixture_consent}" \
+    --branch feature --base-ref "main'x"
+codex_controller_reject_arguments revision-base-ref arguments \
+    --repo-path "${codex_controller_work}" \
+    --local-provider-consent "${codex_controller_fixture_consent}" \
+    --branch feature --base-ref '@{-1}'
+codex_controller_reject_arguments leading-hyphen-base-ref arguments \
+    --repo-path "${codex_controller_work}" \
+    --local-provider-consent "${codex_controller_fixture_consent}" \
+    --branch feature --base-ref '-main'
+codex_controller_reject_arguments bidi-base-ref arguments \
+    --repo-path "${codex_controller_work}" \
+    --local-provider-consent "${codex_controller_fixture_consent}" \
+    --branch feature --base-ref "$(printf 'main\342\200\256')"
 
 # Drive one command at a pseudo-terminal that is its controlling terminal, so
 # that Ctrl-C and Ctrl-Z signal it. Its stdin and stderr are the terminal
@@ -1400,8 +1517,14 @@ codex_controller_case() {
     local session="${fixture_root}/codex-controller-${name}-session"
     local capture="${fixture_root}/codex-controller-${name}-capture"
     local -a driver_options=()
+    local -a source_arguments=(
+        --repo https://github.com/octocat/Hello-World
+    )
 
     mkdir -p -- "${session}" "${capture}"
+    if [[ " $* " == *' --repo-path '* ]]; then
+        source_arguments=()
+    fi
     printf '%s\n' "${steps}" > "${fixture_root}/codex-controller-${name}.steps"
     read -r -a driver_options <<< "${CODEX_DRIVER_OPTIONS-}"
     RHYOLITE_CODEX_CONTROLLER_CAPTURE="${capture}" \
@@ -1422,7 +1545,7 @@ codex_controller_case() {
         --model gpt-5.6-sol \
         --reasoning-effort max \
         --context long_context \
-        --repo https://github.com/octocat/Hello-World \
+        "${source_arguments[@]}" \
         "$@" || {
             cat -- "${fixture_root}/codex-controller-${name}.terminal" >&2 || true
             return 1
@@ -1538,6 +1661,26 @@ for call in calls:
 '
 assert_not_contains "${fixture_root}/codex-controller-auto.terminal" \
     'Output location' 'Codex --auto-defaults setup questions'
+codex_controller_branch_base="$(printf 'c%.0s' {1..40})"
+codex_controller_branch_head="$(printf 'd%.0s' {1..40})"
+codex_controller_case branch-ref "$(codex_steps 'Select action: ' 1)" \
+    --repo-path "${codex_controller_work}" \
+    --local-provider-consent "${codex_controller_fixture_consent}" \
+    --branch feature --base-ref main \
+    --base-commit "${codex_controller_branch_base}" \
+    --commit "${codex_controller_branch_head}" \
+    --auto-defaults ||
+    fail 'Codex guided controller failed with local branch refs.'
+codex_controller_expect branch-ref '
+assert len(calls) == 2 and setups == []
+for call in calls:
+    assert value(call, "--repo-path") == work
+    assert value(call, "--local-provider-consent") == "fixture" + "@provider" + ".example"
+    assert value(call, "--branch") == "feature"
+    assert value(call, "--base-ref") == "main"
+    assert value(call, "--base-commit") == "c" * 40
+    assert value(call, "--commit") == "d" * 40
+'
 codex_controller_case mechanical "$(codex_steps 'Select action: ' 1)" \
     --auto-defaults --mechanical-model gpt-5.6-sol:high ||
     fail 'Codex guided controller failed with a mechanical model.'
@@ -2206,7 +2349,7 @@ codex_launcher_local="${fixture_root}/codex-launcher-local"
 codex_launcher_local_email="$(
     printf '%s%s%s\n' reviewer '@exam' 'ple.invalid'
 )"
-git init -q "${codex_launcher_local}"
+git init -q -b main "${codex_launcher_local}"
 printf 'base\n' > "${codex_launcher_local}/README.md"
 git -C "${codex_launcher_local}" add README.md
 git -C "${codex_launcher_local}" \
@@ -2215,6 +2358,7 @@ git -C "${codex_launcher_local}" \
 codex_launcher_local_base="$(
     git -C "${codex_launcher_local}" rev-parse HEAD
 )"
+git -C "${codex_launcher_local}" switch -qc feature
 printf 'base\nhead\n' > "${codex_launcher_local}/README.md"
 git -C "${codex_launcher_local}" add README.md
 git -C "${codex_launcher_local}" \
@@ -2245,8 +2389,8 @@ rm -f -- "${codex_launcher_capture}"
         "${codex_launcher_plugin}/bin/rhyolite" \
         --harness codex \
         --repo-path "${codex_launcher_local}" \
-        --base-commit "${codex_launcher_local_base}" \
-        --commit "${codex_launcher_local_head}" \
+        --branch feature \
+        --base-ref main \
         --model gpt-5.6-sol \
         --reasoning-effort max \
         --context long_context
@@ -2270,7 +2414,51 @@ args = [item.decode() for item in pathlib.Path(sys.argv[1]).read_bytes().split(b
 assert args[args.index("--repo-path") + 1] == sys.argv[2]
 assert args[args.index("--base-commit") + 1] == sys.argv[3]
 assert args[args.index("--commit") + 1] == sys.argv[4]
+assert args[args.index("--branch") + 1] == "feature"
+assert args[args.index("--base-ref") + 1] == "main"
 assert "--auto-defaults" not in args
+PY
+rm -f -- "${codex_launcher_capture}"
+(
+    cd -- "${codex_launcher_caller}"
+    env -u RHYOLITE_HARNESS -u RHYOLITE_LAUNCHER_HARNESS \
+        HOME="${fixture_root}/codex-launcher-home" \
+        CODEX_HOME="${codex_home}" \
+        FIXTURE_CODEX_KEY='fixture-secret-value' \
+        XDG_STATE_HOME="${codex_launcher_state}" \
+        RHYOLITE_CODEX_LAUNCHER_CAPTURE="${codex_launcher_capture}" \
+        RHYOLITE_CODEX_FAKE_CALLS="${codex_launcher_calls}" \
+        PATH="${codex_fake_bin}:/usr/bin:/bin" \
+        python3 -I "${codex_terminal_driver}" \
+        "${fixture_root}/codex-launcher-local-sha.stdout" \
+        "${fixture_root}/codex-launcher-local-sha.terminal" \
+        "${fixture_root}/codex-launcher-local.steps" \
+        --stdout-tty \
+        -- \
+        "${codex_launcher_plugin}/bin/rhyolite" \
+        --harness codex \
+        --repo-path "${codex_launcher_local}" \
+        --base-commit "${codex_launcher_local_base}" \
+        --commit "${codex_launcher_local_head}" \
+        --model gpt-5.6-sol \
+        --reasoning-effort max \
+        --context long_context
+) || {
+    cat -- "${fixture_root}/codex-launcher-local-sha.terminal" >&2 || true
+    fail 'Staged Codex local SHA proposed-change launcher branch failed.'
+}
+python3 -I - \
+    "${codex_launcher_capture}" \
+    "${codex_launcher_local_base}" \
+    "${codex_launcher_local_head}" <<'PY'
+import pathlib
+import sys
+
+args = [item.decode() for item in pathlib.Path(sys.argv[1]).read_bytes().split(b"\0") if item]
+assert args[args.index("--base-commit") + 1] == sys.argv[2]
+assert args[args.index("--commit") + 1] == sys.argv[3]
+assert "--branch" not in args
+assert "--base-ref" not in args
 PY
 # A launch with stdin or stderr off the terminal stops before the plaque and
 # the controller, even when the other stream is a terminal.

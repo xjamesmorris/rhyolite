@@ -12,6 +12,8 @@ context_tier=''
 initial_output=''
 commit=''
 base_commit=''
+branch=''
+base_ref=''
 mechanical_model=''
 auto_defaults=0
 local_repository=''
@@ -22,6 +24,31 @@ declare -a display_repositories=()
 fail_controller() {
     printf 'Codex guided review controller failed: %s\n' "$1" >&2
     exit 1
+}
+
+valid_local_branch_selector() {
+    local value="$1"
+    local LC_ALL=C
+
+    [[ "${value}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] &&
+        git check-ref-format "refs/heads/${value}" >/dev/null 2>&1
+}
+
+valid_local_base_ref_selector() {
+    local value="$1"
+    local LC_ALL=C
+
+    [[ "${value}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$ ]] ||
+        return 1
+    case "${value}" in
+        refs/heads/*|refs/remotes/*)
+            git check-ref-format "${value}" >/dev/null 2>&1
+            ;;
+        *)
+            git check-ref-format "refs/heads/${value}" >/dev/null 2>&1 &&
+                git check-ref-format "refs/remotes/${value}" >/dev/null 2>&1
+            ;;
+    esac
 }
 
 while (($# > 0)); do
@@ -93,6 +120,22 @@ while (($# > 0)); do
             base_commit="$2"
             shift 2
             ;;
+        --branch)
+            [[ $# -ge 2 && -z "${branch}" ]] ||
+                fail_controller arguments
+            valid_local_branch_selector "$2" ||
+                fail_controller arguments
+            branch="$2"
+            shift 2
+            ;;
+        --base-ref)
+            [[ $# -ge 2 && -z "${base_ref}" ]] ||
+                fail_controller arguments
+            valid_local_base_ref_selector "$2" ||
+                fail_controller arguments
+            base_ref="$2"
+            shift 2
+            ;;
         --mechanical-model)
             [[ $# -ge 2 && -z "${mechanical_model}" &&
                 "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}:(high|xhigh|max)$ ]] ||
@@ -128,6 +171,15 @@ if [[ -n "${base_commit}" ]]; then
                 { [[ -z "${local_repository}" ]] &&
                     ((${#repositories[@]} == 1)); }
         }; then
+        fail_controller validation
+    fi
+fi
+[[ -z "${base_ref}" || -n "${branch}" ]] || fail_controller validation
+if [[ -n "${branch}" ]]; then
+    [[ -n "${local_repository}" && ${#repositories[@]} -eq 0 ]] ||
+        fail_controller validation
+    if { [[ -n "${commit}" ]] && [[ -z "${base_commit}" ]]; } ||
+        { [[ -z "${commit}" ]] && [[ -n "${base_commit}" ]]; }; then
         fail_controller validation
     fi
 fi
@@ -1036,7 +1088,7 @@ while true; do
             ;;
         full)
             ask_output
-            if [[ -n "${base_commit}" ]]; then
+            if [[ -n "${base_commit}" || -n "${branch}" ]]; then
                 current_scope=1
                 current_lookback=NULL
                 current_cookies=NULL
@@ -1048,7 +1100,7 @@ while true; do
                 continue || fail_controller session-record
             ;;
         scope)
-            if [[ -n "${base_commit}" ]]; then
+            if [[ -n "${base_commit}" || -n "${branch}" ]]; then
                 current_scope=1
                 current_lookback=NULL
                 current_cookies=NULL
@@ -1094,6 +1146,12 @@ while true; do
     if [[ -n "${base_commit}" ]]; then
         runner_arguments+=(--base-commit "${base_commit}")
     fi
+    if [[ -n "${branch}" ]]; then
+        runner_arguments+=(--branch "${branch}")
+    fi
+    if [[ -n "${base_ref}" ]]; then
+        runner_arguments+=(--base-ref "${base_ref}")
+    fi
     if [[ -n "${mechanical_model}" ]]; then
         runner_arguments+=(--mechanical-model "${mechanical_model}")
     fi
@@ -1116,7 +1174,7 @@ while true; do
     approval_hash="$(
         python3 -I - "${plan_path}" \
             "${local_repository}" "${local_consent_provider}" \
-            "${base_commit}" <<'PY'
+            "${base_commit}" "${branch}" "${base_ref}" <<'PY'
 import json
 import re
 import sys
@@ -1126,11 +1184,11 @@ with open(sys.argv[1], encoding="utf-8") as stream:
 approval = value.get("ApprovalHash")
 if not isinstance(approval, str) or not re.fullmatch(r"[0-9a-f]{64}", approval):
     raise SystemExit(1)
-local_path, consent, expected_base = sys.argv[2:]
+local_path, consent, expected_base, expected_branch, expected_base_ref = sys.argv[2:]
 change = value.get("ChangeReview")
-if expected_base:
+if expected_base or expected_branch:
     sources = value.get("Sources")
-    if (not isinstance(change, dict) or change.get("BaseCommit") != expected_base
+    if (not isinstance(change, dict)
             or not isinstance(sources, list) or len(sources) != 1
             or change.get("HeadCommit") != sources[0].get("RequestedCommit")
             or change.get("Range") != "base..head"
@@ -1138,6 +1196,31 @@ if expected_base:
             or value.get("Scope", {}).get("Number") != 1
             or value.get("SecurityScans", {}).get("Count") != 1):
         raise SystemExit(1)
+    if expected_base and change.get("BaseCommit") != expected_base:
+        raise SystemExit(1)
+    if expected_branch:
+        selection = change.get("RefSelection")
+        if (not isinstance(selection, dict)
+                or selection.get("HeadRef") != "refs/heads/" + expected_branch
+                or selection.get("BaseMode")
+                    != ("explicit" if expected_base_ref else "upstream")
+                or not re.fullmatch(
+                    r"refs/(heads|remotes)/[A-Za-z0-9._/-]+",
+                    str(selection.get("BaseRef", "")),
+                )
+                or not re.fullmatch(
+                    r"[0-9a-f]{40}",
+                    str(selection.get("BaseRefTipCommit", "")),
+                )):
+            raise SystemExit(1)
+        if expected_base_ref.startswith("refs/"):
+            if selection.get("BaseRef") != expected_base_ref:
+                raise SystemExit(1)
+        elif expected_base_ref and selection.get("BaseRef") not in {
+            "refs/heads/" + expected_base_ref,
+            "refs/remotes/" + expected_base_ref,
+        }:
+            raise SystemExit(1)
 elif "ChangeReview" in value:
     raise SystemExit(1)
 if local_path:

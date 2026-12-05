@@ -1253,6 +1253,11 @@ family. Every choice can also be given on the command line:
 --base-commit SHA                      Review the exact base..commit
                                        proposed change.
 --commit SHA                           Review this exact commit.
+--branch BRANCH                        Resolve the current local branch tip
+                                       as the proposed-change head.
+--base-ref REF                         Resolve its merge base against this
+                                       local or remote-tracking ref; without
+                                       it, use the configured upstream.
 --scope 1|2|3|default                  Preselect the review scope.
 --research-subject-url URL             Public project or upstream context
                                        for local proposed-change scope 2/3.
@@ -1324,6 +1329,37 @@ codebase:
   --security-scans 2 \
   --scan-model claude-opus-5.5:max
 ```
+
+For an explicitly selected local source, the launcher can resolve the range
+from branch names instead:
+
+```bash
+./rhyolite \
+  --repo-path /absolute/path/to/repository \
+  --branch kap/rfc-v4 \
+  --base-ref main \
+  --scope 1 \
+  --security-scans 2 \
+  --scan-model claude-opus-5.5:max
+```
+
+`--branch` must match `^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$` and name the
+repository's current committed local branch. `--base-ref` uses the same inert
+ASCII character set and may also use a full `refs/heads/` or
+`refs/remotes/` name. The
+runner resolves its tip, resolves `--base-ref` as one unambiguous local or
+remote-tracking ref, and uses their single merge base as `BaseCommit`; it does
+not use the branch tip's immediate parent. If `--base-ref` is omitted, the
+branch's configured upstream is used, and planning fails when no safe
+upstream exists or when that upstream is remote-tracking. Name a
+remote-tracking base explicitly with `--base-ref origin/main`.
+The ref names, resolution mode, base-ref tip, merge base, and
+head SHA are approval-bound under `ChangeReview.RefSelection` and rechecked
+before import. No fetch occurs.
+
+Branch-ref selection is local-only. Remote plan-only resolution remains
+syntax-only and offline, so remote proposed changes still require exact
+`--base-commit` and `--commit` SHAs.
 
 The base must be an ancestor of the checked-out head, and the range must be
 merge-free. Copilot and Claude proposed-change reviews support scopes 1
@@ -1855,7 +1891,8 @@ separate terminal disclosure question. The agent is not started until
 that affirmation. Only one local source is supported per launcher
 invocation; use the direct runner for multiple explicitly selected
 local sources. For an exact local patchset, add `--base-commit` and
-`--commit`; Copilot and Claude then support scopes 1–3 and multiple scans.
+`--commit`, or use `--branch` with an optional `--base-ref`; Copilot and
+Claude then support scopes 1–3 and multiple scans.
 Local scope 2/3 also requires `--research-subject-url` and the second public
 research affirmation described in
 [Review a proposed change](#review-a-proposed-change). Codex remains scope 1

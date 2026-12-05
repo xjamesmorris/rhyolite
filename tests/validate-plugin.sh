@@ -2291,6 +2291,11 @@ grep -Fq \
 grep -Fq 'Proposed-change scans cannot be reused.' "${RUNNER}" &&
     grep -Fq 'change_review != "1"' "${RUNNER}" ||
     fail 'Proposed-change failure guidance can still recommend scan reuse.'
+grep -Fq 'REQUESTED_COMMIT="${expected_commit}"' "${RUNNER}" &&
+    grep -Fq 'CHANGE_BASE_COMMIT="${expected_change_base_commit}"' \
+        "${RUNNER}" &&
+    grep -Fq 'CHANGE_HEAD_REF="${expected_change_head_ref}"' "${RUNNER}" ||
+    fail 'Failed local ref verification can overwrite approved state identity.'
 grep -Fq 'if ! render_change_aware_template \' "${RUNNER}" &&
     grep -Fq 'if [[ -f "${research_prompt_template}" ]]; then' "${RUNNER}" ||
     fail 'Research setup failures can erase the rendered request artifact.'
@@ -3282,6 +3287,13 @@ grep -Fq "readonly RHYOLITE_START_MARKER='RHYOLITE_START_COMMAND_V1'" \
     'readlink[[:space:]]+-f|realpath|mktemp|date[[:space:]]+--|declare[[:space:]]+-A|mapfile|readarray|local[[:space:]]+-n|\$\{[^}]+,,\}' \
     "${RHYOLITE_LAUNCHER}" ||
     fail 'Linux launcher uses prohibited dynamic or path-obscuring shell constructs.'
+for ref_selector_script in \
+    "${RHYOLITE_LAUNCHER}" \
+    "${RUNNER}" \
+    "${PLUGIN_ROOT}/scripts/run-codex-guided-review.sh"; do
+    [[ "$(grep -c 'local LC_ALL=C' "${ref_selector_script}")" -ge 2 ]] ||
+        fail "Ref-selector ASCII grammar is locale-dependent: ${ref_selector_script}"
+done
 grep -Fq 'RHYOLITE_LAUNCHER_IMMEDIATE_START' "${WELCOME_HELPER_BASH}" ||
     fail 'Welcome helpers do not use the trusted launcher-start marker.'
 grep -Fq 'rhyolite_write_preference' "${LAUNCHER_PREFERENCES_BASH}" &&
@@ -4153,6 +4165,8 @@ launcher_version="$("${launcher_link}" --version)"
     "${launcher_help}" == *'--repo URL          Add a public HTTPS Git repository to review.'* &&
     "${launcher_help}" == *'--repo-path PATH'* &&
     "${launcher_help}" == *'--base-commit SHA'* &&
+    "${launcher_help}" == *'--branch BRANCH'* &&
+    "${launcher_help}" == *'--base-ref REF'* &&
     "${launcher_help}" == *'--yolo'* &&
     "${launcher_help}" == *'gpt-5.6-sol'* &&
     "${launcher_help}" == *'claude-opus-5.5'* &&
@@ -4666,7 +4680,7 @@ for plan_flag in \
     --output-root --scope --provenance-lookback-months --research-cookies \
     --remember-preferences --allow-unlisted-model --no-open-html \
     --security-scans --scan-model --consolidation-model \
-    --min-successful-scans --base-commit --commit --reuse-scans \
+    --min-successful-scans --base-commit --commit --branch --base-ref --reuse-scans \
     --plan-only --non-interactive --expected-plan-hash; do
     plan_flag_pattern="(^|[^-[:alnum:]])${plan_flag}([^-[:alnum:]]|\$)"
     grep -Eq -- "${plan_flag_pattern}" <<< "${runner_help}" ||
@@ -14895,7 +14909,9 @@ local_change_workspace="${fixture_dir}/local-change-workspace"
 local_change_output="${fixture_dir}/local-change-output"
 local_change_log="${fixture_dir}/local-change-copilot.log"
 local_change_plan="${fixture_dir}/local-change-plan.json"
-git init -q "${local_change_origin}"
+local_change_branch_plan="${fixture_dir}/local-change-branch-plan.json"
+local_change_upstream_plan="${fixture_dir}/local-change-upstream-plan.json"
+git init -q -b main "${local_change_origin}"
 printf 'base line\n' > "${local_change_origin}/README.md"
 mkdir -p -- "${local_change_origin}/:"
 printf 'odd base\n' > "${local_change_origin}/:/odd.txt"
@@ -14906,6 +14922,7 @@ git -C "${local_change_origin}" \
     -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
     commit -qm 'Change-review base'
 local_change_base="$(git -C "${local_change_origin}" rev-parse HEAD)"
+git -C "${local_change_origin}" switch -qc kap/rfc-v4
 printf 'base line\nproposed line\n' > "${local_change_origin}/README.md"
 printf 'odd head\n' > "${local_change_origin}/:/odd.txt"
 git -C "${local_change_origin}" add README.md
@@ -14934,6 +14951,9 @@ git -C "${local_change_origin}" \
     grep -Fq 'Binary files' ||
     fail 'The attribute-neutralization fixture does not hide the change without the override.'
 git clone -q --depth=2 "file://${local_change_origin}" "${local_change_source}"
+git -C "${local_change_source}" branch main "${local_change_base}"
+git -C "${local_change_source}" branch --set-upstream-to=main kap/rfc-v4 \
+    >/dev/null
 printf 'dirty worktree line\n' >> "${local_change_source}/README.md"
 printf 'untracked change-review file\n' > "${local_change_source}/untracked.txt"
 local_change_args=(
@@ -14947,6 +14967,20 @@ local_change_args=(
     --context long_context
     --workspace-root "${local_change_workspace}"
     --output-root "${local_change_output}"
+    --non-interactive
+    --no-open-html
+)
+local_change_branch_args=(
+    --repo-path "${local_change_source}"
+    --branch kap/rfc-v4
+    --base-ref main
+    --scope 1
+    --security-scans 1
+    --model gpt-5.6-sol
+    --reasoning-effort max
+    --context long_context
+    --workspace-root "${fixture_dir}/local-change-branch-workspace"
+    --output-root "${fixture_dir}/local-change-branch-output"
     --non-interactive
     --no-open-html
 )
@@ -15056,6 +15090,7 @@ local_change_provider="$(
           change?.Protocol !== "RHYOLITE_CHANGE_REVIEW_V1" ||
           change?.BaseCommit !== process.argv[2] ||
           change?.HeadCommit !== process.argv[3] ||
+          change?.RefSelection !== undefined ||
           change?.Range !== "base..head" ||
           change?.BaseMustBeAncestor !== true ||
           change?.LocalSource?.Shallow !== true ||
@@ -15073,6 +15108,492 @@ local_change_provider="$(
       process.stdout.write(p.Provider.Id + "@" + p.Provider.Host);
     ' "${local_change_plan}" "${local_change_base}" "${local_change_head}"
 )" || fail 'Local proposed-change plan lost its range or shallow binding.'
+if ! COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_branch_args[@]}" \
+        --plan-only > "${local_change_branch_plan}"; then
+    fail 'Explicit local branch/base-ref proposed-change plan failed.'
+fi
+if ! COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" \
+        --branch kap/rfc-v4 \
+        --scope 1 --security-scans 1 \
+        --model gpt-5.6-sol --reasoning-effort max \
+        --context long_context --non-interactive --plan-only \
+        > "${local_change_upstream_plan}"; then
+    fail 'Configured-upstream local branch plan failed.'
+fi
+node - \
+    "${local_change_branch_plan}" \
+    "${local_change_upstream_plan}" \
+    "${local_change_base}" \
+    "${local_change_head}" <<'JS'
+const fs = require("fs");
+const [explicitPath, upstreamPath, base, head] = process.argv.slice(2);
+const explicit = JSON.parse(fs.readFileSync(explicitPath, "utf8"));
+const upstream = JSON.parse(fs.readFileSync(upstreamPath, "utf8"));
+const e = explicit.ChangeReview;
+const u = upstream.ChangeReview;
+if (e.BaseCommit !== base || e.HeadCommit !== head ||
+    e.RefSelection?.HeadRef !== "refs/heads/kap/rfc-v4" ||
+    e.RefSelection?.BaseRef !== "refs/heads/main" ||
+    e.RefSelection?.BaseMode !== "explicit" ||
+    e.RefSelection?.BaseRefTipCommit !== base ||
+    u.BaseCommit !== base || u.HeadCommit !== head ||
+    u.RefSelection?.HeadRef !== "refs/heads/kap/rfc-v4" ||
+    u.RefSelection?.BaseRef !== "refs/heads/main" ||
+    u.RefSelection?.BaseMode !== "upstream" ||
+    u.RefSelection?.BaseRefTipCommit !== base ||
+    explicit.ApprovalHash === upstream.ApprovalHash) {
+  throw new Error("local branch/base-ref plans are invalid");
+}
+JS
+if ! COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_branch_args[@]}" \
+        --base-commit "${local_change_base}" \
+        --commit "${local_change_head}" \
+        --plan-only > "${fixture_dir}/local-change-branch-asserted-plan.json"; then
+    fail 'Local branch plan rejected matching resolved SHA assertions.'
+fi
+node - \
+    "${local_change_branch_plan}" \
+    "${fixture_dir}/local-change-branch-asserted-plan.json" <<'JS'
+const fs = require("fs");
+const [plain, asserted] = process.argv.slice(2).map(
+  (name) => JSON.parse(fs.readFileSync(name, "utf8")));
+if (plain.ApprovalHash !== asserted.ApprovalHash ||
+    JSON.stringify(plain.ChangeReview) !== JSON.stringify(asserted.ChangeReview)) {
+  throw new Error("resolved SHA assertions changed branch plan identity");
+}
+JS
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_branch_args[@]}" \
+        --base-commit 0000000000000000000000000000000000000001 \
+        --commit "${local_change_head}" \
+        --plan-only >/dev/null \
+        2> "${fixture_dir}/local-change-branch-base-assertion.stderr"; then
+    fail 'Local branch plan accepted a mismatched base SHA assertion.'
+fi
+grep -Fq 'merge base no longer matches the asserted --base-commit' \
+    "${fixture_dir}/local-change-branch-base-assertion.stderr" ||
+    fail 'Branch base-SHA assertion rejection lost its diagnostic.'
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_branch_args[@]}" \
+        --base-commit "${local_change_base}" \
+        --commit 0000000000000000000000000000000000000002 \
+        --plan-only >/dev/null \
+        2> "${fixture_dir}/local-change-branch-head-assertion.stderr"; then
+    fail 'Local branch plan accepted a mismatched head SHA assertion.'
+fi
+grep -Fq 'no longer resolves to the asserted --commit' \
+    "${fixture_dir}/local-change-branch-head-assertion.stderr" ||
+    fail 'Branch head-SHA assertion rejection lost its diagnostic.'
+git -C "${local_change_source}" update-ref \
+    refs/remotes/origin/kap/rfc-v4 "${local_change_head}"
+git -C "${local_change_source}" config branch.kap/rfc-v4.remote origin
+git -C "${local_change_source}" config branch.kap/rfc-v4.merge \
+    refs/heads/kap/rfc-v4
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" --branch kap/rfc-v4 \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/local-change-branch-self-upstream.stderr"; then
+    fail 'Local branch planning accepted its same-name remote-tracking upstream.'
+fi
+grep -Fq \
+    'configured upstream is remote-tracking and may describe the feature branch rather than its parent' \
+    "${fixture_dir}/local-change-branch-self-upstream.stderr" ||
+    fail 'Same-branch upstream rejection lost its diagnostic.'
+git -C "${local_change_source}" update-ref -d \
+    refs/remotes/origin/kap/rfc-v4
+git -C "${local_change_source}" update-ref \
+    'refs/heads/bad;branch' "${local_change_base}"
+git -C "${local_change_source}" config branch.kap/rfc-v4.remote .
+git -C "${local_change_source}" config branch.kap/rfc-v4.merge \
+    'refs/heads/bad;branch'
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" --branch kap/rfc-v4 \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/local-change-branch-unsafe-upstream.stderr"; then
+    fail 'Local branch planning accepted an unsafe configured upstream ref.'
+fi
+grep -Fq 'has no safe configured upstream; pass --base-ref explicitly' \
+    "${fixture_dir}/local-change-branch-unsafe-upstream.stderr" ||
+    fail 'Unsafe configured-upstream rejection lost its diagnostic.'
+git -C "${local_change_source}" update-ref -d \
+    'refs/heads/bad;branch'
+git -C "${local_change_source}" branch --set-upstream-to=main kap/rfc-v4 \
+    >/dev/null
+git -C "${local_change_source}" config --unset branch.kap/rfc-v4.remote
+git -C "${local_change_source}" config --unset branch.kap/rfc-v4.merge
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" --branch kap/rfc-v4 \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/local-change-branch-no-upstream.stderr"; then
+    fail 'Local branch planning guessed a base without an upstream.'
+fi
+grep -Fq 'has no safe configured upstream; pass --base-ref explicitly' \
+    "${fixture_dir}/local-change-branch-no-upstream.stderr" ||
+    fail 'Missing branch upstream rejection lost its diagnostic.'
+git -C "${local_change_source}" branch --set-upstream-to=main kap/rfc-v4 \
+    >/dev/null
+git -C "${local_change_source}" branch origin/main "${local_change_base}"
+git -C "${local_change_source}" update-ref refs/remotes/origin/main \
+    "${local_change_base}"
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" --branch kap/rfc-v4 \
+        --base-ref origin/main \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/local-change-branch-ambiguous.stderr"; then
+    fail 'Local branch planning accepted an ambiguous base ref.'
+fi
+grep -Fq 'base ref is ambiguous; use its full refs/heads/ or refs/remotes/ name' \
+    "${fixture_dir}/local-change-branch-ambiguous.stderr" ||
+    fail 'Ambiguous branch base-ref rejection lost its diagnostic.'
+git -C "${local_change_source}" branch -D origin/main >/dev/null
+git -C "${local_change_source}" update-ref -d refs/remotes/origin/main
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" --branch main \
+        --base-ref kap/rfc-v4 \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/local-change-branch-not-head.stderr"; then
+    fail 'Local branch planning accepted a branch other than current HEAD.'
+fi
+grep -Fq 'must name the repository current branch' \
+    "${fixture_dir}/local-change-branch-not-head.stderr" ||
+    fail 'Non-HEAD local branch rejection lost its diagnostic.'
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" --branch kap/rfc-v4 \
+        --base-ref kap/rfc-v4 \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/local-change-branch-identical.stderr"; then
+    fail 'Local branch planning accepted the same branch and base ref.'
+fi
+grep -Fq 'branch and base ref are identical' \
+    "${fixture_dir}/local-change-branch-identical.stderr" ||
+    fail 'Identical branch/base-ref rejection lost its diagnostic.'
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_source}" --branch kap/rfc-v4 \
+        --base-ref missing \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/local-change-branch-missing-base.stderr"; then
+    fail 'Local branch planning accepted a missing base ref.'
+fi
+grep -Fq 'base ref was not found' \
+    "${fixture_dir}/local-change-branch-missing-base.stderr" ||
+    fail 'Missing branch base-ref rejection lost its diagnostic.'
+
+local_change_detached="${fixture_dir}/local-change-detached"
+git clone -q --no-hardlinks -- "${local_change_origin}" \
+    "${local_change_detached}"
+git -C "${local_change_detached}" branch main "${local_change_base}"
+git -C "${local_change_detached}" checkout -q --detach "${local_change_head}"
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_detached}" --branch kap/rfc-v4 \
+        --base-ref main \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/local-change-branch-detached.stderr"; then
+    fail 'Local branch planning accepted detached HEAD.'
+fi
+grep -Fq 'requires a symbolic current branch, not detached HEAD' \
+    "${fixture_dir}/local-change-branch-detached.stderr" ||
+    fail 'Detached-HEAD branch rejection lost its diagnostic.'
+
+local_change_empty="${fixture_dir}/local-change-empty"
+git init -q -b main "${local_change_empty}"
+printf 'base\n' > "${local_change_empty}/README.md"
+git -C "${local_change_empty}" add README.md
+git -C "${local_change_empty}" \
+    -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+    commit -qm base
+git -C "${local_change_empty}" switch -qc empty
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_empty}" --branch empty --base-ref main \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/local-change-branch-empty.stderr"; then
+    fail 'Local branch planning accepted an empty change range.'
+fi
+grep -Fq 'contains no commits beyond its base ref' \
+    "${fixture_dir}/local-change-branch-empty.stderr" ||
+    fail 'Empty branch range rejection lost its diagnostic.'
+
+local_change_criss_cross="${fixture_dir}/local-change-criss-cross.git"
+git init -q --bare "${local_change_criss_cross}"
+local_change_criss_tree="$(
+    git --git-dir="${local_change_criss_cross}" mktree < /dev/null
+)"
+local_change_criss_root="$(
+    printf 'root\n' |
+        git --git-dir="${local_change_criss_cross}" \
+            -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+            commit-tree "${local_change_criss_tree}"
+)"
+local_change_criss_a="$(
+    printf 'a\n' |
+        git --git-dir="${local_change_criss_cross}" \
+            -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+            commit-tree "${local_change_criss_tree}" \
+            -p "${local_change_criss_root}"
+)"
+local_change_criss_b="$(
+    printf 'b\n' |
+        git --git-dir="${local_change_criss_cross}" \
+            -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+            commit-tree "${local_change_criss_tree}" \
+            -p "${local_change_criss_root}"
+)"
+local_change_criss_head="$(
+    printf 'head\n' |
+        git --git-dir="${local_change_criss_cross}" \
+            -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+            commit-tree "${local_change_criss_tree}" \
+            -p "${local_change_criss_a}" -p "${local_change_criss_b}"
+)"
+local_change_criss_base="$(
+    printf 'base\n' |
+        git --git-dir="${local_change_criss_cross}" \
+            -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+            commit-tree "${local_change_criss_tree}" \
+            -p "${local_change_criss_b}" -p "${local_change_criss_a}"
+)"
+git --git-dir="${local_change_criss_cross}" update-ref \
+    refs/heads/feature "${local_change_criss_head}"
+git --git-dir="${local_change_criss_cross}" update-ref \
+    refs/heads/main "${local_change_criss_base}"
+git --git-dir="${local_change_criss_cross}" symbolic-ref HEAD refs/heads/feature
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_criss_cross}" \
+        --branch feature --base-ref main \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/local-change-branch-criss-cross.stderr"; then
+    fail 'Local branch planning accepted multiple merge bases.'
+fi
+grep -Fq 'must have one unambiguous merge base' \
+    "${fixture_dir}/local-change-branch-criss-cross.stderr" ||
+    fail 'Multiple merge-base rejection lost its diagnostic.'
+
+local_change_shallow_ref="${fixture_dir}/local-change-shallow-ref.git"
+git init -q --bare "${local_change_shallow_ref}"
+local_change_shallow_tree="$(
+    git --git-dir="${local_change_shallow_ref}" mktree < /dev/null
+)"
+local_change_shallow_root="$(
+    printf 'root\n' |
+        git --git-dir="${local_change_shallow_ref}" \
+            -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+            commit-tree "${local_change_shallow_tree}"
+)"
+local_change_shallow_true_base="$(
+    printf 'true base\n' |
+        git --git-dir="${local_change_shallow_ref}" \
+            -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+            commit-tree "${local_change_shallow_tree}" \
+            -p "${local_change_shallow_root}"
+)"
+local_change_shallow_boundary="$(
+    printf 'boundary\n' |
+        git --git-dir="${local_change_shallow_ref}" \
+            -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+            commit-tree "${local_change_shallow_tree}" \
+            -p "${local_change_shallow_true_base}"
+)"
+local_change_shallow_base_tip="$(
+    printf 'base tip\n' |
+        git --git-dir="${local_change_shallow_ref}" \
+            -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+            commit-tree "${local_change_shallow_tree}" \
+            -p "${local_change_shallow_boundary}" \
+            -p "${local_change_shallow_root}"
+)"
+local_change_shallow_head="$(
+    printf 'head\n' |
+        git --git-dir="${local_change_shallow_ref}" \
+            -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+            commit-tree "${local_change_shallow_tree}" \
+            -p "${local_change_shallow_true_base}"
+)"
+git --git-dir="${local_change_shallow_ref}" update-ref \
+    refs/heads/feature "${local_change_shallow_head}"
+git --git-dir="${local_change_shallow_ref}" update-ref \
+    refs/heads/main "${local_change_shallow_base_tip}"
+git --git-dir="${local_change_shallow_ref}" symbolic-ref HEAD \
+    refs/heads/feature
+printf '%s\n' "${local_change_shallow_boundary}" \
+    > "${local_change_shallow_ref}/shallow"
+chmod 0644 -- "${local_change_shallow_ref}/shallow"
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_shallow_ref}" \
+        --branch feature --base-ref main \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/local-change-branch-shallow.stderr"; then
+    fail 'Local branch planning trusted a merge base across a shallow boundary.'
+fi
+grep -Fq 'shallow history cannot prove the selected base ref merge base' \
+    "${fixture_dir}/local-change-branch-shallow.stderr" ||
+    fail 'Shallow branch merge-base rejection lost its diagnostic.'
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World \
+        --branch kap/rfc-v4 --base-ref main \
+        --scope 1 --security-scans 1 --non-interactive --plan-only \
+        >/dev/null 2> "${fixture_dir}/remote-change-branch.stderr"; then
+    fail 'Remote planning accepted branch refs despite offline planning.'
+fi
+grep -Fq -- \
+    '--branch currently requires exactly one explicit --repo-path source' \
+    "${fixture_dir}/remote-change-branch.stderr" ||
+    fail 'Remote branch-ref rejection lost its diagnostic.'
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" --repo-path "${local_change_source}" \
+        --base-ref main --scope 1 --security-scans 1 \
+        --non-interactive --plan-only >/dev/null 2>&1; then
+    fail 'Runner accepted --base-ref without --branch.'
+fi
+unsafe_branch_values=(
+    'kap/rfc-v4~1'
+    'bad branch'
+    "bad'branch"
+    'bad;branch'
+    'bad$branch'
+    '@{-1}'
+    $'bad\033'
+    $'bad\u202e'
+)
+unsafe_branch_values+=("$(printf 'bad\377')")
+unsafe_branch_values+=("$(printf 'caf\303\251')")
+unsafe_branch_index=0
+for unsafe_branch_value in "${unsafe_branch_values[@]}"; do
+    unsafe_branch_index=$((unsafe_branch_index + 1))
+    unsafe_branch_stderr="${fixture_dir}/local-change-unsafe-branch-${unsafe_branch_index}.stderr"
+    if COPILOT_HOME="${metadata_copilot_home}" \
+        PATH="${local_test_bin}:${PATH}" \
+        "${RUNNER}" --repo-path "${local_change_source}" \
+            --branch "${unsafe_branch_value}" --base-ref main \
+            --scope 1 --security-scans 1 \
+            --non-interactive --plan-only >/dev/null \
+            2> "${unsafe_branch_stderr}"; then
+        fail 'Runner accepted unsafe bytes or revision syntax as a branch name.'
+    fi
+    grep -Fq -- '--branch must match' "${unsafe_branch_stderr}" ||
+        fail 'Unsafe branch value failed after the branch grammar check.'
+done
+unsafe_base_ref_values=(
+    "main'x"
+    'main;x'
+    '@{-1}'
+    '-main'
+    $'main\u202e'
+)
+unsafe_base_ref_values+=("$(printf 'main\377')")
+unsafe_base_ref_values+=("$(printf 'caf\303\251')")
+unsafe_base_ref_index=0
+for unsafe_base_ref_value in "${unsafe_base_ref_values[@]}"; do
+    unsafe_base_ref_index=$((unsafe_base_ref_index + 1))
+    unsafe_base_ref_stderr="${fixture_dir}/local-change-unsafe-base-ref-${unsafe_base_ref_index}.stderr"
+    if COPILOT_HOME="${metadata_copilot_home}" \
+        PATH="${local_test_bin}:${PATH}" \
+        "${RUNNER}" --repo-path "${local_change_source}" \
+            --branch kap/rfc-v4 --base-ref "${unsafe_base_ref_value}" \
+            --scope 1 --security-scans 1 \
+            --non-interactive --plan-only >/dev/null \
+            2> "${unsafe_base_ref_stderr}"; then
+        fail 'Runner accepted unsafe bytes or revision syntax as a base ref.'
+    fi
+    grep -Fq -- '--base-ref must use only ASCII' \
+        "${unsafe_base_ref_stderr}" ||
+        fail 'Unsafe base-ref value failed after the base-ref grammar check.'
+done
+branch_ref_non_c_locale="$(
+    locale -a 2>/dev/null |
+        grep -Ei '^(en_US|de_DE|fr_FR)\.(utf-?8|UTF-?8)$' |
+        head -n 1 || true
+)"
+if [[ -n "${branch_ref_non_c_locale}" ]]; then
+    if LC_ALL="${branch_ref_non_c_locale}" \
+        COPILOT_HOME="${metadata_copilot_home}" \
+        PATH="${local_test_bin}:${PATH}" \
+        "${RUNNER}" --repo-path "${local_change_source}" \
+            --branch "$(printf 'caf\303\251')" --base-ref main \
+            --scope 1 --security-scans 1 \
+            --non-interactive --plan-only >/dev/null \
+            2> "${fixture_dir}/local-change-branch-locale.stderr"; then
+        fail 'Runner branch grammar became locale-dependent.'
+    fi
+    grep -Fq -- '--branch must match' \
+        "${fixture_dir}/local-change-branch-locale.stderr" ||
+        fail 'Non-C locale branch value failed after the grammar check.'
+fi
+local_change_ref_move="${fixture_dir}/local-change-ref-move"
+git clone -q --no-hardlinks -- "${local_change_origin}" \
+    "${local_change_ref_move}"
+git -C "${local_change_ref_move}" branch main "${local_change_base}"
+local_change_ref_move_plan="${fixture_dir}/local-change-ref-move-plan.json"
+if ! COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_ref_move}" \
+        --branch kap/rfc-v4 --base-ref main \
+        --scope 1 --security-scans 1 \
+        --workspace-root "${fixture_dir}/local-change-ref-move-workspace" \
+        --output-root "${fixture_dir}/local-change-ref-move-output" \
+        --non-interactive --plan-only > "${local_change_ref_move_plan}"; then
+    fail 'Branch movement fixture could not be planned.'
+fi
+local_change_ref_move_hash="$(
+    node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).ApprovalHash' \
+        "${local_change_ref_move_plan}"
+)"
+printf 'moved branch\n' >> "${local_change_ref_move}/README.md"
+git -C "${local_change_ref_move}" add README.md
+git -C "${local_change_ref_move}" \
+    -c user.name=Fixture -c user.email="${fixture_local_repo_email}" \
+    commit -qm 'Move selected branch'
+if COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo-path "${local_change_ref_move}" \
+        --branch kap/rfc-v4 --base-ref main \
+        --scope 1 --security-scans 1 \
+        --workspace-root "${fixture_dir}/local-change-ref-move-workspace" \
+        --output-root "${fixture_dir}/local-change-ref-move-output" \
+        --expected-plan-hash "${local_change_ref_move_hash}" \
+        --non-interactive >/dev/null \
+        2> "${fixture_dir}/local-change-ref-move.stderr"; then
+    fail 'A moved local branch retained its earlier plan approval.'
+fi
+grep -Fq 'approved plan changed; regenerate and reconfirm' \
+    "${fixture_dir}/local-change-ref-move.stderr" &&
+    [[ ! -e "${fixture_dir}/local-change-ref-move-workspace" &&
+        ! -e "${fixture_dir}/local-change-ref-move-output" ]] ||
+    fail 'Moved branch rejection created review side effects or lost its diagnostic.'
 if ! COPILOT_HOME="${metadata_copilot_home}" \
     PATH="${local_test_bin}:${PATH}" \
     "${RUNNER}" "${local_change_args[@]}" \
@@ -15208,6 +15729,72 @@ if (!request.includes("RHYOLITE_CHANGE_REVIEW_V1") ||
     request.includes("dirty worktree line") ||
     request.includes("untracked change-review file")) {
   throw new Error("proposed-change request lost its range or included dirty content");
+}
+JS
+
+local_change_branch_confirmed_plan="${fixture_dir}/local-change-branch-confirmed-plan.json"
+if ! COPILOT_HOME="${metadata_copilot_home}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_branch_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --plan-only > "${local_change_branch_confirmed_plan}"; then
+    fail 'Affirmed local branch/base-ref plan failed.'
+fi
+local_change_branch_hash="$(
+    node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).ApprovalHash' \
+        "${local_change_branch_confirmed_plan}"
+)"
+local_change_branch_log="${fixture_dir}/local-change-branch-copilot.log"
+: > "${local_change_branch_log}"
+if ! MOCK_LOG="${local_change_branch_log}" \
+    MOCK_EXPECT_USER='keychain-user' \
+    MOCK_EXPECT_PLAINTEXT=0 \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${runtime_tmp}" \
+    XDG_STATE_HOME="${local_change_state}" \
+    RHYOLITE_LAUNCHER_SESSION_DIR="${local_change_session}" \
+    PATH="${local_test_bin}:${PATH}" \
+    "${RUNNER}" "${local_change_branch_args[@]}" \
+        --local-provider-consent "${local_change_provider}" \
+        --expected-plan-hash "${local_change_branch_hash}" \
+        > "${fixture_dir}/local-change-branch.stdout" \
+        2> "${fixture_dir}/local-change-branch.stderr"; then
+    cat -- \
+        "${fixture_dir}/local-change-branch.stdout" \
+        "${fixture_dir}/local-change-branch.stderr" >&2
+    fail 'Mock local branch/base-ref proposed-change review failed.'
+fi
+local_change_branch_run="$(
+    find "${fixture_dir}/local-change-branch-output" \
+        -mindepth 1 -maxdepth 1 -type d | head -n 1
+)"
+local_change_branch_result="$(
+    find "${local_change_branch_run}" -mindepth 1 -maxdepth 1 -type d |
+        head -n 1
+)"
+node - \
+    "${local_change_branch_run}" \
+    "${local_change_branch_result}" \
+    "${local_change_base}" \
+    "${local_change_head}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const [run, result, base, head] = process.argv.slice(2);
+const plan = JSON.parse(fs.readFileSync(path.join(run, "review-plan.json"), "utf8"));
+const state = JSON.parse(fs.readFileSync(path.join(result, "state.json"), "utf8"));
+const selection = state.ChangeReview?.RefSelection;
+const manifest = fs.readFileSync(state.ChangeReview.Manifest, "utf8");
+if (plan.ChangeReview?.RefSelection?.BaseMode !== "explicit" ||
+    selection?.HeadRef !== "refs/heads/kap/rfc-v4" ||
+    selection?.BaseRef !== "refs/heads/main" ||
+    selection?.BaseMode !== "explicit" ||
+    selection?.BaseRefTipCommit !== base ||
+    state.ChangeReview.BaseCommit !== base ||
+    state.ChangeReview.HeadCommit !== head ||
+    !manifest.includes("Head ref: refs/heads/kap/rfc-v4") ||
+    !manifest.includes("Base ref: refs/heads/main") ||
+    !manifest.includes(`Base ref tip commit: ${base}`)) {
+  throw new Error("saved local branch/base-ref review identity is invalid");
 }
 JS
 
@@ -15927,6 +16514,63 @@ if (alias.Sources[0].LocalPath !== physical.Sources[0].LocalPath ||
 JS
 
 local_launcher_log="${fixture_dir}/local-launcher-stub.bin"
+rm -f -- "${local_launcher_log}"
+if XDG_STATE_HOME="${launcher_state_home}" \
+    RHYOLITE_STUB_LOG="${local_launcher_log}" \
+    PATH="${launcher_mock_bin}:${PATH}" \
+    "${launcher_link}" \
+        --repo-path "${local_change_source}" \
+        --branch 'bad;branch' --base-ref main \
+        >/dev/null 2> "${fixture_dir}/launcher-unsafe-branch.stderr"; then
+    fail 'Launcher accepted an unsafe local branch name.'
+fi
+grep -Fq 'The requested local branch is invalid.' \
+    "${fixture_dir}/launcher-unsafe-branch.stderr" &&
+    [[ ! -e "${local_launcher_log}" ]] ||
+    fail 'Unsafe launcher branch validation started a model session.'
+if [[ -n "${branch_ref_non_c_locale}" ]]; then
+    if LC_ALL="${branch_ref_non_c_locale}" \
+        XDG_STATE_HOME="${launcher_state_home}" \
+        RHYOLITE_STUB_LOG="${local_launcher_log}" \
+        PATH="${launcher_mock_bin}:${PATH}" \
+        "${launcher_link}" \
+            --repo-path "${local_change_source}" \
+            --branch "$(printf 'caf\303\251')" --base-ref main \
+            >/dev/null \
+            2> "${fixture_dir}/launcher-nonascii-branch.stderr"; then
+        fail 'Launcher branch grammar became locale-dependent.'
+    fi
+    grep -Fq 'The requested local branch is invalid.' \
+        "${fixture_dir}/launcher-nonascii-branch.stderr" &&
+        [[ ! -e "${local_launcher_log}" ]] ||
+        fail 'Non-ASCII launcher branch validation started a model session.'
+fi
+if XDG_STATE_HOME="${launcher_state_home}" \
+    RHYOLITE_STUB_LOG="${local_launcher_log}" \
+    PATH="${launcher_mock_bin}:${PATH}" \
+    "${launcher_link}" \
+        --repo-path "${local_change_source}" \
+        --branch kap/rfc-v4 --base-ref "main'x" \
+        >/dev/null 2> "${fixture_dir}/launcher-unsafe-base-ref.stderr"; then
+    fail 'Launcher accepted an unsafe local base ref.'
+fi
+grep -Fq 'The requested base ref is invalid.' \
+    "${fixture_dir}/launcher-unsafe-base-ref.stderr" &&
+    [[ ! -e "${local_launcher_log}" ]] ||
+    fail 'Unsafe launcher base-ref validation started a model session.'
+if XDG_STATE_HOME="${launcher_state_home}" \
+    RHYOLITE_STUB_LOG="${local_launcher_log}" \
+    PATH="${launcher_mock_bin}:${PATH}" \
+    "${launcher_link}" \
+        --repo https://github.com/octocat/Hello-World \
+        --branch feature --base-ref main --auto-defaults \
+        >/dev/null 2> "${fixture_dir}/launcher-remote-branch.stderr"; then
+    fail 'Launcher accepted branch-ref selection for a remote source.'
+fi
+grep -Fq 'Branch-ref review currently requires one explicit local source.' \
+    "${fixture_dir}/launcher-remote-branch.stderr" &&
+    [[ ! -e "${local_launcher_log}" ]] ||
+    fail 'Remote launcher branch validation started a model session.'
 python3 -I - \
     "${launcher_link}" "${local_source}" "${local_launcher_log}" \
     "${launcher_mock_bin}:${PATH}" "${launcher_state_home}" \
@@ -16161,10 +16805,10 @@ arguments = [
     launcher,
     "--repo-path",
     source,
-    "--base-commit",
-    base,
-    "--commit",
-    head,
+    "--branch",
+    "kap/rfc-v4",
+    "--base-ref",
+    "main",
     "--scope",
     "2",
     "--research-subject-url",
@@ -16183,11 +16827,11 @@ arguments = [
 ]
 
 
-def launch(second_answer, type_ahead=False):
+def launch(second_answer, type_ahead=False, launch_arguments=arguments):
     log.unlink(missing_ok=True)
     master, slave = pty.openpty()
     process = subprocess.Popen(
-        arguments,
+        launch_arguments,
         stdin=slave,
         stdout=slave,
         stderr=slave,
@@ -16330,6 +16974,8 @@ for fragment in (
     "LocalResearchConsent=" + provider,
     "Scope=2",
     "ResearchSubjectUrl=" + subject,
+    "Branch=kap/rfc-v4",
+    "BaseRef=main",
     "BaseCommit=" + base,
     "Commit=" + head,
     "SecurityScans=2",
@@ -16340,6 +16986,41 @@ for fragment in (
         raise AssertionError("launcher setup block is missing " + fragment)
 if "\nSource=" in prompt:
     raise AssertionError("public research subject became a reviewed source")
+
+sha_arguments = [
+    launcher,
+    "--repo-path",
+    source,
+    "--base-commit",
+    base,
+    "--commit",
+    head,
+    "--scope",
+    "2",
+    "--research-subject-url",
+    subject,
+    "--security-scans",
+    "2",
+    "--scan-model",
+    "claude-opus-5.5:max",
+    "--model",
+    "gpt-5.6-sol",
+    "--reasoning-effort",
+    "max",
+    "--context",
+    "long_context",
+    "--auto-defaults",
+]
+launch(b"I AUTHORIZE PUBLIC RESEARCH", launch_arguments=sha_arguments)
+sha_fields = log.read_bytes().decode("utf-8").split("\0")
+sha_prompt = sha_fields[sha_fields.index("-i") + 1]
+if (
+    "BaseCommit=" + base not in sha_prompt
+    or "Commit=" + head not in sha_prompt
+    or "Branch=" in sha_prompt
+    or "BaseRef=" in sha_prompt
+):
+    raise AssertionError("SHA-only local launcher setup regressed")
 PY
 
 python3 -I - \

@@ -220,6 +220,15 @@ SUGGEST_SCAN_MODELS=0
 REQUESTED_COMMIT=""
 CHANGE_BASE_COMMIT=""
 CHANGE_REVIEW_MODE=0
+CHANGE_REF_SELECTION=0
+CHANGE_HEAD_BRANCH=""
+CHANGE_BASE_REF_INPUT=""
+CHANGE_HEAD_REF=""
+CHANGE_BASE_REF=""
+CHANGE_BASE_REF_MODE=""
+CHANGE_BASE_REF_TIP=""
+CHANGE_EXPECTED_HEAD_COMMIT=""
+CHANGE_EXPECTED_BASE_COMMIT=""
 CHANGE_REVIEW_PROTOCOL='RHYOLITE_CHANGE_REVIEW_V1'
 CHANGE_SECURITY_CONTEXT_VERSION=1
 CHANGE_RESEARCH_CONTEXT_VERSION=1
@@ -310,6 +319,11 @@ Options:
                                    repository; Copilot and Claude support scopes
                                    1-3 and 1-6 security scans; Codex supports
                                    scope 1 with one integrated security pass
+  --branch BRANCH                  Resolve one current local branch tip as the
+                                   proposed-change head; requires --repo-path
+  --base-ref REF                   Resolve the branch's base from this local or
+                                   remote-tracking ref; without it, use the
+                                   branch's configured upstream or fail
   --harness ID                     Review harness: copilot (default), claude, or codex
   --model MODEL                    gpt-5.6-sol (recommended), claude-opus-5.5,
                                    claude-fable-5.1,
@@ -1655,6 +1669,31 @@ require_value() {
     fi
 }
 
+valid_local_branch_selector() {
+    local value="$1"
+    local LC_ALL=C
+
+    [[ "${value}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] &&
+        git check-ref-format "refs/heads/${value}" >/dev/null 2>&1
+}
+
+valid_local_base_ref_selector() {
+    local value="$1"
+    local LC_ALL=C
+
+    [[ "${value}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$ ]] ||
+        return 1
+    case "${value}" in
+        refs/heads/*|refs/remotes/*)
+            git check-ref-format "${value}" >/dev/null 2>&1
+            ;;
+        *)
+            git check-ref-format "refs/heads/${value}" >/dev/null 2>&1 &&
+                git check-ref-format "refs/remotes/${value}" >/dev/null 2>&1
+            ;;
+    esac
+}
+
 is_interactive_console() {
     ((NON_INTERACTIVE == 0)) && [[ -t 0 && -t 1 ]]
 }
@@ -2893,6 +2932,7 @@ snapshot_transport_json_member() {
 change_review_plan_json() {
     local local_source='null'
     local planned_metrics='null'
+    local ref_selection_member=''
 
     if ((CHANGE_REVIEW_MODE == 0)); then
         printf 'null'
@@ -2913,12 +2953,22 @@ change_review_plan_json() {
                 "${CHANGE_PLAN_BASE_FILE_BYTES}"
         )"
     fi
-    printf '{"Protocol":"%s","SecurityContextVersion":%s,"ResearchContextVersion":%s,"BaseCommit":"%s","HeadCommit":"%s","Range":"base..head","BaseMustBeAncestor":true,"MergeCommits":"rejected","Scope":"patchset-and-affected-context","Evidence":{"Mode":"head-snapshot-plus-unified-diff-and-changed-base-files","PatchFormat":"git-diff --no-ext-diff --no-textconv --binary --full-index --find-renames --find-copies with empty-tree attributes","TextEncoding":"utf8-invalid-and-control-bytes-escaped-v1","ChangedPathLimit":%s,"PatchByteLimit":%s,"BaseFilesByteLimit":%s,"CommitLimit":%s},"LocalSource":%s,"PlannedMetrics":%s}' \
+    if ((CHANGE_REF_SELECTION)); then
+        ref_selection_member="$(
+            printf ',"RefSelection":{"HeadRef":"%s","BaseRef":"%s","BaseMode":"%s","BaseRefTipCommit":"%s"}' \
+                "$(json_escape "${CHANGE_HEAD_REF}")" \
+                "$(json_escape "${CHANGE_BASE_REF}")" \
+                "$(json_escape "${CHANGE_BASE_REF_MODE}")" \
+                "${CHANGE_BASE_REF_TIP}"
+        )"
+    fi
+    printf '{"Protocol":"%s","SecurityContextVersion":%s,"ResearchContextVersion":%s,"BaseCommit":"%s","HeadCommit":"%s"%s,"Range":"base..head","BaseMustBeAncestor":true,"MergeCommits":"rejected","Scope":"patchset-and-affected-context","Evidence":{"Mode":"head-snapshot-plus-unified-diff-and-changed-base-files","PatchFormat":"git-diff --no-ext-diff --no-textconv --binary --full-index --find-renames --find-copies with empty-tree attributes","TextEncoding":"utf8-invalid-and-control-bytes-escaped-v1","ChangedPathLimit":%s,"PatchByteLimit":%s,"BaseFilesByteLimit":%s,"CommitLimit":%s},"LocalSource":%s,"PlannedMetrics":%s}' \
         "${CHANGE_REVIEW_PROTOCOL}" \
         "${CHANGE_SECURITY_CONTEXT_VERSION}" \
         "${CHANGE_RESEARCH_CONTEXT_VERSION}" \
         "${CHANGE_BASE_COMMIT}" \
         "${REQUESTED_COMMIT}" \
+        "${ref_selection_member}" \
         "${CHANGE_REVIEW_CHANGED_PATH_MAX_COUNT}" \
         "${CHANGE_REVIEW_PATCH_MAX_BYTES}" \
         "${CHANGE_REVIEW_BASE_FILES_MAX_BYTES}" \
@@ -3091,6 +3141,13 @@ write_review_plan_text() {
     printf '%-20s %s\n' 'Output root:' "${OUTPUT_ROOT}"
     if ((CHANGE_REVIEW_MODE)); then
         printf '%-20s %s\n' 'Review mode:' 'proposed change'
+        if ((CHANGE_REF_SELECTION)); then
+            printf '%-20s %s\n' 'Head branch:' "${CHANGE_HEAD_REF}"
+            printf '%-20s %s (%s)\n' \
+                'Base ref:' "${CHANGE_BASE_REF}" "${CHANGE_BASE_REF_MODE}"
+            printf '%-20s %s\n' \
+                'Base ref tip:' "${CHANGE_BASE_REF_TIP}"
+        fi
         printf '%-20s %s\n' 'Base commit:' "${CHANGE_BASE_COMMIT}"
         printf '%-20s %s\n' 'Head commit:' "${REQUESTED_COMMIT}"
         printf '%-20s %s\n' 'Patchset range:' \
@@ -3374,6 +3431,24 @@ while (($# > 0)); do
             CHANGE_BASE_COMMIT="$2"
             shift 2
             ;;
+        --branch)
+            require_value "$1" "${2-}"
+            [[ -z "${CHANGE_HEAD_BRANCH}" ]] || {
+                printf '%s\n' '--branch may be specified only once.' >&2
+                exit 2
+            }
+            CHANGE_HEAD_BRANCH="$2"
+            shift 2
+            ;;
+        --base-ref)
+            require_value "$1" "${2-}"
+            [[ -z "${CHANGE_BASE_REF_INPUT}" ]] || {
+                printf '%s\n' '--base-ref may be specified only once.' >&2
+                exit 2
+            }
+            CHANGE_BASE_REF_INPUT="$2"
+            shift 2
+            ;;
         --harness)
             require_value "$1" "${2-}"
             REQUESTED_HARNESS="$2"
@@ -3537,7 +3612,9 @@ while (($# > 0)); do
     esac
 done
 
-[[ -z "${CHANGE_BASE_COMMIT}" ]] || CHANGE_REVIEW_MODE=1
+if [[ -n "${CHANGE_BASE_COMMIT}" || -n "${CHANGE_HEAD_BRANCH}" ]]; then
+    CHANGE_REVIEW_MODE=1
+fi
 
 if ! HARNESS="$(rhyolite_harness_resolve "${REQUESTED_HARNESS}")"; then
     print_runner_error \
@@ -5020,6 +5097,43 @@ if ((source_count == 0)); then
     printf 'No repository URLs or explicit local paths were provided.\n' >&2
     exit 2
 fi
+if [[ -n "${CHANGE_BASE_REF_INPUT}" && -z "${CHANGE_HEAD_BRANCH}" ]]; then
+    printf '%s\n' '--base-ref requires --branch.' >&2
+    exit 2
+fi
+if [[ -n "${CHANGE_HEAD_BRANCH}" ]]; then
+    CHANGE_REF_SELECTION=1
+    if ((${#local_repositories[@]} != 1 || ${#repositories[@]} != 0)) ||
+        [[ -n "${repository_file}" ]]; then
+        printf '%s\n' \
+            '--branch currently requires exactly one explicit --repo-path source; remote ref planning remains offline.' >&2
+        exit 2
+    fi
+    valid_local_branch_selector "${CHANGE_HEAD_BRANCH}" || {
+        printf '%s\n' \
+            '--branch must match ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ and be one safe local branch name.' >&2
+        exit 2
+    }
+    if [[ -n "${CHANGE_BASE_REF_INPUT}" ]]; then
+        valid_local_base_ref_selector "${CHANGE_BASE_REF_INPUT}" || {
+            printf '%s\n' \
+                '--base-ref must use only ASCII letters, digits, dot, underscore, slash, and hyphen and name one safe local or remote-tracking ref.' >&2
+            exit 2
+        }
+    fi
+    if { [[ -n "${REQUESTED_COMMIT}" ]] &&
+        [[ -z "${CHANGE_BASE_COMMIT}" ]]; } ||
+        { [[ -z "${REQUESTED_COMMIT}" ]] &&
+            [[ -n "${CHANGE_BASE_COMMIT}" ]]; }; then
+        printf '%s\n' \
+            '--branch may use --base-commit and --commit only as one complete resolved-SHA assertion pair.' >&2
+        exit 2
+    fi
+    if [[ -n "${REUSE_SCANS_INPUT}" ]]; then
+        printf '%s\n' 'Change review does not support --reuse-scans.' >&2
+        exit 2
+    fi
+fi
 if [[ -n "${LOCAL_CONSENT_PROVIDER}" ]] &&
     ((${#local_repositories[@]} == 0)); then
     printf '%s\n' '--local-provider-consent requires --repo-path.' >&2
@@ -5091,6 +5205,10 @@ if [[ -n "${CHANGE_BASE_COMMIT}" ]]; then
     fi
 elif [[ -n "${REQUESTED_COMMIT}" ]]; then
     REQUESTED_COMMIT="${REQUESTED_COMMIT,,}"
+fi
+if ((CHANGE_REF_SELECTION)); then
+    CHANGE_EXPECTED_HEAD_COMMIT="${REQUESTED_COMMIT}"
+    CHANGE_EXPECTED_BASE_COMMIT="${CHANGE_BASE_COMMIT}"
 fi
 
 if [[ -n "${PROVENANCE_LOOKBACK_MONTHS}" ]]; then
@@ -6064,6 +6182,162 @@ sys.stdout.buffer.write("".join(escaped).encode("utf-8"))
 '
 }
 
+resolve_local_change_refs() {
+    local git_dir="$1"
+    local path="$2"
+    local head_ref="refs/heads/${CHANGE_HEAD_BRANCH}"
+    local current_head_ref
+    local head_commit base_ref='' base_tip merge_output base_history
+    local shallow_boundary
+    local -a base_candidates=() merge_bases=()
+
+    head_commit="$(
+        local_source_git --git-dir="${git_dir}" \
+            rev-parse --verify "${head_ref}^{commit}" 2>/dev/null
+    )" || {
+        printf 'Local change-review branch was not found: %s (%s)\n' \
+            "${CHANGE_HEAD_BRANCH}" "${path}" >&2
+        return 1
+    }
+    [[ "${head_commit}" =~ ^[0-9a-f]{40}$ ]] || return 1
+    current_head_ref="$(
+        local_source_git --git-dir="${git_dir}" \
+            symbolic-ref -q HEAD 2>/dev/null
+    )" || {
+        printf 'Local --branch requires a symbolic current branch, not detached HEAD: %s (%s)\n' \
+            "${CHANGE_HEAD_BRANCH}" "${path}" >&2
+        return 1
+    }
+    [[ "${current_head_ref}" == "${head_ref}" ]] || {
+        printf 'Local --branch must name the repository current branch: %s (current %s; %s)\n' \
+            "${CHANGE_HEAD_BRANCH}" "${current_head_ref}" "${path}" >&2
+        return 1
+    }
+    [[ "${head_commit}" == "${LOCAL_SOURCE_COMMIT}" ]] || {
+        printf 'Local --branch must name the repository current committed HEAD: %s (%s)\n' \
+            "${CHANGE_HEAD_BRANCH}" "${path}" >&2
+        return 1
+    }
+
+    if [[ -n "${CHANGE_BASE_REF_INPUT}" ]]; then
+        CHANGE_BASE_REF_MODE='explicit'
+        case "${CHANGE_BASE_REF_INPUT}" in
+            refs/heads/*|refs/remotes/*)
+                if local_source_git --git-dir="${git_dir}" \
+                    show-ref --verify --quiet "${CHANGE_BASE_REF_INPUT}"; then
+                    base_candidates+=("${CHANGE_BASE_REF_INPUT}")
+                fi
+                ;;
+            *)
+                if local_source_git --git-dir="${git_dir}" \
+                    show-ref --verify --quiet \
+                    "refs/heads/${CHANGE_BASE_REF_INPUT}"; then
+                    base_candidates+=("refs/heads/${CHANGE_BASE_REF_INPUT}")
+                fi
+                if local_source_git --git-dir="${git_dir}" \
+                    show-ref --verify --quiet \
+                    "refs/remotes/${CHANGE_BASE_REF_INPUT}"; then
+                    base_candidates+=("refs/remotes/${CHANGE_BASE_REF_INPUT}")
+                fi
+                ;;
+        esac
+        if ((${#base_candidates[@]} == 0)); then
+            printf 'Local change-review base ref was not found: %s (%s)\n' \
+                "${CHANGE_BASE_REF_INPUT}" "${path}" >&2
+            return 1
+        fi
+        if ((${#base_candidates[@]} != 1)); then
+            printf 'Local change-review base ref is ambiguous; use its full refs/heads/ or refs/remotes/ name: %s (%s)\n' \
+                "${CHANGE_BASE_REF_INPUT}" "${path}" >&2
+            return 1
+        fi
+        base_ref="${base_candidates[0]}"
+    else
+        CHANGE_BASE_REF_MODE='upstream'
+        base_ref="$(
+            local_source_git --git-dir="${git_dir}" \
+                for-each-ref '--format=%(upstream)' "${head_ref}"
+        )" || return 1
+        [[ "${base_ref}" == refs/heads/* ||
+            "${base_ref}" == refs/remotes/* ]] &&
+            valid_local_base_ref_selector "${base_ref}" || {
+            printf 'Local --branch has no safe configured upstream; pass --base-ref explicitly: %s (%s)\n' \
+                "${CHANGE_HEAD_BRANCH}" "${path}" >&2
+            return 1
+        }
+        if [[ "${base_ref}" == refs/remotes/* ]]; then
+            printf 'Local --branch configured upstream is remote-tracking and may describe the feature branch rather than its parent; pass --base-ref explicitly: %s (%s)\n' \
+                "${base_ref}" "${path}" >&2
+            return 1
+        fi
+    fi
+    [[ "${base_ref}" != "${head_ref}" ]] || {
+        printf 'Local change-review branch and base ref are identical: %s (%s)\n' \
+            "${head_ref}" "${path}" >&2
+        return 1
+    }
+    base_tip="$(
+        local_source_git --git-dir="${git_dir}" \
+            rev-parse --verify "${base_ref}^{commit}" 2>/dev/null
+    )" || {
+        printf 'Local change-review base ref has no readable commit: %s (%s)\n' \
+            "${base_ref}" "${path}" >&2
+        return 1
+    }
+    merge_output="$(
+        local_source_git --git-dir="${git_dir}" \
+            merge-base --all "${base_tip}" "${head_commit}" 2>/dev/null
+    )" || {
+        printf 'Local change-review branch and base ref have no merge base: %s and %s (%s)\n' \
+            "${head_ref}" "${base_ref}" "${path}" >&2
+        return 1
+    }
+    mapfile -t merge_bases <<< "${merge_output}"
+    if ((${#merge_bases[@]} != 1)) ||
+        [[ ! "${merge_bases[0]}" =~ ^[0-9a-f]{40}$ ]]; then
+        printf 'Local change-review branch and base ref must have one unambiguous merge base: %s and %s (%s)\n' \
+            "${head_ref}" "${base_ref}" "${path}" >&2
+        return 1
+    fi
+    [[ "${merge_bases[0]}" != "${head_commit}" ]] || {
+        printf 'Local change-review branch contains no commits beyond its base ref: %s (%s)\n' \
+            "${head_ref}" "${path}" >&2
+        return 1
+    }
+    if ((LOCAL_SOURCE_SHALLOW)); then
+        base_history="$(
+            local_source_git --git-dir="${git_dir}" \
+                rev-list "${merge_bases[0]}..${base_tip}" 2>/dev/null
+        )" || return 1
+        while IFS= read -r shallow_boundary ||
+            [[ -n "${shallow_boundary}" ]]; do
+            if grep -Fxq -- "${shallow_boundary}" <<< "${base_history}"; then
+                printf 'Local shallow history cannot prove the selected base ref merge base; use complete history or exact SHA selection: %s (%s)\n' \
+                    "${base_ref}" "${path}" >&2
+                return 1
+            fi
+        done < "${git_dir}/shallow"
+    fi
+    if [[ -n "${CHANGE_EXPECTED_HEAD_COMMIT}" &&
+        "${head_commit}" != "${CHANGE_EXPECTED_HEAD_COMMIT}" ]]; then
+        printf 'Local --branch no longer resolves to the asserted --commit: %s (%s)\n' \
+            "${head_ref}" "${path}" >&2
+        return 1
+    fi
+    if [[ -n "${CHANGE_EXPECTED_BASE_COMMIT}" &&
+        "${merge_bases[0]}" != "${CHANGE_EXPECTED_BASE_COMMIT}" ]]; then
+        printf 'Local --base-ref merge base no longer matches the asserted --base-commit: %s (%s)\n' \
+            "${base_ref}" "${path}" >&2
+        return 1
+    fi
+
+    CHANGE_HEAD_REF="${head_ref}"
+    CHANGE_BASE_REF="${base_ref}"
+    CHANGE_BASE_REF_TIP="${base_tip}"
+    REQUESTED_COMMIT="${head_commit}"
+    CHANGE_BASE_COMMIT="${merge_bases[0]}"
+}
+
 LOCAL_SOURCE_IDENTITY=""
 LOCAL_SOURCE_COMMIT=""
 LOCAL_SOURCE_SHALLOW=0
@@ -6295,6 +6569,9 @@ inspect_local_repository() {
             "${path}" >&2
         return 1
     }
+    if ((CHANGE_REF_SELECTION)); then
+        resolve_local_change_refs "${git_dir}" "${path}" || return 1
+    fi
     if ((CHANGE_REVIEW_MODE)); then
         local_source_git --git-dir="${git_dir}" \
             cat-file -e "${CHANGE_BASE_COMMIT}^{commit}" 2>/dev/null &&
@@ -6493,9 +6770,20 @@ verify_local_repository() {
     local path="$1"
     local expected_identity="$2"
     local expected_commit="$3"
+    local expected_research_brief="${LOCAL_RESEARCH_BRIEF}"
     local expected_research_brief_sha256="${LOCAL_RESEARCH_BRIEF_SHA256}"
+    local expected_change_base_commit="${CHANGE_BASE_COMMIT}"
+    local expected_change_head_ref="${CHANGE_HEAD_REF}"
+    local expected_change_base_ref="${CHANGE_BASE_REF}"
+    local expected_change_base_ref_mode="${CHANGE_BASE_REF_MODE}"
+    local expected_change_base_ref_tip="${CHANGE_BASE_REF_TIP}"
+    local expected_plan_commit_count="${CHANGE_PLAN_COMMIT_COUNT}"
+    local expected_plan_changed_path_count="${CHANGE_PLAN_CHANGED_PATH_COUNT}"
+    local expected_plan_additions="${CHANGE_PLAN_ADDITIONS}"
+    local expected_plan_deletions="${CHANGE_PLAN_DELETIONS}"
+    local expected_plan_base_file_bytes="${CHANGE_PLAN_BASE_FILE_BYTES}"
 
-    inspect_local_repository "${path}" &&
+    if inspect_local_repository "${path}" &&
         [[ "${LOCAL_SOURCE_IDENTITY}" == "${expected_identity}" &&
             "${LOCAL_SOURCE_COMMIT}" == "${expected_commit}" ]] &&
         {
@@ -6506,15 +6794,43 @@ verify_local_repository() {
                     "${CHANGE_LOCAL_SHALLOW_DIGEST}" ]]
         } &&
         {
+            ((CHANGE_REF_SELECTION == 0)) ||
+                [[ "${REQUESTED_COMMIT}" == "${expected_commit}" &&
+                    "${CHANGE_BASE_COMMIT}" == \
+                    "${expected_change_base_commit}" &&
+                    "${CHANGE_HEAD_REF}" == "${expected_change_head_ref}" &&
+                    "${CHANGE_BASE_REF}" == "${expected_change_base_ref}" &&
+                    "${CHANGE_BASE_REF_MODE}" == \
+                    "${expected_change_base_ref_mode}" &&
+                    "${CHANGE_BASE_REF_TIP}" == \
+                    "${expected_change_base_ref_tip}" ]]
+        } &&
+        {
             ((CHANGE_REVIEW_MODE == 0 || ENABLE_PUBLIC_RESEARCH == 0)) ||
                 [[ -n "${expected_research_brief_sha256}" &&
                     "${LOCAL_RESEARCH_BRIEF_SHA256}" == \
                     "${expected_research_brief_sha256}" ]]
-        } || {
-        printf 'Local source identity or committed HEAD changed after plan approval: %s\n' \
-            "${path}" >&2
-        return 1
-    }
+        }; then
+        return 0
+    fi
+
+    LOCAL_SOURCE_COMMIT="${expected_commit}"
+    REQUESTED_COMMIT="${expected_commit}"
+    CHANGE_BASE_COMMIT="${expected_change_base_commit}"
+    CHANGE_HEAD_REF="${expected_change_head_ref}"
+    CHANGE_BASE_REF="${expected_change_base_ref}"
+    CHANGE_BASE_REF_MODE="${expected_change_base_ref_mode}"
+    CHANGE_BASE_REF_TIP="${expected_change_base_ref_tip}"
+    LOCAL_RESEARCH_BRIEF="${expected_research_brief}"
+    LOCAL_RESEARCH_BRIEF_SHA256="${expected_research_brief_sha256}"
+    CHANGE_PLAN_COMMIT_COUNT="${expected_plan_commit_count}"
+    CHANGE_PLAN_CHANGED_PATH_COUNT="${expected_plan_changed_path_count}"
+    CHANGE_PLAN_ADDITIONS="${expected_plan_additions}"
+    CHANGE_PLAN_DELETIONS="${expected_plan_deletions}"
+    CHANGE_PLAN_BASE_FILE_BYTES="${expected_plan_base_file_bytes}"
+    printf 'Local source identity, committed HEAD, or approved ref selection changed after plan approval: %s\n' \
+        "${path}" >&2
+    return 1
 }
 
 # --local-provider-consent is a fixed provider string that an agent could
@@ -6574,6 +6890,11 @@ prompt_local_disclosure() {
     for index in "${!canonical_urls[@]}"; do
         printf 'Local Git source: %s\n' "${source_paths[index]}" >&2
         if ((CHANGE_REVIEW_MODE)); then
+            if ((CHANGE_REF_SELECTION)); then
+                printf 'Selected branch: %s\nBase ref: %s (%s)\n' \
+                    "${CHANGE_HEAD_REF}" "${CHANGE_BASE_REF}" \
+                    "${CHANGE_BASE_REF_MODE}" >&2
+            fi
             printf 'Committed base: %s\nCommitted head: %s\nPatchset: %s..%s\n' \
                 "${CHANGE_BASE_COMMIT}" "${requested_commits[index]}" \
                 "${CHANGE_BASE_COMMIT}" "${requested_commits[index]}" >&2
@@ -14050,14 +14371,26 @@ run_report_repair() {
 }
 
 change_review_saved_json() {
+    local ref_selection_member=''
+
     if ((CHANGE_REVIEW_MODE == 0)); then
         printf 'null'
         return 0
     fi
-    printf '{"Protocol":"%s","BaseCommit":"%s","HeadCommit":"%s","Range":"base..head","Status":"%s","CommitCount":%s,"ChangedPathCount":%s,"PatchBytes":%s,"PatchSha256":%s,"BaseFileCount":%s,"BaseFileBytes":%s,"EvidenceRoot":%s,"Manifest":%s,"Patch":%s,"BaseFiles":%s}' \
+    if ((CHANGE_REF_SELECTION)); then
+        ref_selection_member="$(
+            printf ',"RefSelection":{"HeadRef":"%s","BaseRef":"%s","BaseMode":"%s","BaseRefTipCommit":"%s"}' \
+                "$(json_escape "${CHANGE_HEAD_REF}")" \
+                "$(json_escape "${CHANGE_BASE_REF}")" \
+                "$(json_escape "${CHANGE_BASE_REF_MODE}")" \
+                "${CHANGE_BASE_REF_TIP}"
+        )"
+    fi
+    printf '{"Protocol":"%s","BaseCommit":"%s","HeadCommit":"%s"%s,"Range":"base..head","Status":"%s","CommitCount":%s,"ChangedPathCount":%s,"PatchBytes":%s,"PatchSha256":%s,"BaseFileCount":%s,"BaseFileBytes":%s,"EvidenceRoot":%s,"Manifest":%s,"Patch":%s,"BaseFiles":%s}' \
         "${CHANGE_REVIEW_PROTOCOL}" \
         "${CHANGE_BASE_COMMIT}" \
         "${REQUESTED_COMMIT}" \
+        "${ref_selection_member}" \
         "$(json_escape "${CHANGE_REVIEW_STATUS:-NotStarted}")" \
         "${CHANGE_REVIEW_COMMIT_COUNT:-0}" \
         "${CHANGE_REVIEW_CHANGED_PATH_COUNT:-0}" \
@@ -14088,6 +14421,11 @@ change_review_handoff_text() {
         "${CHANGE_REVIEW_CHANGED_PATH_COUNT:-0}" \
         "${CHANGE_REVIEW_PATCH_SHA256:-UNAVAILABLE}" \
         "${CHANGE_REVIEW_EVIDENCE_ROOT:-UNAVAILABLE}"
+    if ((CHANGE_REF_SELECTION)); then
+        printf '; refs %s against %s (%s; base ref tip %s)' \
+            "${CHANGE_HEAD_REF}" "${CHANGE_BASE_REF}" \
+            "${CHANGE_BASE_REF_MODE}" "${CHANGE_BASE_REF_TIP}"
+    fi
     if [[ "${RESEARCH_REPOSITORY_RELATIONSHIP}" == public-context ]]; then
         printf '; public research subject %s; bounded brief SHA-256 %s' \
             "${RESEARCH_SUBJECT_URL}" "${LOCAL_RESEARCH_BRIEF_SHA256}"
@@ -17494,6 +17832,12 @@ PY
 
     {
         printf '%s\n\n' "${CHANGE_REVIEW_PROTOCOL}"
+        if ((CHANGE_REF_SELECTION)); then
+            printf 'Head ref: %s\n' "${CHANGE_HEAD_REF}"
+            printf 'Base ref: %s\n' "${CHANGE_BASE_REF}"
+            printf 'Base ref mode: %s\n' "${CHANGE_BASE_REF_MODE}"
+            printf 'Base ref tip commit: %s\n' "${CHANGE_BASE_REF_TIP}"
+        fi
         printf 'Base commit: %s\n' "${CHANGE_BASE_COMMIT}"
         printf 'Head commit: %s\n' "${REQUESTED_COMMIT}"
         printf 'Range semantics: direct base..head; base verified as an ancestor of head\n'

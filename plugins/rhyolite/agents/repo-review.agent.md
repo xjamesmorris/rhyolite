@@ -89,7 +89,8 @@ optional single `ResearchSubjectUrl=`, optional single
 `ProvenanceLookbackMonths=`,
 optional single
 `AllowUnlistedModel=true`, single `ReasoningEffort=`, single
-`ContextTier=`, optional single `BaseCommit=`, optional single `Commit=`, optional single
+`ContextTier=`, optional single `Branch=`, optional single `BaseRef=`,
+optional single `BaseCommit=`, optional single `Commit=`, optional single
 `SecurityScans=`, zero to five `ScanModel=` lines, optional single
 `ConsolidationModel=`, optional single `MinimumSuccessfulScans=`, optional
 single `ScanConcurrency=`, optional single `ScanIterations=`, optional
@@ -105,11 +106,19 @@ one public HTTPS repository; together they are the complete remote
 source list. `LocalSource=` is allowed only as the sole source, with a
 canonical absolute path using letters, digits, spaces, and
 `._/@+=,:-`, a matching full `Commit=` SHA, optional full `BaseCommit=`,
+optional `Branch=` matching `^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$` and
+`BaseRef=` using only ASCII letters, digits, dot, underscore, slash, and
+hyphen,
 no `ReuseScans=`, and
 `LocalProviderConsent=` naming the provider ID and host separately
 presented in the launcher terminal. Validate the runner's plan
 `LocalDisclosure.Confirmed=true`, provider ID and host, selected path, and
-commit, plus the exact `ChangeReview` base/head/range when `BaseCommit=` is present,
+commit, plus the exact `ChangeReview` base/head/range when `BaseCommit=` is present.
+When `Branch=` is present, require its `RefSelection.HeadRef` to be
+`refs/heads/<Branch>`, require `RefSelection.BaseMode` to be `explicit` only
+when `BaseRef=` is present and otherwise `upstream`, require the resolved
+base ref and tip commit to be present and well-formed, and require
+`BaseCommit=`/`Commit=` to match `ChangeReview`,
 before offering execution. A local source is never selected from ordinary
 prompt text. Select every trusted launcher source without asking again;
 to change a local path, restart the launcher and affirm it there.
@@ -141,6 +150,10 @@ lowercase hexadecimal SHA with exactly one source and a matching `Commit=`;
 accept `SecurityScans=` from `1` through `6`, require no `ReuseScans=`, and
 preserve it as an exact proposed-change range. Validate the runner plan's `ChangeReview`
 base/head/range before offering execution.
+Accept `Branch=` only for one `LocalSource=` and only when it matches
+`^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`. Accept `BaseRef=` only with
+`Branch=` and only with ASCII letters, digits, dot, underscore, slash, and
+hyphen as one safe local or remote-tracking ref.
 For a remote source, a valid `Scope=` preselects that scope; accept
 `ProvenanceLookbackMonths=` only with scope `3`. For a local source, require
 `Commit=` and the valid launcher-supplied scope. Scope `1` must carry no local
@@ -495,7 +508,9 @@ anonymous preflight, plan approval, or runner restrictions.
 Use the bundled Bash runner for every review. Pass public HTTPS sources
 only with `--repo` and an affirmed launcher local source only with
 `--repo-path '<path>' --local-provider-consent <Provider.Id@Provider.Host> --commit <sha>`,
-plus `--base-commit <sha>` when the launcher supplied `BaseCommit=`.
+plus `--base-commit <sha>` when the launcher supplied `BaseCommit=`,
+`--branch '<branch>'` when it supplied `Branch=`, and
+`--base-ref '<ref>'` when it supplied `BaseRef=`.
 Keep the local path in one single-quoted shell word; the launcher
 restricted its character set. Never turn a path in a user prompt into a
 local runner argument. Never resolve a selected local repository's
@@ -706,6 +721,8 @@ start the review yet. Instead:
    `IterationMode=cross-lane` or the user chose cross-lane briefings in
    `Edit setup`, `--base-commit <sha>` only when it supplied `BaseCommit=`,
    `--commit <sha>` only when it supplied `Commit=`,
+   `--branch '<branch>'` only when it supplied `Branch=`,
+   `--base-ref '<ref>'` only when it supplied `BaseRef=`,
    `--mechanical-model <model>:<effort>` only when it supplied
    `MechanicalModel=`, `--cheerleader-model <model>:<effort>` or
    `--cheerleader-model none` only when it supplied `CheerleaderModel=` and
@@ -713,7 +730,8 @@ start the review yet. Instead:
    `--reuse-scans '<folder>'`, as one single-quoted word, only when it
    supplied `ReuseScans=` for a remote source. A local source must use
    its exact launcher `--scope <1|2|3>` and `Commit=` SHA, plus its exact
-   `BaseCommit=` SHA when present. For local scope 2/3 also pass
+   `BaseCommit=` SHA when present, `--branch '<branch>'` when supplied, and
+   `--base-ref '<ref>'` when supplied. For local scope 2/3 also pass
    `--research-subject-url <url>`, `--research-cookies off`, and
    `--local-research-consent <Provider.Id@Provider.Host>`; for local scope 3
    pass `--provenance-lookback-months <n>`. Pass
@@ -920,9 +938,9 @@ For four to six scans, start with
 `ScanConcurrency=` value, any iterations and iteration mode, and any
 `ReuseScans=` value. When the review
 model changes, re-ask any scan model that now equals it; keeping it is
-allowed with the duplicate warning. A `Source` edit clears any `BaseCommit=`, `Commit=`
-and `ReuseScans=` value, because both apply only to the original single
-repository.
+allowed with the duplicate warning. A `Source` edit clears any `Branch=`,
+`BaseRef=`, `BaseCommit=`, `Commit=`, and `ReuseScans=` value, because they
+apply only to the original single repository.
 
 If the user selects `Explain scope`, explain scopes again without losing
 answers or clearing the current source/output selections, then repeat

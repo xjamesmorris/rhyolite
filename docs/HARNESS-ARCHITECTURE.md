@@ -1001,6 +1001,11 @@ approval-bound `LocalResearchDisclosure` and the final
 native repository reads, while `brief-only` must expose only skill plus the
 five broker tools. Copilot and Claude implement both; Codex rejects
 `brief-only`.
+For one explicit local source, `ChangeReview.RefSelection` may additionally
+record `HeadRef`, `BaseRef`, `BaseMode` (`explicit` or `upstream`), and
+`BaseRefTipCommit`. `BaseCommit` is still the single merge base and
+`HeadCommit` the immutable current branch tip. The runner resolves and
+rechecks these fields without changing the adapter seam.
 Contract v11 adds the required
 functions
 `harness_snapshot_transport` and `harness_configure_snapshot_transport`. The

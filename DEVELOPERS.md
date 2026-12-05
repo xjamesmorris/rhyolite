@@ -318,6 +318,19 @@ mode; Codex rejects it. Changes must keep
 placeholder, the runner renderer, worker standing instructions, package
 inventories, and focused negative tests synchronized.
 
+Local proposed-change ref selection is also trusted-runner-owned.
+`--branch` accepts only the current local branch; `--base-ref` accepts one
+unambiguous local or remote-tracking ref, and omission uses the branch's
+configured local upstream or fails; automatic remote-tracking upstreams are
+rejected because they normally track the feature branch itself. Planning resolves the head, base-ref tip, and
+single merge base without network access, records them in
+`ChangeReview.RefSelection`, and execution re-resolves them before local
+import. Never replace this with `branch^`, arbitrary revision expressions,
+origin URL discovery, or a fetch during plan-only mode. Keep branch input
+under `^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$` and the equivalent inert ASCII
+base-ref grammar before any value reaches a shell command, terminal, JSON,
+manifest, or model prompt.
+
 `research-event-integers.json` is the shared producer/consumer inventory for
 every exact JSON integer emitted in the broker event ledger, including nested
 and optional fields. The broker rejects an undeclared integer before writing

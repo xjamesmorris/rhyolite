@@ -99,6 +99,31 @@ prompt_for_local_provenance_lookback() {
     done
 }
 
+valid_local_branch_selector() {
+    local value="$1"
+    local LC_ALL=C
+
+    [[ "${value}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] &&
+        git check-ref-format "refs/heads/${value}" >/dev/null 2>&1
+}
+
+valid_local_base_ref_selector() {
+    local value="$1"
+    local LC_ALL=C
+
+    [[ "${value}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$ ]] ||
+        return 1
+    case "${value}" in
+        refs/heads/*|refs/remotes/*)
+            git check-ref-format "${value}" >/dev/null 2>&1
+            ;;
+        *)
+            git check-ref-format "refs/heads/${value}" >/dev/null 2>&1 &&
+                git check-ref-format "refs/remotes/${value}" >/dev/null 2>&1
+            ;;
+    esac
+}
+
 fail() {
     local stage="$1"
     local summary="$2"
@@ -732,7 +757,14 @@ build_launcher_setup_block() {
         printf 'ProvenanceLookbackMonths=%s\n' \
             "${LAUNCHER_PROVENANCE_LOOKBACK}"
     fi
-    if [[ -n "${LAUNCHER_BASE_COMMIT}" ]]; then
+    if [[ -n "${LAUNCHER_BRANCH}" ]]; then
+        printf 'Branch=%s\n' "${LAUNCHER_BRANCH}"
+    fi
+    if [[ -n "${LAUNCHER_BASE_REF}" ]]; then
+        printf 'BaseRef=%s\n' "${LAUNCHER_BASE_REF}"
+    fi
+    if [[ -n "${LAUNCHER_BASE_COMMIT}" ||
+        -n "${LAUNCHER_BRANCH}" ]]; then
         printf 'BaseCommit=%s\n' "${LAUNCHER_BASE_COMMIT}"
     fi
     if [[ -n "${LAUNCHER_COMMIT}" ]]; then
@@ -1129,6 +1161,8 @@ LAUNCHER_MIN_SUCCESSFUL_SCANS=''
 LAUNCHER_REUSE_SCANS=''
 LAUNCHER_COMMIT=''
 LAUNCHER_BASE_COMMIT=''
+LAUNCHER_BRANCH=''
+LAUNCHER_BASE_REF=''
 LAUNCHER_SCOPE=''
 LAUNCHER_RESEARCH_SUBJECT_URL=''
 LAUNCHER_PROVENANCE_LOOKBACK=''
@@ -1435,6 +1469,7 @@ Usage:
            [--cheerleader-model MODEL[:EFFORT]|default|none]
            [--min-successful-scans 1-6|default]
            [--reuse-scans RUN_FOLDER] [--base-commit SHA] [--commit SHA]
+           [--branch BRANCH] [--base-ref REF]
            [--scope 1|2|3|default]
            [--research-subject-url URL]
            [--provenance-lookback-months N|default]
@@ -1451,9 +1486,11 @@ Options:
                       path is shown for approval.
                       A terminal prompt must separately affirm that its
                       path and committed HEAD are non-sensitive and may be
-                      submitted to the displayed model provider. Scope 1
-                      only; no public research or scan reuse. A local
-                      source cannot be combined with URL sources.
+                      submitted to the displayed model provider. Ordinary
+                      whole-repository review is scope 1; proposed-change
+                      review can use scopes 1-3 with native harnesses. No
+                      local review supports scan reuse. A local source
+                      cannot be combined with URL sources.
   --harness ID        Select a registered review harness.
   --model MODEL       Select an exact ID from Copilot's offline model catalog
                       (default: gpt-5.6-sol; alternates: claude-opus-5.5,
@@ -1536,6 +1573,11 @@ Options:
   --base-commit SHA   Review the exact base..commit proposed change for the
                       one repository. Requires --commit; native Copilot and
                       Claude reviews support scopes 1-3 and 1-6 scans.
+  --branch BRANCH     Resolve the current branch tip as a local proposed
+                      change. Requires --repo-path. Without --base-ref, its
+                      configured upstream supplies the base or planning stops.
+  --base-ref REF      Resolve the merge base against this local or
+                      remote-tracking ref, for example main or origin/main.
   --scope N           Preselect scope 1, 2, or 3; default selects scope 1
                       for a local proposed-change review and otherwise leaves
                       scope to guided setup.
@@ -1602,6 +1644,8 @@ main() {
     local min_successful_scans_input=''
     local commit_input=''
     local base_commit_input=''
+    local branch_input=''
+    local base_ref_input=''
     local scope_input=''
     local research_subject_input=''
     local provenance_lookback_input=''
@@ -1618,6 +1662,11 @@ main() {
     local local_commit=''
     local local_base_commit=''
     local local_identity=''
+    local local_change_head_ref=''
+    local local_change_base_ref=''
+    local local_change_base_mode=''
+    local local_change_base_tip=''
+    local local_change_ref_fields=''
     local local_research_brief=''
     local local_research_brief_sha=''
     local local_research_brief_actual_sha=''
@@ -2042,6 +2091,49 @@ main() {
                 )"
                 shift 2
                 ;;
+            --branch)
+                [ "$#" -ge 2 ] &&
+                    valid_local_branch_selector "$2" ||
+                    fail \
+                        'launcher argument validation' \
+                        'The requested local branch is invalid.' \
+                        '--branch requires ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ and one safe local branch name.' \
+                        'Pass a branch such as kap/rfc-v4, without spaces, quotes, controls, or revision syntax.' \
+                        2
+                [[ -z "${branch_input}" ]] ||
+                    fail \
+                        'launcher argument validation' \
+                        'The local branch was specified more than once.' \
+                        '--branch may appear only once.' \
+                        'Keep one branch selection.' \
+                        2
+                branch_input="$2"
+                shift 2
+                ;;
+            --base-ref)
+                [ "$#" -ge 2 ] || fail \
+                    'launcher argument validation' \
+                    'The requested base ref is missing.' \
+                    '--base-ref requires one local or remote-tracking ref.' \
+                    'Pass a ref such as main or origin/main.' \
+                    2
+                valid_local_base_ref_selector "$2" ||
+                    fail \
+                        'launcher argument validation' \
+                        'The requested base ref is invalid.' \
+                        '--base-ref requires only ASCII letters, digits, dot, underscore, slash, and hyphen in one safe local or remote-tracking ref.' \
+                        'Pass a ref such as main, origin/main, or refs/remotes/origin/main.' \
+                        2
+                [[ -z "${base_ref_input}" ]] ||
+                    fail \
+                        'launcher argument validation' \
+                        'The base ref was specified more than once.' \
+                        '--base-ref may appear only once.' \
+                        'Keep one base-ref selection.' \
+                        2
+                base_ref_input="$2"
+                shift 2
+                ;;
             --scope)
                 [ "$#" -ge 2 ] &&
                     [[ "$2" =~ ^[1-3]$ || "$2" == default ]] ||
@@ -2438,6 +2530,35 @@ main() {
             'Pass --base-commit BASE --commit HEAD for one repository.' \
             2
     fi
+    if [[ -n "${base_ref_input}" && -z "${branch_input}" ]]; then
+        fail \
+            'launcher argument validation' \
+            'A base ref requires a local branch selection.' \
+            '--base-ref was provided without --branch.' \
+            'Pass --branch BRANCH with the base ref, or remove --base-ref.' \
+            2
+    fi
+    if [[ -n "${branch_input}" ]]; then
+        [[ -n "${LAUNCHER_LOCAL_PATH}" &&
+            ${#repositories[@]} -eq 0 ]] ||
+            fail \
+                'launcher argument validation' \
+                'Branch-ref review currently requires one explicit local source.' \
+                '--branch cannot be used with a remote URL; remote plan resolution remains offline.' \
+                'Use --repo-path PATH, or resolve the remote branch to exact --base-commit and --commit SHAs.' \
+                2
+        if { [[ -n "${commit_input}" ]] &&
+            [[ -z "${base_commit_input}" ]]; } ||
+            { [[ -z "${commit_input}" ]] &&
+                [[ -n "${base_commit_input}" ]]; }; then
+            fail \
+                'launcher argument validation' \
+                'Resolved SHA assertions for a branch must be complete.' \
+                '--branch may be combined with --base-commit and --commit only as one pair.' \
+                'Pass both resolved SHAs, or omit both and let the runner resolve the refs.' \
+                2
+        fi
+    fi
     if [[ -n "${base_commit_input}" &&
         "${base_commit_input}" == "${commit_input}" ]]; then
         fail \
@@ -2447,20 +2568,23 @@ main() {
             'Pass the exact commit before the patchset as --base-commit and its proposed head as --commit.' \
             2
     fi
-    if [[ -n "${base_commit_input}" && -n "${reuse_scans_input}" ]]; then
+    if { [[ -n "${base_commit_input}" ]] ||
+        [[ -n "${branch_input}" ]]; } &&
+        [[ -n "${reuse_scans_input}" ]]; then
         fail \
             'launcher argument validation' \
             'Change review cannot reuse whole-repository security scans.' \
-            '--base-commit and --reuse-scans were both provided.' \
+            'A proposed-change selector and --reuse-scans were both provided.' \
             'Remove --reuse-scans; the integrated security pass will assess the exact patchset.' \
             2
     fi
     if [[ -n "${commit_input}" || -n "${base_commit_input}" ||
+        -n "${branch_input}" || -n "${base_ref_input}" ||
         -n "${reuse_scans_input}" ]] &&
         ((${#preference_repositories[@]} != 1)); then
         fail \
             'launcher argument validation' \
-            '--commit and --reuse-scans apply to exactly one repository. --base-commit also applies to exactly one repository.' \
+            '--commit and --reuse-scans apply to exactly one repository. --base-commit, --branch, and --base-ref also apply to exactly one repository.' \
             "${#preference_repositories[@]} repositories were requested." \
             'Review that repository on its own, or remove the exact-commit, change-review, and scan-reuse options.' \
             2
@@ -2482,6 +2606,8 @@ main() {
     fi
     LAUNCHER_COMMIT="${commit_input}"
     LAUNCHER_BASE_COMMIT="${base_commit_input}"
+    LAUNCHER_BRANCH="${branch_input}"
+    LAUNCHER_BASE_REF="${base_ref_input}"
 
     for repository in "${preference_repositories[@]}"; do
         if rhyolite_read_preference \
@@ -3085,7 +3211,8 @@ main() {
             2
     fi
     if [[ -n "${LAUNCHER_LOCAL_PATH}" ]]; then
-        if [[ -z "${LAUNCHER_BASE_COMMIT}" || "${harness}" == codex ]]; then
+        if { [[ -z "${LAUNCHER_BASE_COMMIT}" &&
+            -z "${LAUNCHER_BRANCH}" ]]; } || [[ "${harness}" == codex ]]; then
             if [[ -n "${scope_input}" && "${scope_input}" != default ]]; then
                 LAUNCHER_SCOPE="${scope_input}"
             else
@@ -3100,7 +3227,8 @@ main() {
             LAUNCHER_SCOPE="$(prompt_for_local_scope)"
         fi
         if ((LAUNCHER_SCOPE > 1)); then
-            [[ -n "${LAUNCHER_BASE_COMMIT}" ]] ||
+            [[ -n "${LAUNCHER_BASE_COMMIT}" ||
+                -n "${LAUNCHER_BRANCH}" ]] ||
                 fail \
                     'launcher source validation' \
                     'Local public research is available only for an exact proposed change.' \
@@ -3167,9 +3295,10 @@ main() {
             LAUNCHER_PROVENANCE_LOOKBACK="${provenance_lookback_input}"
         fi
     fi
-    if [[ "${harness}" == codex &&
-        -n "${LAUNCHER_BASE_COMMIT}" &&
-        "${LAUNCHER_SCOPE:-1}" =~ ^[23]$ ]]; then
+    if [[ "${harness}" == codex ]] &&
+        { [[ -n "${LAUNCHER_BASE_COMMIT}" ]] ||
+            [[ -n "${LAUNCHER_BRANCH}" ]]; } &&
+        [[ "${LAUNCHER_SCOPE:-1}" =~ ^[23]$ ]]; then
         fail \
             'launcher harness validation' \
             'Codex proposed-change review supports scope 1 only.' \
@@ -3199,6 +3328,12 @@ main() {
         fi
         if [[ -n "${base_commit_input}" ]]; then
             local_plan_arguments+=(--base-commit "${base_commit_input}")
+        fi
+        if [[ -n "${branch_input}" ]]; then
+            local_plan_arguments+=(--branch "${branch_input}")
+        fi
+        if [[ -n "${base_ref_input}" ]]; then
+            local_plan_arguments+=(--base-ref "${base_ref_input}")
         fi
         if [[ -n "${LAUNCHER_RESEARCH_SUBJECT_URL}" ]]; then
             local_plan_arguments+=(
@@ -3264,7 +3399,10 @@ provider = plan["Provider"]
 base = sys.argv[2]
 expected_scope = int(sys.argv[3])
 expected_subject = sys.argv[4]
-expected_schema = 7 if base else 6
+branch = sys.argv[5]
+base_ref_input = sys.argv[6]
+change_mode = bool(base or branch)
+expected_schema = 7 if change_mode else 6
 assert (plan["SchemaVersion"] == expected_schema and source["Kind"] == "LocalPath"
         and source["LocalPath"] == sys.argv[1]
         and source["RemoteUrl"] is None
@@ -3276,11 +3414,33 @@ assert re.fullmatch(r"[0-9a-f]{40}", source["RequestedCommit"])
 assert re.fullmatch(r"[0-9]+:[0-9]+/[0-9]+:[0-9]+/[0-9]+:[0-9]+",
                     source["LocalIdentity"])
 change = plan.get("ChangeReview")
-if base:
-    assert (isinstance(change, dict) and change["BaseCommit"] == base
+if change_mode:
+    assert (isinstance(change, dict)
             and change["HeadCommit"] == source["RequestedCommit"]
             and change["Range"] == "base..head"
             and change["BaseMustBeAncestor"] is True)
+    if base:
+        assert change["BaseCommit"] == base
+    if branch:
+        selection = change.get("RefSelection")
+        assert (isinstance(selection, dict)
+                and selection["HeadRef"] == "refs/heads/" + branch
+                and selection["BaseMode"]
+                    == ("explicit" if base_ref_input else "upstream")
+                and re.fullmatch(
+                    r"refs/(heads|remotes)/[A-Za-z0-9._/-]+",
+                    selection["BaseRef"],
+                )
+                and re.fullmatch(
+                    r"[0-9a-f]{40}", selection["BaseRefTipCommit"]
+                ))
+        if base_ref_input.startswith("refs/"):
+            assert selection["BaseRef"] == base_ref_input
+        elif base_ref_input:
+            assert selection["BaseRef"] in {
+                "refs/heads/" + base_ref_input,
+                "refs/remotes/" + base_ref_input,
+            }
 else:
     assert "ChangeReview" not in plan
 research = plan.get("LocalResearchDisclosure")
@@ -3315,6 +3475,7 @@ else:
     print()
 ' "${LAUNCHER_LOCAL_PATH}" "${base_commit_input}" \
             "${LAUNCHER_SCOPE}" "${LAUNCHER_RESEARCH_SUBJECT_URL}" \
+            "${branch_input}" "${base_ref_input}" \
             <<< "${local_plan_json}"
         )" ||
             fail \
@@ -3330,6 +3491,56 @@ else:
         local_commit="${local_plan_rest%%$'\n'*}"
         local_plan_rest="${local_plan_rest#*$'\n'}"
         local_identity="${local_plan_rest%%$'\n'*}"
+        if [[ -n "${base_commit_input}" || -n "${branch_input}" ]]; then
+            local_base_commit="$(
+                python3 -I -c '
+import json
+import sys
+
+print(json.load(sys.stdin.buffer)["ChangeReview"]["BaseCommit"])
+' <<< "${local_plan_json}"
+            )" || fail \
+                'launcher local source planning' \
+                'The resolved proposed-change base could not be read.' \
+                'The trusted runner plan omitted its base commit.' \
+                'Restore the trusted runner and retry.' \
+                2
+        fi
+        if [[ -n "${branch_input}" ]]; then
+            local_change_ref_fields="$(
+                python3 -I -c '
+import json
+import sys
+
+selection = json.load(sys.stdin.buffer)["ChangeReview"]["RefSelection"]
+print(selection["HeadRef"])
+print(selection["BaseRef"])
+print(selection["BaseMode"])
+print(selection["BaseRefTipCommit"])
+' <<< "${local_plan_json}"
+            )" || fail \
+                'launcher local source planning' \
+                'The resolved local branch selection could not be read.' \
+                'The trusted runner plan omitted its approval-bound ref selection.' \
+                'Restore the trusted runner and retry.' \
+                2
+            local_change_head_ref="${local_change_ref_fields%%$'\n'*}"
+            local_change_ref_fields="${local_change_ref_fields#*$'\n'}"
+            local_change_base_ref="${local_change_ref_fields%%$'\n'*}"
+            local_change_ref_fields="${local_change_ref_fields#*$'\n'}"
+            local_change_base_mode="${local_change_ref_fields%%$'\n'*}"
+            local_change_base_tip="${local_change_ref_fields#*$'\n'}"
+            [[ -n "${local_change_head_ref}" &&
+                -n "${local_change_base_ref}" &&
+                -n "${local_change_base_mode}" &&
+                "${local_change_base_tip}" =~ ^[0-9a-f]{40}$ ]] ||
+                fail \
+                    'launcher local source planning' \
+                    'The resolved local branch selection was incomplete.' \
+                    'The trusted runner plan returned malformed ref-selection data.' \
+                    'Restore the trusted runner and retry.' \
+                    2
+        fi
         if ((LAUNCHER_SCOPE > 1)); then
             local_plan_rest="${local_plan_rest#*$'\n'}"
             local_research_policy_digest="${local_plan_rest%%$'\n'*}"
@@ -3373,7 +3584,7 @@ else:
                     'Restore the trusted runner and retry.' \
                     2
         fi
-        local_base_commit="${base_commit_input}"
+        LAUNCHER_BASE_COMMIT="${local_base_commit}"
         rm -f -- "${local_plan_error}"
         python3 -I -c \
             'import sys, termios; termios.tcflush(sys.stdin.fileno(), termios.TCIFLUSH)' \
@@ -3386,6 +3597,13 @@ else:
                 2
         printf '\nLocal Git source: %s\n' "${LAUNCHER_LOCAL_PATH}" >&2
         if [[ -n "${local_base_commit}" ]]; then
+            if [[ -n "${local_change_head_ref}" ]]; then
+                printf 'Selected branch: %s\nBase ref: %s (%s)\nBase ref tip: %s\n' \
+                    "${local_change_head_ref}" \
+                    "${local_change_base_ref}" \
+                    "${local_change_base_mode}" \
+                    "${local_change_base_tip}" >&2
+            fi
             printf 'Committed base: %s\nCommitted head: %s\nPatchset: %s..%s\n' \
                 "${local_base_commit}" "${local_commit}" \
                 "${local_base_commit}" "${local_commit}" >&2
@@ -3575,6 +3793,12 @@ print(json.load(sys.stdin.buffer)["ResearchTransport"]["ResourceProfile"]["Reque
         fi
         if [[ -n "${LAUNCHER_BASE_COMMIT}" ]]; then
             codex_arguments+=(--base-commit "${LAUNCHER_BASE_COMMIT}")
+        fi
+        if [[ -n "${LAUNCHER_BRANCH}" ]]; then
+            codex_arguments+=(--branch "${LAUNCHER_BRANCH}")
+        fi
+        if [[ -n "${LAUNCHER_BASE_REF}" ]]; then
+            codex_arguments+=(--base-ref "${LAUNCHER_BASE_REF}")
         fi
         if [[ -n "${LAUNCHER_MECHANICAL_SPEC}" ]]; then
             codex_arguments+=(--mechanical-model "${LAUNCHER_MECHANICAL_SPEC}")

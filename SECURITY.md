@@ -158,6 +158,13 @@ The supported runner path:
   the approval-bound broker after separate consent; its networked worker gets
   a bounded public-subject brief and no local path, snapshot, patch, base
   files, refs, identities, commit bodies, or security scan reports.
+- Resolves optional local `--branch BRANCH [--base-ref REF]` selectors
+  without fetching. The selected branch must be the current committed local
+  branch and match `^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`; the base ref must
+  use the same inert ASCII character set and resolve unambiguously from local
+  refs. Omission uses only a configured local upstream; remote-tracking bases
+  require explicit `--base-ref`. Approval binds the ref names, base-ref tip, single
+  merge base, and head SHA, and execution rechecks them before import.
 - Requires an additional explicit affirmation that a local path and
   committed HEAD are non-sensitive and authorized for submission to
   the selected model provider ID and host. Local review is provider-backed, not

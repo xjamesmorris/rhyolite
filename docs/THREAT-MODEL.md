@@ -172,7 +172,14 @@
 - Remote plan-only remains syntax-only and offline. Local plan-only
   reads only the selected Git metadata and committed objects needed to bind
   the path, filesystem identity, HEAD, and an optional exact base-to-head
-  range. For local scope 2/3 it also derives the bounded public-research brief
+  range. A local `--branch` selector resolves only `refs/heads/<branch>` at
+  the current committed HEAD after enforcing the inert ASCII grammar
+  `^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$`; `--base-ref` resolves one unambiguous
+  `refs/heads/` or `refs/remotes/` ref, while omission uses the configured
+  local upstream or fails. Automatic remote-tracking upstreams are rejected
+  because they usually name the feature branch itself. The runner records the base-ref tip and single merge
+  base, never evaluates revision syntax or fetches. For local scope 2/3 it
+  also derives the bounded public-research brief
   from changed paths and sanitized range subjects. Neither path uses curl,
   DNS, Git
   transport, harness-runtime, or authentication. curl is remote

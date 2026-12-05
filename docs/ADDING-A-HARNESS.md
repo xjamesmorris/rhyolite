@@ -938,6 +938,8 @@ generic seam:
    7 and state schema 8), and identical approved
    harness/provider/model/effort/context values through plan, execution, repository
    state, manifest, run state, handoff, and summary output.
+   For local branch-ref review, preserve `ChangeReview.RefSelection` and its
+   resolved base/head commits unchanged through every one of those surfaces.
 4. Exercise the no-op fixture through a test-owned fixed registry from plan to
    deterministic canonical report, persistence, cleanup, state, and handoff.
 5. Prove production `--harness noop` fails before side effects.
@@ -962,7 +964,10 @@ generic seam:
     Also prove the independent public subject never becomes source identity or
     a clone input and that both local consent records are exact, fresh, and
     removed on launcher exit.
-13. Run the full Fedora gate:
+13. Exercise local `--branch` with an explicit `--base-ref` and with a
+    configured upstream, reject missing/ambiguous refs and every remote use,
+    and prove ref movement invalidates plan approval before import.
+14. Run the full Fedora gate:
 
 ```bash
 bash ./tests/validate-all.sh

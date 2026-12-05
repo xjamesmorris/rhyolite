@@ -8,9 +8,16 @@
   ranges for one local or remote repository. The approval-bound mode verifies
   a merge-free ancestor range and gives every review and security phase a
   read-only head snapshot plus an escaped, attribute-neutralized diff, range
-  manifest, changed-path base versions, and trusted patchset scope. Copilot
-  and Claude support scopes 1 through 3, one through six scans, and iterative
-  scans; Codex remains scope 1 with one integrated pass. Scope 2/3 research is
+  manifest, changed-path base versions, and trusted patchset scope. Local
+  callers may select the current branch with
+  `--branch BRANCH [--base-ref REF]`; the runner resolves and approval-binds
+  the ref names, base-ref tip, single merge base, and head SHA without
+  fetching, or uses a safe configured local upstream and fails when none
+  exists. Remote-tracking bases must be selected explicitly.
+  Remote ref resolution remains intentionally unsupported because remote
+  planning is offline. Copilot and Claude support scopes 1 through 3, one
+  through six scans, and iterative scans; Codex remains scope 1 with one
+  integrated pass. Scope 2/3 research is
   limited to changed claims, subsystems, and assets. Local scope 2/3 requires
   an independent public subject URL and a second exact terminal affirmation;
   its networked worker receives only a bounded path/subject brief, never the

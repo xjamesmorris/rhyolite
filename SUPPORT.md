@@ -40,7 +40,10 @@ plan-hash mismatch, include the mismatch message and the regenerated
 `EFFECTIVE REVIEW PLAN` summary if available.
 
 For a proposed-change report, also include the review mode, scope, scan count
-and iteration mode, and the base/head commit IDs. For local scope 2/3, say
+and iteration mode, and the base/head commit IDs. When branch-ref selection
+was used, include `HeadRef`, `BaseRef`, and `BaseMode` from
+`ChangeReview.RefSelection` only when those names are non-sensitive and
+approved for public disclosure. For local scope 2/3, say
 whether failure occurred before provider consent, before
 `I AUTHORIZE PUBLIC RESEARCH`, during research, or during offline synthesis.
 Include the public subject URL only when it is already intentionally public.

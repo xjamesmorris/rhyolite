@@ -56,6 +56,11 @@ dossier with private patch evidence. Local research fixes cookie replay to
 `off`; ordinary provider disclosure and effective-plan approval do not
 authorize these public queries.
 
+When local `--branch`/`--base-ref` selection is used, the resolved branch and
+base ref names appear in the private plan and saved `ChangeReview` state but
+never in the public-research brief. Treat those names as local review data and
+inspect them before sharing plan or state artifacts.
+
 The web-search adapter has a fixed HTTPS endpoint and fixed headers. It accepts
 no credentials, configurable endpoint, caller headers, request body, proxy,
 browser state, challenge bypass, or fallback provider. It returns only bounded
