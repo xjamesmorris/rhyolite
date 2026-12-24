@@ -883,9 +883,15 @@ interrupt_repository_process() {
     local interrupt_exit_code
     local report_repair_interrupted=0
     local interrupted_state_written=0
+    local interruption='Repository review interrupted at user request before completion.'
 
     trap '' INT TERM HUP
     interrupt_exit_code="$(repository_interrupt_exit_code "${signal_name}")"
+    # A repository that already finalized keeps its own result and artifacts.
+    if [[ -f "${result_path-}/.result-summary" ]]; then
+        cleanup_review_runtime_home_on_exit
+        exit "${interrupt_exit_code}"
+    fi
     if [[ -n "${RHYOLITE_REPOSITORY_ERROR_PATH-}" ]]; then
         printf 'Repository review interrupted by %s; terminating tracked child processes.\n' \
             "${signal_name}" >> "${RHYOLITE_REPOSITORY_ERROR_PATH}"
@@ -936,16 +942,28 @@ interrupt_repository_process() {
     fi
     # Write-ahead: record the truthful Interrupted state at once, in parallel
     # with every other repository, so it survives a hard kill of the runner
-    # during the cleanup below. A repository that already finalized keeps
-    # its own state.
-    if [[ -n "${slug-}" && -n "${result_path-}" &&
-        ! -f "${result_path}/.result-summary" ]]; then
+    # during the cleanup below. The state names the resolved commit, because
+    # --reuse-scans needs it to keep the scans that completed. A stop can
+    # also arrive after the report passed the report contract, for example
+    # while the one request for a security pass status runs. The file itself
+    # shows that, so no moment between two steps is missed, and the report is
+    # kept as evidence instead of being overwritten.
+    if [[ -n "${slug-}" && -n "${result_path-}" ]]; then
+        if [[ -f "${report_path}" ]] &&
+            validate_final_review_report "${report_path}" "${SCOPE}" \
+                >/dev/null 2>&1; then
+            keep_noncanonical_report "${result_path}/review-interrupted.txt" \
+                "${interruption}" || true
+            interruption+=" $(noncanonical_report_note)"
+        elif [[ -n "${SECURITY_PRESERVED_REPORT-}" ]]; then
+            interruption+=" $(noncanonical_report_note)"
+        fi
         write_repository_failure_result \
             "${slug}" "${repository}" "${requested_commit}" \
             "${source_kind}" "${source_path}" 'Interrupted' \
-            'Repository review interrupted at user request before completion.' \
+            "${interruption}" \
             '' "${started_at}" "${interrupt_exit_code}" '' append \
-            2>/dev/null || true
+            "${commit-}" 2>/dev/null || true
         interrupted_state_written=1
     fi
     if [[ -n "${RHYOLITE_ACTIVE_CHILD_PID-}" ]]; then
@@ -979,7 +997,10 @@ interrupt_repository_process() {
         fi
         write_report_repair_state
         write_failed_review_report "${report_path}" \
-            'Repository review interrupted during bounded report repair.'
+            "Repository review interrupted during bounded report repair.$(
+                [[ -z "${SECURITY_PRESERVED_REPORT-}" ]] ||
+                    printf ' %s' "$(noncanonical_report_note)"
+            )"
         finalize_repository_artifacts \
             "${state_path}" "${slug}" "${repository}" "${session_name}" \
             "${commit}" 'Interrupted' "${interrupt_exit_code}" \
@@ -1004,6 +1025,11 @@ interrupt_repository_process() {
         rm -f -- "${RHYOLITE_REPOSITORY_ERROR_PATH}.tmp"
         printf 'Runner received %s and terminated its tracked repository-review process tree.\n' \
             "${signal_name}" >> "${RHYOLITE_REPOSITORY_ERROR_PATH}"
+        # The scans settled after the state was recorded, so only now can the
+        # analysis name the completed ones that a new plan can reuse.
+        write_failure_analysis "${result_path}" \
+            "$(repository_failure_stage Interrupted "${RHYOLITE_REPOSITORY_ERROR_PATH}")" \
+            2>/dev/null || true
     fi
     # The worker tree has stopped, so its runtime home and authentication
     # bridge can go even when a later step replaced or cleared the EXIT trap.
@@ -1132,17 +1158,32 @@ provider_refusal_remediation() {
         'Read failure-analysis.md and errors.txt. The model provider declined every approved model that could run for this repository; Rhyolite never retries a refusing model and never switches to a model outside the approved plan. Approve a plan that adds security scan models from other vendors or families, which also become report-writer and research candidates, then rerun.'
 }
 
+# Print the failure stage that the runner recorded in a repository state file
+# for a review that the completion gate rejected, or nothing.
+rejected_review_stage() {
+    python3 - "$1" <<'PY' 2>/dev/null || true
+import json
+import sys
+
+print(json.load(open(sys.argv[1], encoding="utf-8"))["SecurityCompletion"]["FailureStage"])
+PY
+}
+
+#   repository_failure_stage <status> <errors.txt beside state.json>
 repository_failure_stage() {
     local status="$1"
     local errors_path="$2"
-    local harness_stage gate_stage=''
+    local harness_stage rejected_stage
 
-    # The completion gate judges only a report that every earlier check
-    # accepted, so its line names where the review failed. Only cleanup, a
-    # provider refusal, and approved-plan enforcement come before it.
-    if [[ "${status}" == ReviewFailed ]] &&
-        grep -q '^Security completion gate: ' "${errors_path}" 2>/dev/null; then
-        gate_stage='security completion'
+    # For a review that the completion gate rejected, the runner's own state
+    # names the stage: errors.txt also holds worker output, which could
+    # imitate any line.
+    if [[ "${status}" == ReviewFailed ]]; then
+        rejected_stage="$(rejected_review_stage "${errors_path%/*}/state.json")"
+        if [[ -n "${rejected_stage}" ]]; then
+            printf '%s' "${rejected_stage}"
+            return
+        fi
     fi
     harness_stage="$(
         sed -n \
@@ -1179,7 +1220,7 @@ repository_failure_stage() {
                 fi
                 ;;
         esac
-        printf '%s' "${gate_stage:-${harness_stage}}"
+        printf '%s' "${harness_stage}"
         return
     fi
 
@@ -1237,9 +1278,7 @@ repository_failure_stage() {
             fi
             ;;
         ReviewFailed)
-            if [[ -n "${gate_stage}" ]]; then
-                printf '%s' "${gate_stage}"
-            elif grep -Fq \
+            if grep -Fq \
                 'security scans completed; the approved plan requires' \
                 "${errors_path}" 2>/dev/null; then
                 printf 'security scans'
@@ -8260,12 +8299,24 @@ PY
 # worker's structured security pass status, never from report text. Incomplete
 # means a known gap, even when the review failed or stopped for another reason
 # first; NotReached means that no gap is known but the work did not finish.
+# Gate is the completion gate's own result: NotReached when no report passed
+# every earlier check, Passed, or Rejected. FailureStage names the stage of a
+# rejected review, from what the runner recorded itself: a failed cleanup, a
+# provider refusal, or approved-plan enforcement of the status request comes
+# before the gate's own stage.
 # Reasons hold only the runner's own words, because errors.txt repeats them
 # and failure classification reads errors.txt; the worker's words stay in
 # DedicatedPass.Basis.
 security_completion_json() {
-    local scans_record=''
+    local scans_record='' failure_stage='security completion'
 
+    if ((${REVIEW_CLEANUP_FAILED:-0})); then
+        failure_stage='cleanup'
+    elif ((${REVIEW_REFUSED:-0})); then
+        failure_stage='provider refusal'
+    elif ((${WORKER_CONTINUATION_VIOLATED:-0})); then
+        failure_stage='approved model enforcement'
+    fi
     ((${SECURITY_SCAN_COUNT:-1} == 1)) || [[ -z "${SECURITY_SCANS_DIRECTORY-}" ]] ||
         scans_record="${SECURITY_SCANS_DIRECTORY}/security-scans.json"
     python3 - "${SECURITY_SCAN_COUNT:-1}" "${scans_record}" \
@@ -8274,13 +8325,14 @@ security_completion_json() {
         "${SECURITY_PASS_STATUS:-NotReached}" \
         "${SECURITY_PASS_REQUEST:-NotReached}" \
         "${SECURITY_PASS_DIAGNOSTIC-}" "${SECURITY_PRESERVED_REPORT-}" \
+        "${failure_stage}" \
         "${SECURITY_PASS_FIELDS[@]-}" <<'PY'
 import json
 import sys
 
 (count, record, gate, ledger, pass_status, request, diagnostic,
- preserved) = sys.argv[1:9]
-values = (sys.argv[9:] + [""] * 5)[:5]
+ preserved, failure_stage) = sys.argv[1:10]
+values = (sys.argv[10:] + [""] * 5)[:5]
 count = int(count)
 KEYS = (("Coverage", "coverage"),
         ("VulnerabilityDiscovery", "vulnerability discovery"),
@@ -8347,8 +8399,12 @@ else:
 dedicated = {"Status": pass_status, "Request": request}
 dedicated.update({key: value for (key, _), value in zip(KEYS, values)})
 dedicated.update(Basis=values[4], Diagnostic=diagnostic)
-print(json.dumps({"Status": status, "Reasons": reasons,
-                  "DedicatedPass": dedicated, "PreservedReport": preserved}))
+gate_result = ("NotReached" if gate != "1"
+               else "Passed" if status == "Complete" else "Rejected")
+print(json.dumps({"Status": status, "Gate": gate_result,
+                  "FailureStage": failure_stage if gate_result == "Rejected" else "",
+                  "Reasons": reasons, "DedicatedPass": dedicated,
+                  "PreservedReport": preserved}))
 PY
 }
 
@@ -8703,6 +8759,7 @@ finalize_review_runtime_home() {
             printf '%s\n' 'Snapshot transport cleanup failed; report promotion is blocked.' \
                 >> "${error_path}"
             post_process_failure=1
+            REVIEW_CLEANUP_FAILED=1
         fi
     fi
     if rhyolite_harness_invoke harness_sanitize_runtime_home \
@@ -8721,6 +8778,7 @@ finalize_review_runtime_home() {
             "${RHYOLITE_HARNESS_ERROR_DETAIL:-Could not remove the temporary harness runtime home.}" \
             >> "${error_path}"
         post_process_failure=1
+        REVIEW_CLEANUP_FAILED=1
     fi
 }
 
@@ -8950,17 +9008,19 @@ PY
 # reply: exactly one block before any report in the same reply, which may
 # itself quote the markers as evidence, with every field once, in order, and
 # with an allowed value, so a repeated field can never contradict an
-# accepted one. `not applicable` is
-# accepted only when the request listed no scan finding. Prints the four
-# values and the basis, one per line; otherwise prints one diagnostic and
-# returns 1.
-#   validate_security_pass_status <reply> [<scan-finding-ids>]
+# accepted one. The block must give the review ID that the runner created for
+# this request, which nothing else that the worker reads can contain, so a
+# block that the worker only quotes never counts as its status.
+# `not applicable` is accepted only when the request listed no scan finding.
+# Prints the four values and the basis, one per line; otherwise prints one
+# diagnostic and returns 1.
+#   validate_security_pass_status <reply> <review-id> [<scan-finding-ids>]
 validate_security_pass_status() {
-    python3 - "$1" "${2-}" <<'PY'
+    python3 - "$1" "$2" "${3-}" <<'PY'
 import re
 import sys
 
-reply_path, ids_path = sys.argv[1:3]
+reply_path, review_id, ids_path = sys.argv[1:4]
 START = "RHYOLITE_SECURITY_PASS_STATUS_V1"
 END = "END_" + START
 DELIMITER = re.compile(r"^={80,}$")
@@ -8999,8 +9059,11 @@ start = envelope.index(START)
 if envelope.count(END) != 1 or envelope.index(END) < start:
     fail(f"The security pass status must be closed by exactly one {END} line before any report's opening delimiter.")
 body = [line for line in envelope[start + 1:envelope.index(END)] if line]
+named = re.fullmatch(r"REVIEW ID:\s*(.*?)\.?", body[0] if body else "", re.IGNORECASE)
+if not review_id or named is None or named.group(1).lower() != review_id.lower():
+    fail("The security pass status must start with REVIEW ID: and the review ID that the request gives.")
 values = []
-for position, (label, allowed) in enumerate(FIELDS):
+for position, (label, allowed) in enumerate(FIELDS, 1):
     line = body[position] if position < len(body) else ""
     match = re.fullmatch(re.escape(label) + r":\s*(.*?)\.?", line, re.IGNORECASE)
     value = re.sub(r"[\s-]+", " ", match.group(1)).lower() if match else ""
@@ -9010,12 +9073,12 @@ for position, (label, allowed) in enumerate(FIELDS):
     values.append(value)
 if values[3] == "not applicable" and findings:
     fail(f"SCAN FINDING VERIFICATION cannot be not applicable: the request listed {findings} scan finding(s).")
-basis = re.fullmatch(r"BASIS:\s*(.*)", " ".join(body[len(FIELDS):]), re.IGNORECASE)
+basis = re.fullmatch(r"BASIS:\s*(.*)", " ".join(body[len(FIELDS) + 1:]), re.IGNORECASE)
 if basis is None or not basis.group(1):
     fail("The security pass status must end with a non-empty BASIS field.")
 labels = "|".join(re.escape(label) for label, _ in FIELDS)
-if any(re.match(rf"(?:{labels}|BASIS)\s*:", line, re.IGNORECASE)
-       for line in body[len(FIELDS) + 1:]):
+if any(re.match(rf"(?:REVIEW ID|{labels}|BASIS)\s*:", line, re.IGNORECASE)
+       for line in body[len(FIELDS) + 2:]):
     fail("Every security pass status field must appear exactly once, and BASIS must be the last one.")
 print("\n".join(values + [re.sub(r"\s+", " ", basis.group(1))[:600]]))
 PY
@@ -13309,7 +13372,7 @@ check_security_pass_status() {
     if [[ -s "${security_pass_reply}" ]] &&
         result="$(
             validate_security_pass_status "${security_pass_reply}" \
-                "${SECURITY_SCAN_IDS_PATH}"
+                "${SECURITY_REVIEW_ID}" "${SECURITY_SCAN_IDS_PATH}"
         )"; then
         accept_security_pass_status "${result}"
         return 0
@@ -13332,7 +13395,8 @@ check_security_pass_status() {
     if [[ -z "${contract}" ]] || ! {
         mkdir -p -m 700 -- "${WORKER_RECOVERY_DIRECTORY}" &&
             {
-                printf '%s\n' 'RHYOLITE SECURITY PASS STATUS REQUEST'
+                printf '%s\n' 'RHYOLITE SECURITY PASS STATUS REQUEST' \
+                    "Review ID: ${SECURITY_REVIEW_ID}"
                 if ((CHANGE_REVIEW_MODE)); then
                     printf '%s\n' \
                         "${CHANGE_REVIEW_PROTOCOL}" \
@@ -13365,7 +13429,7 @@ check_security_pass_status() {
     fi
     if result="$(
         validate_security_pass_status "${WORKER_CONTINUATION_REPLY}" \
-            "${SECURITY_SCAN_IDS_PATH}"
+            "${SECURITY_REVIEW_ID}" "${SECURITY_SCAN_IDS_PATH}"
     )"; then
         accept_security_pass_status "${result}"
         SECURITY_PASS_REQUEST='Recovered'
@@ -13391,12 +13455,11 @@ enforce_security_completion() {
         review_progress "${slug}" 'security completion' "${completion[1]}"
         return 0
     fi
-    printf 'Security completion gate: %s. The report is kept only as noncanonical evidence in review-security-incomplete.txt.\n' \
-        "${completion[1]-Unknown}" >> "${error_path}"
     keep_noncanonical_report "${result_path}/review-security-incomplete.txt" \
         "Mandatory security work is incomplete or unconfirmed, so this review is
-not completed. ${completion[1]-Unknown}.
-The worker's report is kept only as evidence in review-security-incomplete.txt."
+not completed. ${completion[1]-Unknown}."
+    printf 'Security completion gate: %s. %s\n' "${completion[1]-Unknown}" \
+        "$(noncanonical_report_note)" >> "${error_path}"
     review_progress "${slug}" 'security completion' \
         "review not completed; ${completion[1]-Unknown}"
     return 1
@@ -13500,6 +13563,16 @@ check_security_consolidation_ledger() {
     return 1
 }
 
+# Record that the adapter rejected the last continuation for a model, effort,
+# or subagent outside the approved plan. Only the adapter's own error detail
+# counts, never errors.txt, which also holds worker output.
+note_worker_continuation_violation() {
+    if errors_report_approved_plan_violation \
+        <(printf '%s\n' "${RHYOLITE_HARNESS_ERROR_DETAIL-}"); then
+        WORKER_CONTINUATION_VIOLATED=1
+    fi
+}
+
 # Run one continuation of the review worker's own session under the adapter's
 # continuation argv (the approved worker argv less any new-session-only
 # option) and the same environment, runtime home, tools, and live enforcement.
@@ -13518,6 +13591,7 @@ run_worker_continuation() {
 
     WORKER_CONTINUATION_REPLY=''
     WORKER_CONTINUATION_EXIT_CODE=1
+    WORKER_CONTINUATION_VIOLATED=0
     WORKER_INVOCATION_OUTCOME='unknown'
     WORKER_RECOVERY_CONTINUATIONS="${number}"
     cp -- "${request_file}" "${prefix}-request.txt" &&
@@ -13579,6 +13653,7 @@ run_worker_continuation() {
     set -e
     if [[ -n "${WORKER_VIOLATION_DETAIL}${WORKER_REFUSAL_DETAIL}" ]]; then
         continuation_exit=1
+        [[ -z "${WORKER_VIOLATION_DETAIL}" ]] || WORKER_CONTINUATION_VIOLATED=1
     fi
     classify_worker_invocation "${raw}" "${outcome}"
     # A refused continuation is never accepted, even with a reply, and the
@@ -13600,6 +13675,7 @@ run_worker_continuation() {
             >> "${error_path}"
         rm -f -- "${normalized}" "${reply_raw}"
         continuation_exit=1
+        note_worker_continuation_violation
     fi
     {
         printf '\n=== Rhyolite worker continuation %s: %s ===\n\n' \
@@ -13633,6 +13709,7 @@ run_worker_continuation() {
     fi
     if ((continuation_verified == 0)); then
         continuation_exit=1
+        note_worker_continuation_violation
         case "${WORKER_INVOCATION_OUTCOME}" in
             transient-failure|fallback-blocked)
                 WORKER_INVOCATION_OUTCOME='unknown'
@@ -13970,15 +14047,30 @@ under report-repair/.
 EOF
 }
 
-# Move a valid but unacceptable report out of the canonical place, keep it
-# there only as noncanonical evidence, and write the failure placeholder.
-#   keep_noncanonical_report <destination> <placeholder-detail>
-keep_noncanonical_report() {
-    if [[ -f "${report_path}" ]]; then
-        mv -f -- "${report_path}" "$1"
-        SECURITY_PRESERVED_REPORT="$1"
+# Where to read the report of a review that did not complete.
+noncanonical_report_note() {
+    if [[ -n "${SECURITY_PRESERVED_REPORT}" ]]; then
+        printf "The worker's report is kept only as evidence in %s." \
+            "${SECURITY_PRESERVED_REPORT#"${result_path}/"}"
+    else
+        printf "The worker's report could not be kept as a file; analysis-timeline.txt holds the worker's reply."
     fi
-    write_failed_review_report "${report_path}" "$2"
+}
+
+# Move a valid report that cannot become canonical out of the canonical
+# place, keep it only as noncanonical evidence, and write the failure
+# placeholder. SECURITY_PRESERVED_REPORT is set before the move, so a stop
+# right after it still knows where the report is, and cleared when the move
+# fails. The canonical place never keeps the report: when the placeholder
+# cannot replace it either, it is removed, and finalization writes its own.
+#   keep_noncanonical_report <destination> <reason>
+keep_noncanonical_report() {
+    SECURITY_PRESERVED_REPORT="$1"
+    mv -f -- "${report_path}" "$1" 2>> "${error_path}" ||
+        SECURITY_PRESERVED_REPORT=''
+    write_failed_review_report "${report_path}" "$2
+$(noncanonical_report_note)" 2>> "${error_path}" ||
+        rm -f -- "${report_path}"
     REPORT_REPAIR_PROMOTED=0
     write_report_repair_state || true
 }
@@ -15037,7 +15129,7 @@ $(snapshot_transport_json_member '  ')  "ResearchTransport": $(research_transpor
   "ProviderRefusals": $(provider_refusals_saved_json ||
       printf '{"Count":0,"Events":[],"ReportWriter":null,"Research":null}'),
   "SecurityCompletion": $(security_completion_json ||
-      printf '{"Status":"Unknown","Reasons":[],"DedicatedPass":null,"PreservedReport":""}'),
+      printf '{"Status":"Unknown","Gate":"Unknown","FailureStage":"","Reasons":[],"DedicatedPass":null,"PreservedReport":""}'),
   "Research": {
     "Status": "$(json_escape "${RESEARCH_STATUS:-Disabled}")",
     "Directory": "$(json_escape "${RESEARCH_DIRECTORY:-}")",
@@ -15229,6 +15321,7 @@ write_repository_failure_result() {
     local failure_exit_code="${10:-1}"
     local verification_clone="${11-}"
     local error_mode="${12:-replace}"
+    local resolved_commit="${13-}"
     local result_path="${RUN_RESULTS}/${slug}"
     local report_path="${result_path}/review.txt"
     local markdown_path="${result_path}/review.md"
@@ -15277,8 +15370,8 @@ ${summary}
 ================================================================================
 EOF
     finalize_repository_artifacts \
-        "${state_path}" "${slug}" "${repository}" "" "" "${status}" \
-        "${failure_exit_code}" \
+        "${state_path}" "${slug}" "${repository}" "" "${resolved_commit}" \
+        "${status}" "${failure_exit_code}" \
         "${review_path}" "${result_path}" "${report_path}" \
         "${markdown_path}" "${html_path}" "${timeline_path}" \
         "${transcript_path}" "${request_path}" "${error_path}" \
@@ -18046,8 +18139,10 @@ reset_report_writer_attempt_state() {
     WORKER_INVOCATION_OUTCOME='unknown'
     WORKER_CONTINUATION_REPLY=''
     WORKER_CONTINUATION_EXIT_CODE=1
+    WORKER_CONTINUATION_VIOLATED=0
     WORKER_REVIEW_STARTED_EPOCH=0
     REVIEW_RUNTIME_HOME_FINALIZED=0
+    REVIEW_CLEANUP_FAILED=0
     REVIEW_AGENT_STATE_CURRENT=0
     worker_recovery_reason=''
     worker_recovery_candidate=''
@@ -18508,6 +18603,11 @@ process_repository() {
     local WORKER_INVOCATION_OUTCOME='unknown'
     local WORKER_CONTINUATION_REPLY=''
     local WORKER_CONTINUATION_EXIT_CODE=1
+    # What the runner itself recorded about the last continuation and the
+    # cleanup: whether the adapter saw a model, effort, or subagent outside
+    # the approved plan, and whether a runtime home could not be removed.
+    local WORKER_CONTINUATION_VIOLATED=0
+    local REVIEW_CLEANUP_FAILED=0
     local WORKER_REVIEW_STARTED_EPOCH=0
     local REVIEW_RUNTIME_HOME_FINALIZED=0
     local REVIEW_AGENT_STATE_CURRENT=0
@@ -18592,7 +18692,8 @@ process_repository() {
     # The completion gate: the evidence files staged for consolidation, scans
     # whose completed report never became evidence, whether the scans already
     # fell short, the worker's own security pass status, and the report that
-    # the gate or the ledger check kept only as noncanonical evidence.
+    # the gate, the ledger check, or a stop kept only as noncanonical
+    # evidence.
     local -a SECURITY_SCAN_EVIDENCE_FILES=()
     local SECURITY_SCAN_EVIDENCE_GAPS=''
     local SECURITY_SCANS_SHORT=0
@@ -18609,6 +18710,8 @@ process_repository() {
     # candidate in a fresh session.
     local PROVIDER_REFUSALS_PATH="${result_path}/provider-refusals.jsonl"
     local REPORT_WRITER_NOTES_PATH="${result_path}/report-writer/handovers.txt"
+    # The random ID that only this repository's review request gives.
+    local SECURITY_REVIEW_ID=''
     local -A REFUSED_MODELS=()
     local REVIEW_REFUSED=0
     local REPORT_WRITER_ATTEMPT=0
@@ -20197,6 +20300,12 @@ EOF
         return 1
     fi
 
+    # The security pass status must repeat this ID. It is created only now,
+    # after any research, so no file, metadata, web page, or scan report that
+    # the worker reads can contain it.
+    SECURITY_REVIEW_ID="$(new_session_id)"
+    printf '\nReview ID: %s\n%s\n' "${SECURITY_REVIEW_ID}" \
+        'Give this ID in your security pass status block.' >> "${request_path}"
     if ((SECURITY_SCAN_COUNT > 1)); then
         cat -- "${SECURITY_SCAN_ADDENDUM_PATH}" >> "${request_path}"
     fi
@@ -20679,7 +20788,7 @@ EOF
                 "${SECURITY_LEDGER_DIAGNOSTIC}" >> "${error_path}"
             keep_noncanonical_report \
                 "${SECURITY_SCANS_DIRECTORY}/consolidation-report-unverified.txt" \
-                'The consolidation pass did not account for every security scan finding; its report is kept only as security-scans/consolidation-report-unverified.txt.'
+                'The consolidation pass did not account for every security scan finding.'
             exit_code=1
         fi
         record_security_ledger_result || true

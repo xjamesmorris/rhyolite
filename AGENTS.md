@@ -459,10 +459,12 @@ supported and must not drive new work.
   `Interrupted` artifacts. On the first signal each repository records its
   `Interrupted` state before cleanup, and the runner writes a provisional
   run-level record when repositories are slow to stop, so a later hard kill
-  still leaves truthful state. Once a stopped worker has exited, its output
-  survives only sanitized: in its timeline, with a transcript that its
-  harness wrote while stopping made inert, and with no raw intermediate
-  file left. Every worker starts under util-linux
+  still leaves truthful state. That state names the resolved commit, which
+  `--reuse-scans` needs, and a report that already passed the report
+  contract survives only as `review-interrupted.txt`. Once a stopped worker
+  has exited, its output survives only sanitized: in its timeline, with a
+  transcript that its harness wrote while stopping made inert, and with no
+  raw intermediate file left. Every worker starts under util-linux
   `setpriv --pdeathsig TERM` when available, so a hard kill of the runner
   stops the worker's `timeout` process group instead of orphaning it.
   Every runner runtime home and offline snapshot broker runtime under
@@ -654,25 +656,32 @@ supported and must not drive new work.
   scan whose completed report never became consolidation evidence is
   unfinished. A stop request that ends running scans records `NotReached`,
   not a verdict. The worker states its pass in one
-  `RHYOLITE_SECURITY_PASS_STATUS_V1` block before the report. Its contract,
-  between `RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1` and its end marker, is
-  byte-for-byte the same in `review-prompt.txt`, the shared skill, and both
-  worker agents. The runner reads the block only from the exact final reply
-  of the successful session, never from the report, a report page, the
-  timeline, or the transcript; asks the same session once for only that
-  block (a counted continuation), unless unfinished scans already decided
-  the outcome; and treats a pass without a valid block as incomplete. Neither
-  this request nor the ledger request continues a session whose last turn did
-  not verifiably complete.
+  `RHYOLITE_SECURITY_PASS_STATUS_V1` block before the report. Its first
+  field repeats the review ID, a random value that the runner creates for
+  each review request after any research, so nothing else that the worker
+  reads can contain it and a quoted block is never the worker's status. Its
+  contract, between `RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1` and its end
+  marker, is byte-for-byte the same in `review-prompt.txt`, the shared
+  skill, and both worker agents. The runner reads the block only from the
+  exact final reply of the successful session, never from the report, a
+  report page, the timeline, or the transcript; asks the same session once
+  for only that block (a counted continuation), unless unfinished scans
+  already decided the outcome; and treats a pass without a valid block as
+  incomplete. Neither this request nor the ledger request continues a
+  session whose last turn did not verifiably complete.
   `limited` coverage and a pass without findings are complete. Never let a
   met quorum, a valid ledger, or a valid report hide a known gap, and never
   infer completeness from report text. A rejected repository is
   `ReviewFailed` with exit code 1 at stage `security completion` and failure
-  class `security-incomplete`; its report survives only as
-  `review-security-incomplete.txt`, every scan artifact is preserved, and the
-  additive `SecurityCompletion` object gives the same reasons in repository
-  state, manifest, run state, handoffs, and the HTML index. The worker's own
-  words stay in `DedicatedPass.Basis` and indented code, never in
+  class `security-incomplete`, unless the runner itself also recorded a failed
+  harness cleanup, a provider refusal, or approved-plan enforcement for it.
+  `SecurityCompletion.FailureStage` in the runner's own state names the stage
+  of a rejected review, never `errors.txt`, which also holds worker output.
+  The report survives only as `review-security-incomplete.txt`, every scan
+  artifact is preserved, and the additive `SecurityCompletion` object gives
+  the same reasons in repository state, manifest, run state, handoffs, and
+  the HTML index. The
+  worker's own words stay in `DedicatedPass.Basis` and indented code, never in
   `errors.txt`, progress lines, or the index. A refusal of the status request
   hands the report over like any other report-writer refusal; a pass that the
   worker itself reports incomplete does not.

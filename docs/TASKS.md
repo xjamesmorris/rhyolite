@@ -36,6 +36,7 @@ Status values:
 | T28 | P2 | Open | Keep orchestrators from forging local-review consent |
 | T20 | P3 | Open | Report security-relevant files that the security pass did not open |
 | T27 | P3 | Open | Check `/etc/codex` when a direct-runner Codex plan is made |
+| T32 | P3 | Open | Keep worker output from imitating the runner's failure lines |
 | T11 | P3 | Deferred | Deferred review and platform features |
 
 ## Tasks
@@ -87,13 +88,16 @@ Status values:
   (`DedicatedPass.Request` `NotNeeded`). Nothing in the report contradicts
   the block, and the session record shows that the worker opened every file
   of the snapshot. Live count so far: one review, no `Recovered`, and no
-  `Unconfirmed` result. The gate has not yet rejected a live review.
-- **Next step:** run one scope-1 review with one scan on Copilot CLI, Claude
-  Code, and Codex CLI, and one multi-scan review on Claude Code. For each,
-  record `SecurityCompletion` from `state.json`, above all
-  `DedicatedPass.Status` and `DedicatedPass.Request`, and compare the block
-  with what the report says about its pass. When a live review is first
-  rejected at stage `security completion`, for example after another
+  `Unconfirmed` result. The gate has not yet rejected a live review. That run
+  used the block before its `REVIEW ID` field, which the runner now requires
+  first, so the current block has no live run yet.
+- **Next step:** repeat a multi-scan review on Copilot CLI to check the
+  block with its `REVIEW ID` field, then run one scope-1 review with one scan
+  on Copilot CLI, Claude Code, and Codex CLI, and one multi-scan review on
+  Claude Code. For each, record `SecurityCompletion` from `state.json`,
+  above all `DedicatedPass.Status` and `DedicatedPass.Request`, and compare
+  the block with what the report says about its pass. When a live review is
+  first rejected at stage `security completion`, for example after another
   prose-only briefing, check that its artifacts agree and that its scan work
   is preserved.
 - **Done when:** each harness has a live run whose status block matches its
@@ -219,6 +223,21 @@ Status values:
 - **Done when:** a direct-runner Codex plan fails while `/etc/codex` holds
   anything, or the project records why the execution-time check suffices.
 - **Source:** Codex hostile-configuration isolation gate, 2026-10-29.
+
+### T32 (P3, Open): Keep worker output from imitating the runner's failure lines
+
+- **Problem:** `errors.txt` holds the runner's own failure lines and also what
+  a worker process wrote to stderr, and the runner reads the failure stage of
+  most failed reviews from it. A worker line that imitates a runner line can
+  give a failed review the wrong stage and remediation; it can never turn a
+  failure into `Completed`. A review that the completion gate rejected is not
+  affected, because its stage comes from `SecurityCompletion.FailureStage`.
+- **Next step:** write worker stderr to its own file, or mark each of its
+  lines, before it reaches `errors.txt`, and keep the harness messages that
+  the runner classifies, such as an unavailable model, recognizable.
+- **Done when:** a mocked worker that prints every runner failure line to
+  stderr changes no failure stage.
+- **Source:** independent review of the completion gate, 2026-12-24.
 
 ### T11 (P3, Deferred): Deferred review and platform features
 

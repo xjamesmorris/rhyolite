@@ -232,7 +232,7 @@ fi
 [[ "${fixture_mode}" == review ]]
 [[ "${fixture_contract}" == 2 ]]
 grep -Fq '"Phase":"review"' "${NOOP_RUNTIME_HOME}/fixture-runtime.json"
-cat >/dev/null
+review_id="$(sed -n 's/^Review ID: //p')"
 if [[ -n "${snapshot_mcp_config}" ]]; then
     python3 -I - "${snapshot_mcp_config}" <<'PY'
 import json
@@ -355,9 +355,10 @@ performed.
 ### END NOOP FIXTURE FINAL RESPONSE
 EOF
 
-cat <<'EOF'
+cat <<EOF
 NOOP FIXTURE: repository analysis intentionally skipped.
 RHYOLITE_SECURITY_PASS_STATUS_V1
+REVIEW ID: ${review_id}
 COVERAGE: complete
 VULNERABILITY DISCOVERY: complete
 EXPLOITABILITY ASSESSMENT: complete

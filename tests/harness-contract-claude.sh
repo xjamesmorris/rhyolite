@@ -342,7 +342,8 @@ def delivery_page(page_id):
 
 if request[0] == "RHYOLITE SECURITY PASS STATUS REQUEST":
     page_id = "status"
-    reply = pathlib.Path(status_path).read_text(encoding="utf-8").rstrip("\n")
+    reply = pathlib.Path(status_path).read_text(encoding="utf-8").rstrip("\n").replace(
+        "@REVIEW_ID@", request[1].removeprefix("Review ID: "))
 else:
     page_id = next(line.split(": ", 1)[1] for line in request
                    if line.startswith("Request: "))
@@ -1551,7 +1552,10 @@ fi
 # split at the token limit prints only its last part, without the status.
 case "${mode}" in
     max-tokens | unsafe | failed) ;;
-    *) cat -- "${RHYOLITE_MOCK_CLAUDE_PASS_STATUS:?}" ;;
+    *)
+        sed "s/@REVIEW_ID@/$(sed -n 's/^Review ID: //p' <<< "${request}")/" \
+            "${RHYOLITE_MOCK_CLAUDE_PASS_STATUS:?}"
+        ;;
 esac
 case "${mode}" in
     incomplete)

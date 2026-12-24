@@ -4779,7 +4779,8 @@ artifacts = sorted(
         [directory / "errors.txt", directory / "analysis-timeline.txt", directory / "state.json"]
         + [recovery_directory / "state.json", recovery_directory / "delivery" / "delivery.json",
            directory / "report-repair" / "state.json", directory / "research" / "research-errors.txt",
-           directory / "review-security-incomplete.txt", directory / "security-scans" / "security-scans.json"]
+           directory / "review-security-incomplete.txt", directory / "review-interrupted.txt",
+           directory / "security-scans" / "security-scans.json"]
     )
     if path.is_file()
 )

@@ -4083,10 +4083,11 @@ esac
 MOCK_RUNNER_GIT
 
 # The block in which every mocked review worker states that it completed its
-# dedicated security pass.
+# dedicated security pass. Each mock fills in the review ID of its request.
 mock_pass_status="${fixture_root}/mock-pass-status.txt"
 cat > "${mock_pass_status}" <<'EOF'
 RHYOLITE_SECURITY_PASS_STATUS_V1
+REVIEW ID: @REVIEW_ID@
 COVERAGE: complete
 VULNERABILITY DISCOVERY: complete
 EXPLOITABILITY ASSESSMENT: complete
@@ -4291,7 +4292,11 @@ fi
 mock_request="$(mktemp "${TMPDIR:-/tmp}/mock-copilot-request.XXXXXXXX")"
 cat > "${mock_request}"
 canonical_report="$(dirname -- "${BASH_SOURCE[0]}")/canonical-report.txt"
-pass_status="$(dirname -- "${BASH_SOURCE[0]}")/pass-status.txt"
+pass_status="$(
+    sed -e "s/@REVIEW_ID@/$(sed -n 's/^Review ID: //p' "${mock_request}")/" \
+        -e "s/^COVERAGE: .*/COVERAGE: ${RHYOLITE_MOCK_PASS_COVERAGE:-complete}/" \
+        "$(dirname -- "${BASH_SOURCE[0]}")/pass-status.txt"
+)"
 
 emit_transient_failure() {
     /usr/bin/python3 - "${mock_model}" <<'MOCK_TRANSIENT'
@@ -4310,7 +4315,7 @@ MOCK_TRANSIENT
 if grep -qx 'RHYOLITE SECURITY PASS STATUS REQUEST' "${mock_request}"; then
     printf '%s\n' "$*" >> "${RHYOLITE_WORKER_CAPTURE}/continuations"
     printf '# Mock Copilot continuation\n' > "${share_path}"
-    emit_structured_reply < "${pass_status}"
+    emit_structured_reply <<< "${pass_status}"
     rm -f -- "${mock_request}"
     exit 0
 fi
@@ -4400,7 +4405,7 @@ if [[ "${RHYOLITE_MOCK_TRUNCATED_REPORT:-0}" == 1 ]]; then
         printf '%s\n' "${truncated_report}"
     } > "${share_path}"
     {
-        cat -- "${pass_status}"
+        printf '%s\n' "${pass_status}"
         printf '%s\n' "${truncated_report}"
     } | emit_structured_reply
     exit 0
@@ -4516,7 +4521,7 @@ if [[ "${RHYOLITE_MOCK_INCOMPLETE:-0}" == 1 ]]; then
         cat -- "${canonical_report}"
     } > "${share_path}"
     {
-        cat -- "${pass_status}"
+        printf '%s\n' "${pass_status}"
         sed -n '1,4p' "${canonical_report}"
     } | emit_structured_reply
     exit 0
@@ -4532,7 +4537,8 @@ if [[ "${RHYOLITE_MOCK_PLACEHOLDER_REPORT:-0}" == 1 ]]; then
         emit_structured_reply
     exit 0
 fi
-cat -- "${pass_status}" "${canonical_report}" | emit_structured_reply
+{ printf '%s\n' "${pass_status}" && cat -- "${canonical_report}"; } |
+    emit_structured_reply
 MOCK_RUNNER_COPILOT
 # A complete canonical scope-1 report, so strict report validation runs for
 # real in every runner seam test.
@@ -6123,12 +6129,17 @@ contract_run_failure_case() {
     if [[ "${failure_function}" == harness_extract_final_report ]]; then
         case_environment+=("RHYOLITE_MOCK_INCOMPLETE=1")
     fi
-    if [[ "${case_name}" == cleanup ]]; then
+    if [[ "${case_name}" == cleanup* ]]; then
         artifact_failure_function='harness_sanitize_runtime_home'
         case_environment+=(
             "RHYOLITE_CLEANUP_FAIL_ROOT=${case_tmp}"
             "PATH=${cleanup_mock_bin}:${runner_mock_bin}:/usr/bin:/bin"
         )
+    fi
+    # The completion gate also rejects this review, but the failed cleanup is
+    # what the runner reports first.
+    if [[ "${case_name}" == cleanup-rejected ]]; then
+        case_environment+=("RHYOLITE_MOCK_PASS_COVERAGE=incomplete")
     fi
 
     set +e
@@ -6209,7 +6220,12 @@ contract_run_failure_case() {
     contract_assert_sanitized_tree \
         "${run_path}" \
         "${case_name} artifact sanitization"
-    if [[ "${case_name}" != cleanup ]]; then
+    if [[ "${case_name}" == cleanup-rejected ]]; then
+        assert_contains "${state_path}" \
+            '"Gate": "Rejected", "FailureStage": "cleanup"' \
+            "${case_name} recorded stage"
+    fi
+    if [[ "${case_name}" != cleanup* ]]; then
         for replacement in \
             'Authorization: [credential omitted]' \
             'https://[credentials omitted]@example.com/path' \
@@ -6312,6 +6328,12 @@ contract_run_failure_case \
     'harness copilot harness_extract_final_report'
 contract_run_failure_case \
     cleanup \
+    none \
+    ReviewFailed \
+    1 \
+    cleanup
+contract_run_failure_case \
+    cleanup-rejected \
     none \
     ReviewFailed \
     1 \

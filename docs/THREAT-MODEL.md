@@ -759,9 +759,16 @@
   missing, repeated, misplaced, or hedged statement all count as incomplete.
 - The runner reads that statement only from the exact final reply of the
   worker's successful session or of the one request for it, never from the
-  report, the timeline, or the transcript, which can quote repository content.
+  report, the timeline, or the transcript, which can quote repository
+  content. The statement must repeat the review ID, a random value that the
+  runner creates for each review request after any research. No repository
+  content, metadata, web page, or scan report can contain it, so a statement
+  that the worker only quotes never passes.
 - The worker's explanation is untrusted text. It appears only in JSON and as
   indented code, never in `errors.txt`, which failure classification reads.
+  Because `errors.txt` also holds worker output, the failure stage of a
+  review that only the gate rejected comes from the runner's own state, so
+  no line that a worker writes can change it.
 - A rejected report is moved out of every canonical artifact and kept only as
   evidence, so an incomplete review cannot be mistaken for a clean one.
 
@@ -843,11 +850,12 @@
   patterns are defense in depth, not a complete filter of unhelpful text.
 - The completion gate relies on the review worker's own statement about its
   final pass. Poisoned repository content that talks a worker into skipping
-  work could also talk it into reporting that work as complete. The gate
-  still catches what the runner can check for itself (unfinished scans,
-  failed briefings, and an invalid ledger), and a false `incomplete` only
-  fails the review. Parallel scan reports carry no such statement, so a scan
-  that skipped part of its pass and said so only in prose still counts as
+  work could also talk it into reporting that work as complete under the
+  right review ID, which stops only quoted statements. The gate still
+  catches what the runner can check for itself (unfinished scans, failed
+  briefings, and an invalid ledger), and a false `incomplete` only fails the
+  review. Parallel scan reports carry no such statement, so a scan that
+  skipped part of its pass and said so only in prose still counts as
   finished.
 - A repository can provoke content refusals in some models, which removes
   their scans or moves the report to another approved model. Rhyolite

@@ -2936,7 +2936,9 @@ def assistant(text):
 
 
 pass_status = pathlib.Path(__file__).with_name("pass-status.txt").read_text(
-    encoding="utf-8").rstrip("\n")
+    encoding="utf-8").rstrip("\n").replace("@REVIEW_ID@", next(
+        (line.removeprefix("Review ID: ") for line in prompt.splitlines()
+         if line.startswith("Review ID: ")), ""))
 
 
 def emit(events):

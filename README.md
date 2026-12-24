@@ -979,16 +979,18 @@ and consolidate them into the one canonical report.
   two. When every scan is
   declined, the consolidation review still runs its own complete security
   pass.
-- To avoid repeating completed scans after a failed run, approve a new plan
-  with `--reuse-scans <run output folder>`. Rhyolite reuses the validated
-  report of each completed scan whose repository, commit, harness, context
-  tier, model, and reasoning effort match the new plan, pins the earlier
-  commit, and runs only the other scans and the consolidation. Each reused
-  report's SHA-256 digest is part of the approved plan and is verified again
-  before the consolidation review reads it. The folder and its files must
-  belong to you, must not be symbolic links, and must not be writable by
-  other users. `failure-analysis.md` names the folder when completed scans
-  can be reused.
+- To avoid repeating completed scans after a failed or interrupted run,
+  approve a new plan with `--reuse-scans <run output folder>`. Rhyolite
+  reuses the validated report of each completed scan whose repository,
+  commit, harness, context tier, model, and reasoning effort match the new
+  plan, pins the earlier commit, and runs the rest: the other scans, every
+  later iteration that [cannot be reused](#iterative-scans), and the
+  consolidation. Local sources and proposed changes cannot reuse scans. Each
+  reused report's SHA-256 digest is part of the approved plan and is
+  verified again before the consolidation review reads it. The folder and
+  its files must belong to you, must not be symbolic links, and must not be
+  writable by other users. `failure-analysis.md` names the folder when
+  completed scans can be reused.
 - Each repository uses one model session per scan plus the consolidation
   review, so two scans use about three times the model sessions of a single
   integrated security pass. With Copilot CLI, the launcher also checks each
@@ -1014,13 +1016,15 @@ approval-bound requirements as `Completion needs:`
 - **The final dedicated security pass.** The model that writes the report
   states, in one `RHYOLITE_SECURITY_PASS_STATUS_V1` block outside the
   report, whether its own coverage, vulnerability discovery, exploitability
-  assessment, and scan finding verification were complete. If the block is
-  missing or invalid, Rhyolite asks the same session once for only that
-  block; a pass that stays unconfirmed counts as incomplete. A pass that
-  found nothing is complete. `limited` coverage, where the report names every
-  file that the snapshot or the read-only tools did not let the model
-  inspect, is accepted and shown; anything that the model declined or skipped
-  is not.
+  assessment, and scan finding verification were complete. The block must
+  repeat the random review ID that Rhyolite creates for each review request,
+  so a block that the model only quotes from a file, a web page, or a scan
+  report is invalid. If the block is missing or invalid, Rhyolite asks the
+  same session once for only that block; a pass that stays unconfirmed
+  counts as incomplete. A pass that found nothing is complete. `limited`
+  coverage, where the report names every file that the snapshot or the
+  read-only tools did not let the model inspect, is accepted and shown;
+  anything that the model declined or skipped is not.
 - **Enough finished scans**, with two to six scans: at least
   `--min-successful-scans` of them, less any scan that its model provider
   declined before it produced a report. A scan finishes when it runs every
@@ -1645,6 +1649,9 @@ Each repository output directory creates:
   [completion gate](#when-a-review-counts-as-complete) rejected the review:
   the worker's report, kept as noncanonical evidence. The sibling review
   formats then hold only the failure summary.
+- `review-interrupted.txt`, only when a stop arrived after the worker's
+  report had passed the report contract, for example during the last
+  same-session request: that report, kept as noncanonical evidence.
 - `handoff.md`: safe continuation guidance, research/private-evidence
   warning, and artifact inventory.
 - `agent-state/`: isolated Copilot home and persisted session state.
@@ -2013,13 +2020,15 @@ directly. The runner propagates interruption signals through its tracked
 repository, timeout, Copilot worker, and broker processes before writing
 truthful `Interrupted` artifacts. Each repository records its `Interrupted`
 state as soon as the signal arrives, so even a hard kill during cleanup
-leaves truthful state. Once a stopped worker has exited, the runner keeps
-what it had written only in sanitized form: its output goes to the
-repository's `analysis-timeline.txt`, a transcript that the harness wrote
-while stopping becomes the inert `session.md` document, and no unsanitized
-raw output file remains. Each worker starts under util-linux
-`setpriv --pdeathsig TERM` when it is available, so a worker stops when the
-runner process that started it dies instead of running on unobserved.
+leaves truthful state. That state names the reviewed commit, so a new plan
+can keep the scans that completed with `--reuse-scans`. Once a stopped
+worker has exited, the runner keeps what it had written only in sanitized
+form: its output goes to the repository's `analysis-timeline.txt`, a
+transcript that the harness wrote while stopping becomes the inert
+`session.md` document, and no unsanitized raw output file remains. Each
+worker starts under util-linux `setpriv --pdeathsig TERM` when it is
+available, so a worker stops when the runner process that started it dies
+instead of running on unobserved.
 
 The wrapper resolves the checkout's physical location, supports
 symlinked invocation and paths containing spaces, and forwards every

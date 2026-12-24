@@ -214,11 +214,13 @@
   also requires that enough scans finished, by running every iteration or
   stopping early as exhausted, and that the model writing the report states
   in a structured `RHYOLITE_SECURITY_PASS_STATUS_V1` block that it completed
-  its own dedicated security pass. This applies to every review, including
-  one with a single integrated security pass. A missing or invalid block is
-  requested once in the same session, and a pass that found nothing is
-  complete. When a requirement is not met, the repository ends as
-  `ReviewFailed` at the new stage `security completion` with exit status 1.
+  its own dedicated security pass. The block must repeat a random review ID
+  from the request, so a block that the model only quotes does not count.
+  This applies to every review, including one with a single integrated
+  security pass. A missing or invalid block is requested once in the same
+  session, and a pass that found nothing is complete. When a requirement is
+  not met, the repository ends as `ReviewFailed` at the new stage
+  `security completion` with exit status 1.
   Its report is kept only as noncanonical evidence in
   `review-security-incomplete.txt`, all scan work is preserved, with
   completed scans reusable through `--reuse-scans` where that option is
@@ -228,6 +230,14 @@
   `rhyolite-summary` JSON shows their new `security_completion` field as
   null. See
   [When a review counts as complete](README.md#when-a-review-counts-as-complete).
+- The completed scans of a stopped review can be reused, as after a failed
+  review of a whole public repository. An interrupted repository recorded no
+  commit, so the `--reuse-scans` plan that its `failure-analysis.md`
+  recommended was rejected ("The earlier run did not resolve a commit for
+  this repository"). The state now names the resolved commit, and the
+  analysis names every completed scan even when the stop arrived during the
+  scans. A report that had already passed the report contract when the stop
+  arrived is kept as `review-interrupted.txt` instead of being overwritten.
 - Same-session recovery works again with Copilot CLI 1.0.118-2. That
   release refuses `--agent` together with `--model` when Rhyolite resumes an
   existing worker session ("No such agent: rhyolite:repo-review-worker"), so
