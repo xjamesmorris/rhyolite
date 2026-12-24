@@ -111,6 +111,16 @@ SECURITY_SCAN_REPORT_REQUEST_LIMIT=1
 SECURITY_SCAN_REPORT_CONTRACT_START='RHYOLITE_SECURITY_SCAN_REPORT_CONTRACT_V1'
 SECURITY_SCAN_REPORT_CONTRACT_END='END_RHYOLITE_SECURITY_SCAN_REPORT_CONTRACT_V1'
 SECURITY_LEDGER_REQUEST_LIMIT=1
+# Completion gate: a repository is Completed only when its mandatory security
+# work is complete. The worker that writes the canonical report states, in
+# one block outside the report, whether it completed its dedicated security
+# pass, and gets at most this many same-session requests for a missing or
+# invalid block. With several scans, the required scans must also have
+# finished: a scan that a failure or refusal stopped never counts.
+SECURITY_PASS_STATUS_PROTOCOL='RHYOLITE_SECURITY_PASS_STATUS_V1'
+SECURITY_PASS_STATUS_CONTRACT_START='RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1'
+SECURITY_PASS_STATUS_CONTRACT_END='END_RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1'
+SECURITY_PASS_STATUS_REQUEST_LIMIT=1
 # Iterative security scans: each scan lane runs up to eight iterations, each
 # a fresh session that sees only its own lane's earlier validated reports and
 # packet. After every iteration but the last, a lane review on the
@@ -372,6 +382,8 @@ Options:
                                    focus (default: --model); none turns
                                    coaching off
   --min-successful-scans N|default Scans that must succeed before consolidation
+                                   and, with iterations, finish them or stop
+                                   early as exhausted for a completed review
                                    (default: half the scans, rounded up, with
                                    three or more scans or with iterations;
                                    otherwise every scan)
@@ -945,6 +957,10 @@ interrupt_repository_process() {
         write_security_scans_summary Interrupted '' NotReached \
             'The review was interrupted during consolidation.' \
             2>/dev/null || true
+    elif [[ "${SECURITY_LEDGER_STATUS-NotReached}" != NotReached ]]; then
+        # The stop arrived after the ledger was read, for example while its
+        # one request was running, so keep what is already known about it.
+        record_security_ledger_result 2>/dev/null || true
     fi
     # The worker tree has stopped, so nothing writes its output any more.
     preserve_interrupted_review_output 2>/dev/null || true
@@ -1119,8 +1135,15 @@ provider_refusal_remediation() {
 repository_failure_stage() {
     local status="$1"
     local errors_path="$2"
-    local harness_stage
+    local harness_stage gate_stage=''
 
+    # The completion gate judges only a report that every earlier check
+    # accepted, so its line names where the review failed. Only cleanup, a
+    # provider refusal, and approved-plan enforcement come before it.
+    if [[ "${status}" == ReviewFailed ]] &&
+        grep -q '^Security completion gate: ' "${errors_path}" 2>/dev/null; then
+        gate_stage='security completion'
+    fi
     harness_stage="$(
         sed -n \
             's/^Harness failure stage: \(harness [a-z][a-z0-9-]* [a-zA-Z_][a-zA-Z0-9_]*\)$/\1/p' \
@@ -1156,7 +1179,7 @@ repository_failure_stage() {
                 fi
                 ;;
         esac
-        printf '%s' "${harness_stage}"
+        printf '%s' "${gate_stage:-${harness_stage}}"
         return
     fi
 
@@ -1214,10 +1237,16 @@ repository_failure_stage() {
             fi
             ;;
         ReviewFailed)
-            if grep -Fq \
+            if [[ -n "${gate_stage}" ]]; then
+                printf '%s' "${gate_stage}"
+            elif grep -Fq \
                 'security scans completed; the approved plan requires' \
                 "${errors_path}" 2>/dev/null; then
                 printf 'security scans'
+            elif grep -Fxq \
+                'The read-only security scan evidence could not be prepared for the consolidation review.' \
+                "${errors_path}" 2>/dev/null; then
+                printf 'security scan evidence'
             elif grep -Fq \
                 'Security consolidation ledger validation failed' \
                 "${errors_path}" 2>/dev/null; then
@@ -1327,8 +1356,14 @@ repository_failure_summary() {
                 'security scans')
                     printf 'Too few independent security scans completed for the approved plan, so consolidation did not start.'
                     ;;
+                'security scan evidence')
+                    printf 'The validated security scan reports could not be handed to the consolidation review, so it did not start.'
+                    ;;
                 'security consolidation')
                     printf 'The consolidation pass did not account for every security scan finding, so its report is not canonical.'
+                    ;;
+                'security completion')
+                    printf 'Mandatory security work is incomplete or unconfirmed, so this review is not completed and its report is not canonical.'
                     ;;
                 'report repair')
                     printf 'Bounded report-only recovery did not produce a fully valid, content-preserving report.'
@@ -1481,9 +1516,17 @@ repository_failure_remediation() {
                             'Read failure-analysis.md and security-scans/scan-*/errors.txt. Choose an available scan model or a supported scan effort (never below high) in a new approved plan, or rerun after a model-service failure. Lower --min-successful-scans only if fewer independent scans are acceptable, and add --reuse-scans with this run output folder to keep the completed scans.'
                     fi
                     ;;
+                'security scan evidence')
+                    printf '%s' \
+                        'Check free disk space and the permissions of the output and workspace folders, then rerun. failure-analysis.md says how to keep completed scans.'
+                    ;;
                 'security consolidation')
                     printf '%s' \
                         'Rerun the approved review. The unverified report in security-scans/ is evidence only; do not treat it as a consolidated review.'
+                    ;;
+                'security completion')
+                    printf '%s' \
+                        'Read failure-analysis.md: it names the unfinished security work, its cause, and how to keep completed scans. Then rerun, or approve a new plan with another model for the step that failed. review-security-incomplete.txt is evidence only; do not treat it as a completed review.'
                     ;;
                 'report repair')
                     printf '%s' \
@@ -2280,7 +2323,7 @@ security_scans_json() {
                 "${SECURITY_LEDGER_REQUEST_LIMIT}"
         )"
     fi
-    printf '],"ReuseSource":%s,"MinimumSuccessfulScans":%s,"MaxConcurrentScans":%s,"Duplicates":%s,"MaxConcurrentWorkers":%s,"ScanTimeoutMinutes":%s,"Iterations":%s,"LaneFailureAnalysis":%s,"Consolidation":%s}' \
+    printf '],"ReuseSource":%s,"MinimumSuccessfulScans":%s,"MaxConcurrentScans":%s,"Duplicates":%s,"MaxConcurrentWorkers":%s,"ScanTimeoutMinutes":%s,"Iterations":%s,"LaneFailureAnalysis":%s,"Consolidation":%s,"Completion":%s}' \
         "${reuse_source}" \
         "${MIN_SUCCESSFUL_SCANS}" \
         "$(security_scan_max_concurrent)" \
@@ -2289,7 +2332,40 @@ security_scans_json() {
         "${SESSION_TIMEOUT_MINUTES}" \
         "$(security_scan_iterations_json)" \
         "$(security_lane_failure_analysis_json)" \
-        "${consolidation}"
+        "${consolidation}" \
+        "$(security_completion_policy_json)"
+}
+
+# The approval-bound completion gate: what a repository needs, besides a
+# valid report, to end as Completed, and the one same-session request for a
+# missing or invalid security pass status.
+security_completion_policy_json() {
+    local requires='"complete-dedicated-security-pass"'
+
+    if ((SECURITY_SCAN_COUNT > 1)); then
+        requires='"minimum-successful-scans-finished-or-exhausted","validated-consolidation-ledger",'"${requires}"
+    fi
+    printf '{"Requires":[%s],"PassStatusProtocol":"%s","PassStatusRecovery":{"Mode":"same-session-continuation","Available":%s,"AttemptLimit":%s},"OnIncomplete":"review-failed-and-report-kept-as-noncanonical-evidence"}' \
+        "${requires}" "${SECURITY_PASS_STATUS_PROTOCOL}" \
+        "$(json_boolean "${WORKER_CONTINUATION_AVAILABLE}")" \
+        "${SECURITY_PASS_STATUS_REQUEST_LIMIT}"
+}
+
+security_completion_policy_text() {
+    local requires='a complete dedicated security pass, as the review worker reports it'
+    local recovery='no same-session request for a missing status'
+
+    if ((SECURITY_SCAN_COUNT > 1)); then
+        requires="a validated consolidation ledger, ${requires}, and at least ${MIN_SUCCESSFUL_SCANS} finished scan$(
+            ((MIN_SUCCESSFUL_SCANS == 1)) || printf s
+        ), less any that the model provider declined before they produced a report"
+        ((SECURITY_SCAN_ITERATIONS == 1)) ||
+            requires+='; a scan finishes when it runs every iteration or stops early as exhausted, never when an iteration, lane review, or briefing failed or was declined'
+    fi
+    ((WORKER_CONTINUATION_AVAILABLE == 0)) ||
+        recovery="${SECURITY_PASS_STATUS_REQUEST_LIMIT} same-session request for a missing or invalid status"
+    printf '  %-18s %s\n' 'Completion needs:' \
+        "${requires}; ${recovery}; otherwise the review fails and its report is kept only as noncanonical evidence"
 }
 
 # The time limit of the failed-lane analysis session: its own limit, capped
@@ -2476,6 +2552,7 @@ security_scans_text() {
     if ((SECURITY_SCAN_COUNT == 1)); then
         printf '%-20s %s\n' 'Security scans:' \
             "1 (integrated security pass inside the review worker; ${MODEL} at ${REASONING_EFFORT})"
+        security_completion_policy_text
         return 0
     fi
     printf '%-20s %s\n' 'Security scans:' \
@@ -2558,7 +2635,7 @@ security_scans_text() {
         [[ "${SECURITY_ITERATION_MODE}" == cross-lane ]]; then
         printf '  %-18s %s per scan (cross-lane); each iteration is a fresh session that sees its own scan'"'"'s earlier validated reports and the shared briefing\n' \
             'Iterations:' "${SECURITY_SCAN_ITERATIONS}"
-        printf '  %-18s %s at %s after each round but the last reviews every scan'"'"'s work in the snapshot and writes one briefing that every scan receives identically, so scans stop being independent after their first iteration; a failed briefing stops every scan'"'"'s iterations\n' \
+        printf '  %-18s %s at %s after each round but the last reviews every scan'"'"'s work in the snapshot and writes one briefing that every scan receives identically, so scans stop being independent after their first iteration; a failed or declined briefing stops every scan'"'"'s iterations, so the review cannot complete\n' \
             'Briefing:' "${CONSOLIDATION_MODEL}" \
             "${CONSOLIDATION_REASONING_EFFORT}"
         printf '  %-18s %s\n' 'Early stop:' \
@@ -2575,7 +2652,7 @@ security_scans_text() {
     elif ((SECURITY_SCAN_ITERATIONS > 1)); then
         printf '  %-18s %s per scan (per-lane); each iteration is a fresh session that sees only its own scan'"'"'s earlier validated reports and packet\n' \
             'Iterations:' "${SECURITY_SCAN_ITERATIONS}"
-        printf '  %-18s %s at %s after each iteration but the last verifies that scan'"'"'s findings in the snapshot and writes its packet; a failed review stops that scan'"'"'s iterations\n' \
+        printf '  %-18s %s at %s after each iteration but the last verifies that scan'"'"'s findings in the snapshot and writes its packet; a failed or declined review stops that scan'"'"'s iterations, so that scan does not count toward the required scans\n' \
             'Lane review:' "${CONSOLIDATION_MODEL}" \
             "${CONSOLIDATION_REASONING_EFFORT}"
         printf '  %-18s %s\n' 'Early stop:' \
@@ -2611,6 +2688,7 @@ security_scans_text() {
         printf '  %-18s %s\n' 'Learnings:' \
             "this run writes coaching-outcomes.json; the learnings store is updated only when preferences are remembered"
     fi
+    security_completion_policy_text
     printf '  %-18s %s\n' 'Failure analysis:' \
         "when a scan, iteration, lane review, or briefing fails, one advisory session on ${CONSOLIDATION_MODEL} at ${CONSOLIDATION_REASONING_EFFORT}, with read-only snapshot tools and at most $(security_lane_failure_timeout_seconds) seconds, analyses the runner's sanitized failure records; it never changes the outcome"
 }
@@ -8176,6 +8254,155 @@ print("; ".join(parts) if parts else "none")
 PY
 }
 
+# The SecurityCompletion state object: whether this repository's mandatory
+# security work is complete, and every reason why it is not. It is derived
+# each time from the scan phase's own record, the ledger check, and the
+# worker's structured security pass status, never from report text. Incomplete
+# means a known gap, even when the review failed or stopped for another reason
+# first; NotReached means that no gap is known but the work did not finish.
+# Reasons hold only the runner's own words, because errors.txt repeats them
+# and failure classification reads errors.txt; the worker's words stay in
+# DedicatedPass.Basis.
+security_completion_json() {
+    local scans_record=''
+
+    ((${SECURITY_SCAN_COUNT:-1} == 1)) || [[ -z "${SECURITY_SCANS_DIRECTORY-}" ]] ||
+        scans_record="${SECURITY_SCANS_DIRECTORY}/security-scans.json"
+    python3 - "${SECURITY_SCAN_COUNT:-1}" "${scans_record}" \
+        "${SECURITY_GATE_REACHED:-0}" \
+        "${SECURITY_LEDGER_STATUS:-NotReached}" \
+        "${SECURITY_PASS_STATUS:-NotReached}" \
+        "${SECURITY_PASS_REQUEST:-NotReached}" \
+        "${SECURITY_PASS_DIAGNOSTIC-}" "${SECURITY_PRESERVED_REPORT-}" \
+        "${SECURITY_PASS_FIELDS[@]-}" <<'PY'
+import json
+import sys
+
+(count, record, gate, ledger, pass_status, request, diagnostic,
+ preserved) = sys.argv[1:9]
+values = (sys.argv[9:] + [""] * 5)[:5]
+count = int(count)
+KEYS = (("Coverage", "coverage"),
+        ("VulnerabilityDiscovery", "vulnerability discovery"),
+        ("ExploitabilityAssessment", "exploitability assessment"),
+        ("ScanFindingVerification", "scan finding verification"))
+reasons = []
+
+
+def reason(code, detail):
+    reasons.append({"Code": code, "Detail": detail})
+
+
+scans = None
+if count > 1:
+    try:
+        with open(record, encoding="utf-8") as stream:
+            summary = json.load(stream)
+        scans = summary["ScanCompletion"]
+        briefings = summary["Briefings"]
+        for briefing in briefings:
+            status = briefing.get("Status")
+            if status == "Completed":
+                continue
+            ended = {"Failed": "failed", "Refused": "was declined by its model provider",
+                     "Interrupted": "was interrupted"}.get(status, "did not complete")
+            failure = briefing.get("FailureClass")
+            reason("briefing-not-completed",
+                   f"the shared briefing after round {briefing.get('AfterRound')} {ended}"
+                   + (f" ({failure})" if status == "Failed" and failure else ""))
+        if scans["Status"] == "Incomplete" or (
+                gate == "1" and scans["Status"] != "Complete"):
+            grouped = {}
+            for label, ending in scans["Endings"].items():
+                if ending not in ("completed", "early-stop"):
+                    grouped.setdefault(ending, []).append(label)
+            reason("scans-not-finished",
+                   f"{scans['FinishedScans']} of {count} security scans finished, "
+                   f"{scans['RequiredScans']} required ("
+                   + "; ".join(f"{', '.join(labels)}: {ending}"
+                               for ending, labels in grouped.items()) + ")")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        scans = None
+        if gate == "1":
+            reason("scan-record-unavailable",
+                   "the runner's own security scan record could not be read")
+    if ledger == "Invalid":
+        reason("ledger-not-validated",
+               "the consolidation ledger did not account for every security scan finding")
+if pass_status == "Incomplete":
+    reason("dedicated-pass-incomplete",
+           "the review worker reported its dedicated security pass incomplete: "
+           + ", ".join(name for (_, name), value in zip(KEYS, values)
+                       if value == "incomplete"))
+elif pass_status == "Unconfirmed":
+    reason("dedicated-pass-unconfirmed",
+           "the review worker returned no valid status of its dedicated security pass")
+if reasons:
+    status = "Incomplete"
+elif pass_status == "Complete" and (count == 1 or (
+        scans is not None and scans["Status"] == "Complete" and ledger == "Validated")):
+    status = "Complete"
+else:
+    status = "NotReached"
+dedicated = {"Status": pass_status, "Request": request}
+dedicated.update({key: value for (key, _), value in zip(KEYS, values)})
+dedicated.update(Basis=values[4], Diagnostic=diagnostic)
+print(json.dumps({"Status": status, "Reasons": reasons,
+                  "DedicatedPass": dedicated, "PreservedReport": preserved}))
+PY
+}
+
+# Describe a SecurityCompletion object, one item per line: its Status, then
+# one summary line for progress, errors, run-level artifacts, and the HTML
+# index, then the details that only the repository handoff adds. Anything
+# unreadable is Unknown, never Complete.
+#   security_completion_lines <security-completion-json>
+security_completion_lines() {
+    python3 - "$1" 2>/dev/null <<'PY' ||
+import json
+import sys
+
+data = json.loads(sys.argv[1])
+status = data["Status"]
+dedicated = data["DedicatedPass"]
+line = status
+if status == "Incomplete":
+    line += ": " + "; ".join(reason["Detail"] for reason in data["Reasons"])
+elif dedicated["Coverage"] == "limited":
+    line += "; the review worker recorded limited security coverage"
+lines = [status, line]
+lines.append("Dedicated security pass: " + dedicated["Status"]
+             + "; status request: " + dedicated["Request"])
+if dedicated["Coverage"]:
+    lines.append("Worker status: coverage {Coverage}; vulnerability discovery "
+                 "{VulnerabilityDiscovery}; exploitability assessment "
+                 "{ExploitabilityAssessment}; scan finding verification "
+                 "{ScanFindingVerification}".format(**dedicated))
+    lines.append("Worker basis: " + dedicated["Basis"])
+elif dedicated["Diagnostic"]:
+    lines.append("Diagnostic: " + dedicated["Diagnostic"])
+if data["PreservedReport"]:
+    lines.append("Noncanonical report, evidence only: " + data["PreservedReport"])
+print("\n".join(" ".join(item.split()) for item in lines))
+PY
+        printf '%s\n' Unknown 'Unknown; no readable security completion record'
+}
+
+state_security_completion_json() {
+    python3 - "$1" <<'PY' 2>/dev/null || printf '{}'
+import json
+import sys
+
+value = json.load(open(sys.argv[1], encoding="utf-8")).get("SecurityCompletion")
+print(json.dumps(value if isinstance(value, dict) else {}))
+PY
+}
+
+state_security_completion_line() {
+    security_completion_lines "$(state_security_completion_json "$1")" |
+        sed -n 2p
+}
+
 state_provider_refusals_json() {
     python3 - "$1" <<'PY' 2>/dev/null || printf '{}'
 import json
@@ -8716,6 +8943,81 @@ with open(output_path, "w", encoding="utf-8") as stream:
     json.dump({"Protocol": START, "Entries": rows, "Counts": counts}, stream, indent=2)
     stream.write("\n")
 print(", ".join(f"{counts[name]} {name}" for name in CLASSES))
+PY
+}
+
+# Validate the RHYOLITE_SECURITY_PASS_STATUS_V1 block in one exact worker
+# reply: exactly one block before any report in the same reply, which may
+# itself quote the markers as evidence, with every field once, in order, and
+# with an allowed value, so a repeated field can never contradict an
+# accepted one. `not applicable` is
+# accepted only when the request listed no scan finding. Prints the four
+# values and the basis, one per line; otherwise prints one diagnostic and
+# returns 1.
+#   validate_security_pass_status <reply> [<scan-finding-ids>]
+validate_security_pass_status() {
+    python3 - "$1" "${2-}" <<'PY'
+import re
+import sys
+
+reply_path, ids_path = sys.argv[1:3]
+START = "RHYOLITE_SECURITY_PASS_STATUS_V1"
+END = "END_" + START
+DELIMITER = re.compile(r"^={80,}$")
+HEADER = re.compile(r"REPOSITORY.*REVIEW.*REPORT", re.IGNORECASE)
+FIELDS = (
+    ("COVERAGE", ("complete", "limited", "incomplete")),
+    ("VULNERABILITY DISCOVERY", ("complete", "incomplete")),
+    ("EXPLOITABILITY ASSESSMENT", ("complete", "incomplete")),
+    ("SCAN FINDING VERIFICATION", ("complete", "incomplete", "not applicable")),
+)
+
+
+def fail(message):
+    print(message)
+    sys.exit(1)
+
+
+def clean(value):
+    value = re.sub(r"^[-*+]\s+", "", value.strip())
+    return value.replace("`", "").replace("**", "").strip()
+
+
+findings = 0
+if ids_path:
+    with open(ids_path, encoding="utf-8") as stream:
+        findings = sum(1 for line in stream if line.strip())
+with open(reply_path, encoding="utf-8", errors="replace") as stream:
+    lines = stream.read().splitlines()
+opening = next((i for i, line in enumerate(lines) if DELIMITER.match(line.strip())
+                and any(HEADER.search(following) for following in lines[i + 1:i + 4])),
+               len(lines))
+envelope = [clean(line) for line in lines[:opening]]
+if envelope.count(START) != 1:
+    fail(f"The reply must contain exactly one {START} block before any report's opening delimiter; it contains {envelope.count(START)}.")
+start = envelope.index(START)
+if envelope.count(END) != 1 or envelope.index(END) < start:
+    fail(f"The security pass status must be closed by exactly one {END} line before any report's opening delimiter.")
+body = [line for line in envelope[start + 1:envelope.index(END)] if line]
+values = []
+for position, (label, allowed) in enumerate(FIELDS):
+    line = body[position] if position < len(body) else ""
+    match = re.fullmatch(re.escape(label) + r":\s*(.*?)\.?", line, re.IGNORECASE)
+    value = re.sub(r"[\s-]+", " ", match.group(1)).lower() if match else ""
+    if value not in allowed:
+        fail(f"The security pass status field {position + 1} must be {label}: "
+             + ", ".join(allowed[:-1]) + f" or {allowed[-1]}, with no other text.")
+    values.append(value)
+if values[3] == "not applicable" and findings:
+    fail(f"SCAN FINDING VERIFICATION cannot be not applicable: the request listed {findings} scan finding(s).")
+basis = re.fullmatch(r"BASIS:\s*(.*)", " ".join(body[len(FIELDS):]), re.IGNORECASE)
+if basis is None or not basis.group(1):
+    fail("The security pass status must end with a non-empty BASIS field.")
+labels = "|".join(re.escape(label) for label, _ in FIELDS)
+if any(re.match(rf"(?:{labels}|BASIS)\s*:", line, re.IGNORECASE)
+       for line in body[len(FIELDS) + 1:]):
+    fail("Every security pass status field must appear exactly once, and BASIS must be the last one.")
+print("\n".join(values + [re.sub(r"\s+", " ", basis.group(1))[:600]]))
 PY
 }
 
@@ -11381,14 +11683,16 @@ write_security_scans_summary() {
         "${MIN_SUCCESSFUL_SCANS}" "${SECURITY_SCAN_PROTOCOL}" \
         "${SECURITY_CONSOLIDATION_PROTOCOL}" "$1" "$2" "$3" "$4" \
         "${SECURITY_SCAN_ITERATIONS}" "${SECURITY_ITERATION_MODE}" \
-        "${SECURITY_COACHING_ENABLED}" <<'PY'
+        "${SECURITY_COACHING_ENABLED}" \
+        "${SECURITY_SCAN_EVIDENCE_GAPS-}" \
+        "${SECURITY_SCAN_PHASE_INTERRUPTED-0}" <<'PY'
 import json
 import os
 import sys
 
 (directory, count, minimum, protocol, ledger_protocol, ledger_status,
  ledger_path, ledger_request, ledger_diagnostic, iterations,
- mode, coaching_enabled) = sys.argv[1:13]
+ mode, coaching_enabled, evidence_gaps, phase_interrupted) = sys.argv[1:15]
 iterations = int(iterations)
 SESSION_KEYS = ("Status", "Model", "ReasoningEffort", "Attempts", "SessionId",
                 "StartedAt", "CompletedAt", "FailureClass", "Diagnostic")
@@ -11543,15 +11847,62 @@ if ledger_path and os.path.isfile(ledger_path):
     with open(ledger_path, encoding="utf-8") as stream:
         ledger["Counts"] = json.load(stream)["Counts"]
 refused = sum(1 for scan in scans if scan.get("Status") == "Refused")
+# A scan that the model provider declined is skipped and excluded from the
+# required scans.
+required = min(int(minimum), int(count) - refused)
+
+
+def scan_ending(label, scan):
+    """How one scan ended: `completed` or `early-stop` when it finished its
+    approved work, otherwise what stopped it. A finished scan must also have
+    every record that its stop reason claims: a completed lane review or
+    briefing after each iteration but a full lane's last, and consolidation
+    evidence for every completed iteration."""
+    lane = scan.get("Lane")
+    if lane is None:
+        ending = {"Completed": "completed", "Failed": "failed",
+                  "Refused": "declined",
+                  "Interrupted": "interrupted"}.get(scan.get("Status"), "unknown")
+    else:
+        ending = lane["StopReason"]
+        done = lane["CompletedIterations"]
+        last = lane["Iterations"][done - 1] if done else {}
+        checks = briefings if mode == "cross-lane" else lane["LaneReviews"]
+        reviewed = {"completed": iterations - 1, "early-stop": done}.get(ending)
+        if reviewed is not None and (
+                len(checks) != reviewed
+                or any(check.get("Status") != "Completed" for check in checks)
+                or (done != iterations if ending == "completed"
+                    else not done or last.get("FindingCount") != 0)):
+            ending = "unknown"
+    if ending in ("completed", "early-stop") and label in evidence_gaps.split():
+        ending = "evidence-missing"
+    return ending
+
+
+endings = {label: scan_ending(label, scan) for label, scan in zip("ABCDEF", scans)}
+finished = sum(1 for ending in endings.values() if ending in ("completed", "early-stop"))
+completion = "Complete" if finished >= required else "Incomplete"
+# A stop request that ended running scans is no verdict on them; the
+# repository state, written before those scans settled, says the same.
+if (completion == "Incomplete" and phase_interrupted == "1"
+        and "interrupted" in endings.values()):
+    completion = "NotReached"
 summary = {
     "Protocol": protocol,
     "Count": int(count),
     "MinimumSuccessfulScans": int(minimum),
     "RefusedScans": refused,
-    # A scan that the model provider declined is skipped and excluded from
-    # the required scans.
-    "EffectiveMinimumSuccessfulScans": min(int(minimum), int(count) - refused),
+    "EffectiveMinimumSuccessfulScans": required,
     "SuccessfulScans": sum(1 for scan in scans if scan.get("Status") == "Completed"),
+    # SuccessfulScans counts scans whose first iteration completed, which is
+    # enough to consolidate; only finished scans count toward Completed.
+    "ScanCompletion": {
+        "Status": completion,
+        "RequiredScans": required,
+        "FinishedScans": finished,
+        "Endings": endings,
+    },
     "Iterations": iterations,
     "IterationMode": mode if iterations > 1 else "single",
     "Briefings": briefings,
@@ -11567,6 +11918,17 @@ with open(target + ".tmp", "w", encoding="utf-8") as stream:
 os.chmod(target + ".tmp", 0o600)
 os.replace(target + ".tmp", target)
 PY
+}
+
+# Record the current consolidation ledger result in security-scans.json.
+record_security_ledger_result() {
+    local ledger_json=''
+
+    [[ "${SECURITY_LEDGER_STATUS}" != Validated ]] ||
+        ledger_json="${SECURITY_SCANS_DIRECTORY}/consolidation-ledger.json"
+    write_security_scans_summary "${SECURITY_LEDGER_STATUS}" \
+        "${ledger_json}" "${SECURITY_LEDGER_REQUEST}" \
+        "${SECURITY_LEDGER_DIAGNOSTIC}"
 }
 
 # Record one scan, iteration, lane review, or briefing folder of an
@@ -11707,6 +12069,8 @@ finalize_interrupted_security_scans() {
         done
     fi
     rm -f -- "${SECURITY_SCANS_DIRECTORY}/.stopping"
+    # The failed-lane analysis runs after every scan has settled.
+    local SECURITY_SCAN_PHASE_INTERRUPTED="${RHYOLITE_SCAN_PHASE_ACTIVE:-0}"
     write_security_scans_summary NotReached '' NotReached \
         'The review was interrupted before consolidation.' || true
 }
@@ -11832,12 +12196,15 @@ stage_security_lane_iterations() {
                 "${SECURITY_SCAN_IDS_PATH}" >/dev/null 2>> "${error_path}" &&
             chmod 600 -- "${staged_directory}/${evidence}"; then
             completed="${iteration}"
+            SECURITY_SCAN_EVIDENCE_FILES+=("${evidence}")
             evidence_lines+="Scan ${scan_label} iteration ${iteration}: ${evidence_directory}/${evidence}"$'\n'
             continue
         fi
         diagnostic="${fields[1]:-the iteration recorded no final state}"
-        [[ "${fields[0]-}" != Completed ]] ||
+        if [[ "${fields[0]-}" == Completed ]]; then
             diagnostic='its validated report could not be prepared as consolidation evidence'
+            SECURITY_SCAN_EVIDENCE_GAPS+=" ${scan_label}"
+        fi
         printf 'Security scan %s iteration %s (%s at %s) did not complete: %s. Its completed iterations remain evidence. See security-scans/scan-%s/iteration-%s/errors.txt.\n' \
             "${scan_label}" "${iteration}" \
             "${SECURITY_SCAN_MODELS[scan_index]}" \
@@ -12237,15 +12604,16 @@ write_security_lane_failure_document() {
 
     python3 - "${SECURITY_SCANS_DIRECTORY}" "${repository}" "${commit}" \
         "${RUN_RESULTS}" "$1" "$2" "${SECURITY_SCAN_COUNT}" \
-        "${SECURITY_SCAN_ITERATIONS}" "${plain}" \
-        "${CHANGE_REVIEW_MODE}" <<'PY' || return 1
+        "${plain}" \
+        "$([[ "${source_kind}" == LocalPath || "${CHANGE_REVIEW_MODE}" == 1 ]] ||
+            printf reusable)" <<'PY' || return 1
 import datetime
 import json
 import os
 import sys
 
 (directory, repository, commit, run_folder, successful, required, count,
- iterations, plain, change_review) = sys.argv[1:11]
+ plain, reusable) = sys.argv[1:10]
 analysis_directory = os.path.join(directory, "lane-failure-analysis")
 STEPS = {
     "model-service": "A model service failed, and one fresh relaunch did not recover the session. Rerun later; when several scans failed together, a lower --scan-concurrency reduces rate limits.",
@@ -12299,10 +12667,14 @@ for subject in subjects:
             session["Folder"]))
         steps.append(STEPS.get(failure, DEFAULT_STEP))
 successful, required = int(successful), int(required)
+summary = load(os.path.join(directory, "security-scans.json")) or {}
+finished = (summary.get("ScanCompletion") or {}).get("FinishedScans", 0)
 lines += ["", "NEXT STEPS FROM RHYOLITE'S RECORDS"]
 if successful < required:
     steps.insert(0, f"Only {successful} of {count} scans completed, and the approved plan requires {required}, so the review stopped before consolidation. Lower --min-successful-scans only when fewer independent scans are acceptable.")
-if int(iterations) == 1 and successful > 0 and change_review != "1":
+elif finished < required:
+    steps.insert(0, f"{finished} of {count} scans finished, and the approved plan requires {required}, so this review cannot end as Completed. Consolidation still ran, to keep the completed work as evidence.")
+if successful > 0 and reusable:
     steps.append(f"To keep the completed scans, approve a new plan of the same commit with --reuse-scans {run_folder}.")
 steps.append("Completed scans and iterations remain consolidation evidence, and every failed session's records remain in the folders named above.")
 unique = []
@@ -12443,7 +12815,7 @@ run_security_scan_phase() {
     local change_context=''
     local stop_wait authentication_variable_list
     local successful=0 refused=0 required refused_note=''
-    local -a scan_state_fields=()
+    local -a scan_state_fields=() completion=()
 
     authentication_variable_list="$(
         IFS=,
@@ -12697,6 +13069,7 @@ run_security_scan_phase() {
                 "${SECURITY_SCAN_IDS_PATH}" >/dev/null 2>> "${error_path}" &&
             chmod 600 -- "${staged_directory}/${evidence_name}"; then
             successful=$((successful + 1))
+            SECURITY_SCAN_EVIDENCE_FILES+=("${evidence_name}")
             if ((SECURITY_SCAN_ITERATIONS > 1)); then
                 evidence_lines+="Scan ${scan_label} iteration 1: ${evidence_directory}/${evidence_name}"$'\n'
                 stage_security_lane_iterations "${scan_index}"
@@ -12728,6 +13101,7 @@ run_security_scan_phase() {
         else
             if [[ "${scan_state_fields[0]-Unknown}" == Completed ]]; then
                 scan_diagnostic='its validated report could not be prepared as consolidation evidence'
+                SECURITY_SCAN_EVIDENCE_GAPS+=" ${scan_label}"
             else
                 scan_diagnostic="${scan_state_fields[1]:-the scan recorded no final state}"
             fi
@@ -12810,6 +13184,17 @@ run_security_scan_phase() {
     fi
     write_security_scans_summary NotReached '' NotReached \
         'Consolidation has not started.'
+    # Enough first iterations completed to consolidate, but scans that did
+    # not finish already rule out a completed review. Consolidation still
+    # runs, so the completed work stays usable evidence.
+    mapfile -t completion < <(
+        security_completion_lines "$(security_completion_json)"
+    )
+    if [[ "${completion[0]-}" == Incomplete ]]; then
+        SECURITY_SCANS_SHORT=1
+        review_progress "${slug}" 'security-scans' \
+            "this review can no longer be Completed; ${completion[1]}; consolidation continues, to keep the completed work as evidence"
+    fi
 
     finding_ids="$(cat -- "${SECURITY_SCAN_IDS_PATH}")"
     [[ -n "${finding_ids}" ]] ||
@@ -12854,16 +13239,167 @@ PY
 # research phase has finished, right before the consolidation review starts.
 publish_security_scan_evidence() {
     local evidence_directory="${session_root}/security-scan-evidence"
-    local staged_path name
+    local staged_path name scan_letter
 
     mkdir -m 700 -- "${evidence_directory}" || return 1
-    for staged_path in "${SECURITY_SCANS_DIRECTORY}/evidence"/scan-*.txt; do
-        [[ -f "${staged_path}" && ! -L "${staged_path}" ]] || continue
-        name="${staged_path##*/}"
-        cp -- "${staged_path}" "${evidence_directory}/${name}" &&
-            chmod 400 -- "${evidence_directory}/${name}" || return 1
+    # Exactly the files that the consolidation request names: a scan counts
+    # as finished only when its evidence reaches the review.
+    for name in "${SECURITY_SCAN_EVIDENCE_FILES[@]}"; do
+        staged_path="${SECURITY_SCANS_DIRECTORY}/evidence/${name}"
+        if [[ -f "${staged_path}" && ! -L "${staged_path}" ]] &&
+            cp -- "${staged_path}" "${evidence_directory}/${name}" &&
+            chmod 400 -- "${evidence_directory}/${name}"; then
+            continue
+        fi
+        printf 'Staged security scan evidence could not be published: %s\n' \
+            "${name}" >&2
+        scan_letter="${name#scan-}"
+        scan_letter="${scan_letter:0:1}"
+        SECURITY_SCAN_EVIDENCE_GAPS+=" ${scan_letter^^}"
+        return 1
     done
     chmod 500 -- "${evidence_directory}"
+}
+
+# Print why the review worker's own session cannot get one more same-session
+# request, Unavailable or Exhausted, or nothing when it can. A session is
+# never asked again after its model provider declined a request, or unless
+# its last turn completed and passed every enforcement, adapter, and
+# persistence check.
+review_session_request_blocker() {
+    if ((WORKER_CONTINUATION_AVAILABLE == 0 || worker_started == 0 ||
+        REVIEW_RUNTIME_HOME_FINALIZED || REVIEW_REFUSED ||
+        post_process_failure || (WORKER_RECOVERY_CONTINUATIONS > 0 &&
+            WORKER_CONTINUATION_EXIT_CODE != 0))) ||
+        [[ "${WORKER_INVOCATION_OUTCOME}" != completed ]]; then
+        printf 'Unavailable'
+    elif ((WORKER_RECOVERY_CONTINUATIONS >= WORKER_RECOVERY_CONTINUATION_LIMIT ||
+        $(worker_recovery_remaining_seconds) < WORKER_RECOVERY_MINIMUM_SECONDS)); then
+        printf 'Exhausted'
+    fi
+}
+
+# Accept one validated security pass status and derive the pass result: every
+# activity must be complete, while limited coverage is recorded and accepted,
+# because the review request allows recorded coverage limitations.
+accept_security_pass_status() {
+    local value
+
+    mapfile -t SECURITY_PASS_FIELDS <<< "$1"
+    SECURITY_PASS_STATUS='Complete'
+    SECURITY_PASS_DIAGNOSTIC=''
+    for value in "${SECURITY_PASS_FIELDS[@]:0:4}"; do
+        [[ "${value}" != incomplete ]] || SECURITY_PASS_STATUS='Incomplete'
+    done
+}
+
+# Read whether the worker that wrote the accepted report completed its own
+# dedicated security pass. Only the exact final reply of its successful
+# session counts, never the timeline, the transcript, the report, or a report
+# page. When that reply holds no valid status and same-session continuation is
+# available, ask the same session once for only the status. Sets the
+# SECURITY_PASS_* values; without a valid status the pass is Unconfirmed, and
+# the completion gate rejects the review.
+check_security_pass_status() {
+    local request_file="${WORKER_RECOVERY_DIRECTORY}/security-pass-status-request.txt"
+    local result='The worker returned no final reply that could hold a security pass status.'
+    local contract
+
+    SECURITY_PASS_REQUEST='NotNeeded'
+    if [[ -s "${security_pass_reply}" ]] &&
+        result="$(
+            validate_security_pass_status "${security_pass_reply}" \
+                "${SECURITY_SCAN_IDS_PATH}"
+        )"; then
+        accept_security_pass_status "${result}"
+        return 0
+    fi
+    SECURITY_PASS_STATUS='Unconfirmed'
+    SECURITY_PASS_DIAGNOSTIC="${result}"
+    # Scans that fell short already decided the outcome, so a request could
+    # only cost a model call, or a handover if the provider declined it.
+    if ((SECURITY_SCANS_SHORT)); then
+        SECURITY_PASS_REQUEST='Skipped'
+        return 1
+    fi
+    SECURITY_PASS_REQUEST="$(review_session_request_blocker)"
+    [[ -z "${SECURITY_PASS_REQUEST}" ]] || return 1
+    SECURITY_PASS_REQUEST='Failed'
+    contract="$(
+        sed -n "/^${SECURITY_PASS_STATUS_CONTRACT_START}\$/,/^${SECURITY_PASS_STATUS_CONTRACT_END}\$/p" \
+            "${PROMPT_PATH}"
+    )"
+    if [[ -z "${contract}" ]] || ! {
+        mkdir -p -m 700 -- "${WORKER_RECOVERY_DIRECTORY}" &&
+            {
+                printf '%s\n' 'RHYOLITE SECURITY PASS STATUS REQUEST'
+                if ((CHANGE_REVIEW_MODE)); then
+                    printf '%s\n' \
+                        "${CHANGE_REVIEW_PROTOCOL}" \
+                        'This remains the same approved proposed-change review.' \
+                        "Base commit: ${CHANGE_BASE_COMMIT}" \
+                        "Head commit: ${REQUESTED_COMMIT}"
+                fi
+                printf '%s\n' \
+                    "The trusted runner could not read your security pass status: ${result}" \
+                    'Do not repeat or change the report, and do not open or search any more' \
+                    'files. Reply with only the status block that the contract below defines,' \
+                    'for the dedicated security pass as you actually performed it.' \
+                    '' \
+                    "${contract}"
+            } > "${request_file}" &&
+            chmod 600 -- "${request_file}"
+    } 2>> "${error_path}"; then
+        return 1
+    fi
+    review_progress "${slug}" 'security completion' \
+        'security pass status missing or invalid; asking the same session for only that status'
+    # Sent from here on: an interruption records the request as not
+    # completed, and its end replaces this with Recovered or Failed.
+    SECURITY_PASS_REQUEST='NotCompleted'
+    if ! run_worker_continuation "${request_file}" 'security pass status' ||
+        ((WORKER_CONTINUATION_EXIT_CODE != 0)) ||
+        [[ "${WORKER_INVOCATION_OUTCOME}" != completed ||
+            ! -s "${WORKER_CONTINUATION_REPLY}" ]]; then
+        return 1
+    fi
+    if result="$(
+        validate_security_pass_status "${WORKER_CONTINUATION_REPLY}" \
+            "${SECURITY_SCAN_IDS_PATH}"
+    )"; then
+        accept_security_pass_status "${result}"
+        SECURITY_PASS_REQUEST='Recovered'
+        return 0
+    fi
+    SECURITY_PASS_REQUEST='Failed'
+    SECURITY_PASS_DIAGNOSTIC="${result}"
+    return 1
+}
+
+# The completion gate: reject an otherwise valid review whose mandatory
+# security work is incomplete. A met scan quorum and a validated ledger never
+# override a failed briefing, unfinished scans, or an incomplete dedicated
+# pass. The report and every scan artifact stay as evidence.
+enforce_security_completion() {
+    local -a completion=()
+
+    SECURITY_GATE_REACHED=1
+    mapfile -t completion < <(
+        security_completion_lines "$(security_completion_json)"
+    )
+    if [[ "${completion[0]-}" == Complete ]]; then
+        review_progress "${slug}" 'security completion' "${completion[1]}"
+        return 0
+    fi
+    printf 'Security completion gate: %s. The report is kept only as noncanonical evidence in review-security-incomplete.txt.\n' \
+        "${completion[1]-Unknown}" >> "${error_path}"
+    keep_noncanonical_report "${result_path}/review-security-incomplete.txt" \
+        "Mandatory security work is incomplete or unconfirmed, so this review is
+not completed. ${completion[1]-Unknown}.
+The worker's report is kept only as evidence in review-security-incomplete.txt."
+    review_progress "${slug}" 'security completion' \
+        "review not completed; ${completion[1]-Unknown}"
+    return 1
 }
 
 # Validate the consolidation ledger of a canonical report before the review
@@ -12904,16 +13440,8 @@ check_security_consolidation_ledger() {
     done
     [[ -n "${SECURITY_LEDGER_DIAGNOSTIC}" ]] ||
         SECURITY_LEDGER_DIAGNOSTIC='The consolidation worker returned no reply that could hold a ledger.'
-    if ((WORKER_CONTINUATION_AVAILABLE == 0 || worker_started == 0 ||
-        REVIEW_RUNTIME_HOME_FINALIZED)); then
-        SECURITY_LEDGER_REQUEST='Unavailable'
-        return 1
-    fi
-    if ((WORKER_RECOVERY_CONTINUATIONS >= WORKER_RECOVERY_CONTINUATION_LIMIT ||
-        $(worker_recovery_remaining_seconds) < WORKER_RECOVERY_MINIMUM_SECONDS)); then
-        SECURITY_LEDGER_REQUEST='Exhausted'
-        return 1
-    fi
+    SECURITY_LEDGER_REQUEST="$(review_session_request_blocker)"
+    [[ -z "${SECURITY_LEDGER_REQUEST}" ]] || return 1
     if ! {
         mkdir -p -m 700 -- "${WORKER_RECOVERY_DIRECTORY}" &&
             {
@@ -12947,6 +13475,9 @@ check_security_consolidation_ledger() {
     fi
     review_progress "${slug}" 'consolidation' \
         'ledger missing or invalid; asking the same session for only the ledger'
+    # Sent from here on: an interruption records the request as not
+    # completed, and its end replaces this with Recovered or Failed.
+    SECURITY_LEDGER_REQUEST='NotCompleted'
     result=''
     if run_worker_continuation "${request_file}" 'consolidation ledger' &&
         ((WORKER_CONTINUATION_EXIT_CODE == 0)) &&
@@ -13437,6 +13968,19 @@ Any extracted candidate and repair diagnostics are noncanonical evidence
 under report-repair/.
 ================================================================================
 EOF
+}
+
+# Move a valid but unacceptable report out of the canonical place, keep it
+# there only as noncanonical evidence, and write the failure placeholder.
+#   keep_noncanonical_report <destination> <placeholder-detail>
+keep_noncanonical_report() {
+    if [[ -f "${report_path}" ]]; then
+        mv -f -- "${report_path}" "$1"
+        SECURITY_PRESERVED_REPORT="$1"
+    fi
+    write_failed_review_report "${report_path}" "$2"
+    REPORT_REPAIR_PROMOTED=0
+    write_report_repair_state || true
 }
 
 sanitize_report_repair_output() {
@@ -14492,6 +15036,8 @@ $(snapshot_transport_json_member '  ')  "ResearchTransport": $(research_transpor
   "WorkerRecovery": $(worker_recovery_saved_json "${output_directory}"),
   "ProviderRefusals": $(provider_refusals_saved_json ||
       printf '{"Count":0,"Events":[],"ReportWriter":null,"Research":null}'),
+  "SecurityCompletion": $(security_completion_json ||
+      printf '{"Status":"Unknown","Reasons":[],"DedicatedPass":null,"PreservedReport":""}'),
   "Research": {
     "Status": "$(json_escape "${RESEARCH_STATUS:-Disabled}")",
     "Directory": "$(json_escape "${RESEARCH_DIRECTORY:-}")",
@@ -14636,7 +15182,9 @@ Artifacts: ${REPORT_REPAIR_DIRECTORY:-}$(
             fi
         )" \
         "$(provider_refusals_summary "$(provider_refusals_saved_json)")" \
-        "$(change_review_handoff_text)"
+        "$(change_review_handoff_text)" \
+        "$(security_completion_lines "$(security_completion_json)" |
+            tail -n +2)"
     write_result \
         "${state_path}" "${slug}" "${repository}" "${session}" "${commit}" \
         "${status}" "${exit_code}" "${checkout}" "${output_directory}" \
@@ -17505,6 +18053,13 @@ reset_report_writer_attempt_state() {
     worker_recovery_candidate=''
     worker_initial_outcome='unknown'
     security_ledger_reply=''
+    SECURITY_PASS_STATUS='NotReached'
+    SECURITY_PASS_REQUEST='NotReached'
+    SECURITY_PASS_DIAGNOSTIC=''
+    SECURITY_PASS_FIELDS=()
+    SECURITY_GATE_REACHED=0
+    SECURITY_PRESERVED_REPORT=''
+    security_pass_reply=''
     if ((SECURITY_SCAN_COUNT > 1)); then
         SECURITY_LEDGER_STATUS='Pending'
         SECURITY_LEDGER_REQUEST='NotReached'
@@ -17523,6 +18078,7 @@ archive_report_writer_attempt() {
     mkdir -p -m 700 -- "${result_path}/report-writer" "${target}" || return 1
     for name in errors.txt analysis-timeline.txt session.md agent-state \
         worker-recovery report-repair review.txt report-candidate.txt \
+        review-security-incomplete.txt \
         "${HARNESS}-final-reply.sanitized"; do
         if [[ -e "${result_path}/${name}" ]]; then
             mv -- "${result_path}/${name}" "${target}/${name}" || return 1
@@ -18033,6 +18589,20 @@ process_repository() {
     local SECURITY_LEDGER_REQUEST='NotReached'
     local SECURITY_LEDGER_DIAGNOSTIC=''
     local security_ledger_reply=''
+    # The completion gate: the evidence files staged for consolidation, scans
+    # whose completed report never became evidence, whether the scans already
+    # fell short, the worker's own security pass status, and the report that
+    # the gate or the ledger check kept only as noncanonical evidence.
+    local -a SECURITY_SCAN_EVIDENCE_FILES=()
+    local SECURITY_SCAN_EVIDENCE_GAPS=''
+    local SECURITY_SCANS_SHORT=0
+    local SECURITY_PASS_STATUS='NotReached'
+    local SECURITY_PASS_REQUEST='NotReached'
+    local SECURITY_PASS_DIAGNOSTIC=''
+    local -a SECURITY_PASS_FIELDS=()
+    local SECURITY_GATE_REACHED=0
+    local SECURITY_PRESERVED_REPORT=''
+    local security_pass_reply=''
     # Provider refusals of this repository (RefusalPolicy). A model the
     # provider declined is never used again for this repository; the report
     # writer and the research worker hand over to the next approved
@@ -19922,6 +20492,7 @@ EOF
 
     if ((exit_code == 0)); then
         review_progress "${slug}" 'analysis' 'agent response received'
+        security_pass_reply="${final_reply_sanitized_path}"
         local report_extracted=0
         # The exact final assistant reply is the primary report source; the
         # readable timeline and the rendered transcript remain fallbacks.
@@ -20091,9 +20662,13 @@ EOF
             WORKER_RECOVERY_STATUS='NotEligible'
         fi
     fi
+    # The security pass status and the consolidation ledger are read, and each
+    # can be requested once, while the worker session can still be continued.
+    if ((exit_code == 0 && post_process_failure == 0)); then
+        check_security_pass_status || true
+    fi
     # The consolidation ledger proves that the canonical report accounted for
-    # every scan finding. It is checked while the worker session can still be
-    # continued once, and a report without it is never canonical.
+    # every scan finding; a report without it is never canonical.
     if ((SECURITY_SCAN_COUNT > 1 && exit_code == 0)); then
         if check_security_consolidation_ledger; then
             review_progress "${slug}" 'consolidation' \
@@ -20102,20 +20677,16 @@ EOF
         else
             printf 'Security consolidation ledger validation failed: %s\n' \
                 "${SECURITY_LEDGER_DIAGNOSTIC}" >> "${error_path}"
-            if [[ -f "${report_path}" ]]; then
-                mv -f -- "${report_path}" \
-                    "${SECURITY_SCANS_DIRECTORY}/consolidation-report-unverified.txt"
-            fi
-            write_failed_review_report "${report_path}" \
+            keep_noncanonical_report \
+                "${SECURITY_SCANS_DIRECTORY}/consolidation-report-unverified.txt" \
                 'The consolidation pass did not account for every security scan finding; its report is kept only as security-scans/consolidation-report-unverified.txt.'
-            REPORT_REPAIR_PROMOTED=0
             exit_code=1
         fi
-        write_security_scans_summary "${SECURITY_LEDGER_STATUS}" \
-            "$([[ "${SECURITY_LEDGER_STATUS}" == Validated ]] &&
-                printf '%s' "${SECURITY_SCANS_DIRECTORY}/consolidation-ledger.json")" \
-            "${SECURITY_LEDGER_REQUEST}" "${SECURITY_LEDGER_DIAGNOSTIC}" || true
-        if [[ "${SECURITY_LEDGER_STATUS}" == Validated ]]; then
+        record_security_ledger_result || true
+        # An incomplete pass can reject findings that it never verified, so its
+        # ledger is no measure of what a coached iteration produced.
+        if [[ "${SECURITY_LEDGER_STATUS}" == Validated &&
+            "${SECURITY_PASS_STATUS}" == Complete ]]; then
             record_security_coaching_outcomes || true
         fi
     elif ((SECURITY_SCAN_COUNT > 1)) &&
@@ -20123,6 +20694,10 @@ EOF
         SECURITY_LEDGER_STATUS='NotReached'
         write_security_scans_summary NotReached '' NotReached \
             'The consolidation worker did not produce a canonical report.' || true
+    fi
+    if ((exit_code == 0 && post_process_failure == 0)) &&
+        ! enforce_security_completion; then
+        exit_code=1
     fi
     rm -f -- "${result_path}/.initial-worker-outcome.json"
     if ((REVIEW_RUNTIME_HOME_FINALIZED == 0)); then
@@ -20561,6 +21136,7 @@ ${change_review_repository_member}${local_research_repository_member}      "Requ
           "${result_files[index]}"),
       "WorkerRecovery": ${worker_recovery_entry},
       "ProviderRefusals": $(state_provider_refusals_json "${result_files[index]}"),
+      "SecurityCompletion": $(state_security_completion_json "${result_files[index]}"),
       "State": "$(json_escape "${state}")",
       "Handoff": "$(json_escape "${handoff}")",
       "Html": "$(json_escape "${html}")"
@@ -20632,6 +21208,8 @@ promote_run_artifact "${mode}" "${RUN_STATE_PATH}" json || return 1
         printf 'Source kind:\n\n    %s\n\n' "${source_kind}"
         printf 'Selected source path:\n\n    %s\n\n' "${source_path}"
         printf 'Status:\n\n    %s\n\n' "${status}"
+        printf 'Security completion:\n\n    %s\n\n' \
+            "$(state_security_completion_line "${result_file}")"
         printf 'Research status:\n\n    %s\n\n' "${research_status}"
         printf 'Report repair:\n\n    %s\n\n' "${repair_summary}"
         printf 'Provider refusals:\n\n    %s\n\n' \
@@ -20695,9 +21273,9 @@ EOF
     fi
     printf '<p><a href="review-plan.txt" rel="noopener noreferrer nofollow external" referrerpolicy="no-referrer">Review plan (text)</a> · <a href="review-plan.json" rel="noopener noreferrer nofollow external" referrerpolicy="no-referrer">Review plan (JSON)</a> · <a href="handoff.md" rel="noopener noreferrer nofollow external" referrerpolicy="no-referrer">Run handoff</a> · <a href="state.json" rel="noopener noreferrer nofollow external" referrerpolicy="no-referrer">Run state</a> · <a href="manifest.json" rel="noopener noreferrer nofollow external" referrerpolicy="no-referrer">Manifest</a></p>\n'
     if ((CHANGE_REVIEW_MODE)); then
-        printf '<table><thead><tr><th>Repository</th><th>Source</th><th>Review mode</th><th>Status</th><th>Research</th><th>Report repair</th><th>Provider refusals</th><th>Commit</th><th>Artifacts</th></tr></thead><tbody>\n'
+        printf '<table><thead><tr><th>Repository</th><th>Source</th><th>Review mode</th><th>Status</th><th>Security completion</th><th>Research</th><th>Report repair</th><th>Provider refusals</th><th>Commit</th><th>Artifacts</th></tr></thead><tbody>\n'
     else
-        printf '<table><thead><tr><th>Repository</th><th>Source</th><th>Status</th><th>Research</th><th>Report repair</th><th>Provider refusals</th><th>Commit</th><th>Artifacts</th></tr></thead><tbody>\n'
+        printf '<table><thead><tr><th>Repository</th><th>Source</th><th>Status</th><th>Security completion</th><th>Research</th><th>Report repair</th><th>Provider refusals</th><th>Commit</th><th>Artifacts</th></tr></thead><tbody>\n'
     fi
     for result_file in "${result_files[@]}"; do
         summary_file="${result_file%/state.json}/.result-summary"
@@ -20720,20 +21298,22 @@ PY
             )"
         fi
         if ((CHANGE_REVIEW_MODE)); then
-            printf '<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><code>%s</code></td>' \
+            printf '<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><code>%s</code></td>' \
                 "$(html_escape_value "${repository}")" \
                 "$(html_escape_value "${source_kind}")" \
                 "$(html_escape_value "${change_review_label}")" \
                 "$(html_escape_value "${status}")" \
+                "$(html_escape_value "$(state_security_completion_line "${result_file}")")" \
                 "$(html_escape_value "${research_status}")" \
                 "$(html_escape_value "${repair_summary}")" \
                 "$(html_escape_value "$(provider_refusals_summary "$(state_provider_refusals_json "${result_file}")")")" \
                 "$(html_escape_value "${commit}")"
         else
-            printf '<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><code>%s</code></td>' \
+            printf '<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td><code>%s</code></td>' \
                 "$(html_escape_value "${repository}")" \
                 "$(html_escape_value "${source_kind}")" \
                 "$(html_escape_value "${status}")" \
+                "$(html_escape_value "$(state_security_completion_line "${result_file}")")" \
                 "$(html_escape_value "${research_status}")" \
                 "$(html_escape_value "${repair_summary}")" \
                 "$(html_escape_value "$(provider_refusals_summary "$(state_provider_refusals_json "${result_file}")")")" \

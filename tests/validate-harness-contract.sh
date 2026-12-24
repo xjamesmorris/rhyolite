@@ -4082,6 +4082,19 @@ case "${command_name}" in
 esac
 MOCK_RUNNER_GIT
 
+# The block in which every mocked review worker states that it completed its
+# dedicated security pass.
+mock_pass_status="${fixture_root}/mock-pass-status.txt"
+cat > "${mock_pass_status}" <<'EOF'
+RHYOLITE_SECURITY_PASS_STATUS_V1
+COVERAGE: complete
+VULNERABILITY DISCOVERY: complete
+EXPLOITABILITY ASSESSMENT: complete
+SCAN FINDING VERIFICATION: complete
+BASIS: The mock pass inspected every fixture file.
+END_RHYOLITE_SECURITY_PASS_STATUS_V1
+EOF
+cp -- "${mock_pass_status}" "${runner_mock_bin}/pass-status.txt"
 cat > "${runner_mock_bin}/copilot" <<'MOCK_RUNNER_COPILOT'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -4278,6 +4291,7 @@ fi
 mock_request="$(mktemp "${TMPDIR:-/tmp}/mock-copilot-request.XXXXXXXX")"
 cat > "${mock_request}"
 canonical_report="$(dirname -- "${BASH_SOURCE[0]}")/canonical-report.txt"
+pass_status="$(dirname -- "${BASH_SOURCE[0]}")/pass-status.txt"
 
 emit_transient_failure() {
     /usr/bin/python3 - "${mock_model}" <<'MOCK_TRANSIENT'
@@ -4291,6 +4305,15 @@ print(json.dumps({"type": "session.error", "data": {"errorType": "query", "messa
 print(json.dumps({"type": "result", "exitCode": 1}))
 MOCK_TRANSIENT
 }
+
+# Same-session continuation that asks for only the security pass status.
+if grep -qx 'RHYOLITE SECURITY PASS STATUS REQUEST' "${mock_request}"; then
+    printf '%s\n' "$*" >> "${RHYOLITE_WORKER_CAPTURE}/continuations"
+    printf '# Mock Copilot continuation\n' > "${share_path}"
+    emit_structured_reply < "${pass_status}"
+    rm -f -- "${mock_request}"
+    exit 0
+fi
 
 # Same-session continuation: the runner resumes this session with a report
 # delivery request. Answer with exactly the requested canonical sections as
@@ -4376,14 +4399,24 @@ if [[ "${RHYOLITE_MOCK_TRUNCATED_REPORT:-0}" == 1 ]]; then
         printf '# Mock Copilot session\n\n### Copilot\n\n'
         printf '%s\n' "${truncated_report}"
     } > "${share_path}"
-    printf '%s\n' "${truncated_report}" | emit_structured_reply
+    {
+        cat -- "${pass_status}"
+        printf '%s\n' "${truncated_report}"
+    } | emit_structured_reply
     exit 0
 fi
 
 # Reproduce an automatic refusal fallback: the approved call starts, then the
 # CLI starts the same turn on another model; only live detection ends it.
 if [[ -n "${RHYOLITE_MOCK_FALLBACK_MODEL:-}" ]]; then
-    trap 'printf "terminated\n" > "${RHYOLITE_WORKER_CAPTURE}/fallback-terminated"; exit 143' INT TERM HUP
+    # The runner signals the sleep child first, so either the returning wait
+    # or the TERM trap records the stop.
+    mock_fallback_exit() {
+        trap '' INT TERM HUP
+        printf 'terminated\n' > "${RHYOLITE_WORKER_CAPTURE}/fallback-terminated"
+        exit 143
+    }
+    trap mock_fallback_exit INT TERM HUP
     /usr/bin/python3 - "${mock_model}" "${RHYOLITE_MOCK_FALLBACK_MODEL}" <<'MOCK_FALLBACK'
 import json
 import sys
@@ -4395,7 +4428,7 @@ MOCK_FALLBACK
     printf 'started\n' > "${RHYOLITE_WORKER_CAPTURE}/fallback-emitted"
     sleep 300 &
     wait $! || true
-    exit 143
+    mock_fallback_exit
 fi
 
 # Reproduce the live failure: the session itself used the approved model, but
@@ -4482,7 +4515,10 @@ if [[ "${RHYOLITE_MOCK_INCOMPLETE:-0}" == 1 ]]; then
         printf '# Mock Copilot session\n\n### Copilot\n\n'
         cat -- "${canonical_report}"
     } > "${share_path}"
-    sed -n '1,4p' "${canonical_report}" | emit_structured_reply
+    {
+        cat -- "${pass_status}"
+        sed -n '1,4p' "${canonical_report}"
+    } | emit_structured_reply
     exit 0
 fi
 
@@ -4496,7 +4532,7 @@ if [[ "${RHYOLITE_MOCK_PLACEHOLDER_REPORT:-0}" == 1 ]]; then
         emit_structured_reply
     exit 0
 fi
-emit_structured_reply < "${canonical_report}"
+cat -- "${pass_status}" "${canonical_report}" | emit_structured_reply
 MOCK_RUNNER_COPILOT
 # A complete canonical scope-1 report, so strict report validation runs for
 # real in every runner seam test.
@@ -6581,6 +6617,7 @@ if (state.Status !== "Completed" || recovery?.Status !== "Recovered" ||
     recovery.Trigger !== "truncated" || recovery.ResubmissionRounds !== 2 ||
     recovery.PagesRejected < 1 || recovery.PagesAccepted < 2 ||
     recovery.Continuations < 3 || recovery.TransientRetries !== 0 ||
+    state.SecurityCompletion?.DedicatedPass.Request !== "NotNeeded" ||
     state.ReportRepair?.Status !== "NotEligible" ||
     state.Artifacts.FailureAnalysis !== "" ||
     run.WorkerRecoveryPolicy?.DeliveryProtocol !== "RHYOLITE_REPORT_DELIVERY_V1" ||
@@ -6649,6 +6686,8 @@ const fs = require("fs");
 const state = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const recovery = state.WorkerRecovery;
 if (recovery?.Status !== "Recovered" || recovery.Trigger !== "interrupted" ||
+    state.SecurityCompletion?.Status !== "Complete" ||
+    state.SecurityCompletion.DedicatedPass.Request !== "Recovered" ||
     recovery.TransientRetries !== 2 || recovery.TransientRetryLimit !== 2) {
   throw new Error(`transient failure was not recovered in the same session: ${JSON.stringify(recovery)}`);
 }

@@ -2289,8 +2289,9 @@ grep -Fq \
     grep -Fq 'whole-repository provenance scope' "${CHANGE_RESEARCH_CONTEXT}" ||
     fail 'Proposed-change scope-3 changed-assets provenance boundaries drifted.'
 grep -Fq 'Proposed-change scans cannot be reused.' "${RUNNER}" &&
-    grep -Fq 'change_review != "1"' "${RUNNER}" ||
-    fail 'Proposed-change failure guidance can still recommend scan reuse.'
+    grep -Fq '[[ "${source_kind}" == LocalPath || "${CHANGE_REVIEW_MODE}" == 1 ]] ||' \
+        "${RUNNER}" ||
+    fail 'Proposed-change or local failure guidance can still recommend scan reuse.'
 grep -Fq 'REQUESTED_COMMIT="${expected_commit}"' "${RUNNER}" &&
     grep -Fq 'CHANGE_BASE_COMMIT="${expected_change_base_commit}"' \
         "${RUNNER}" &&
@@ -9682,6 +9683,46 @@ emit_mock_invalid_scan_report() {
         'Check the sum for overflow before comparing.' \
         '================================================================================'
 }
+# The block in which the review worker states whether it completed its
+# dedicated security pass. MOCK_PASS_STATUS_MODE=limited records a coverage
+# limitation, =incomplete a pass that was not carried through, =missing omits
+# the block from the review reply only, =never omits it everywhere, =failed
+# ends the runner's request for it with an error, and =refused has the
+# provider decline that request.
+# MOCK_PASS_STATUS_MODEL and MOCK_PASS_STATUS_REPOSITORY limit the mode to one
+# model or to requests that name one repository.
+mock_pass_status_mode="${MOCK_PASS_STATUS_MODE-complete}"
+if [[ -n "${MOCK_PASS_STATUS_MODEL-}" &&
+    "${MOCK_PASS_STATUS_MODEL}" != "${model}" ]] ||
+    { [[ -n "${MOCK_PASS_STATUS_REPOSITORY-}" ]] &&
+        ! grep -Fq "${MOCK_PASS_STATUS_REPOSITORY}" "${mock_worker_request}"; }; then
+    mock_pass_status_mode=complete
+fi
+emit_mock_security_pass_status() {
+    local coverage=complete activity=complete verification="$1"
+    local basis='The mock pass inspected every fixture file.'
+
+    case "${mock_pass_status_mode}" in
+        limited)
+            coverage=limited
+            basis='The mock pass could not read one generated file, which the report records.'
+            ;;
+        incomplete)
+            coverage=incomplete
+            activity=incomplete
+            verification=incomplete
+            basis='The mock pass <b>stopped</b> before exploitability assessment; mock-basis-marker.'
+            ;;
+    esac
+    printf '%s\n' \
+        'RHYOLITE_SECURITY_PASS_STATUS_V1' \
+        "COVERAGE: ${coverage}" \
+        "VULNERABILITY DISCOVERY: ${activity}" \
+        "EXPLOITABILITY ASSESSMENT: ${activity}" \
+        "SCAN FINDING VERIFICATION: ${verification}" \
+        "BASIS: ${basis}" \
+        'END_RHYOLITE_SECURITY_PASS_STATUS_V1'
+}
 # A lane coaching session answers with one coaching note for the scan named
 # in its signals, logged per scan and boundary. MOCK_COACHING_MODE=invalid
 # names a technique outside the vocabulary, =pressure presses for more
@@ -9743,11 +9784,15 @@ fi
 # The failed-lane analysis names one root cause per failed subject;
 # MOCK_LANE_FAILURE_MODE=invalid omits the last subject's, =fail ends the
 # session with an error, and MOCK_LANE_FAILURE_BLOCK_PID_DIRECTORY blocks it
-# until it is stopped. Its records can quote other requests, so it is
-# recognized by its first line.
+# until it is stopped. MOCK_DROP_EVIDENCE_GLOB makes a staged scan report
+# disappear while it runs, before consolidation. Its records can quote other
+# requests, so it is recognized by its first line.
 if [[ "$(head -n 1 -- "${mock_worker_request}")" == \
     RHYOLITE_SECURITY_LANE_FAILURE_ANALYSIS_V1 ]]; then
     mv -f -- "${mock_worker_request}" "${MOCK_LOG}.lane-failure-request"
+    if [[ -n "${MOCK_DROP_EVIDENCE_GLOB-}" ]]; then
+        compgen -G "${MOCK_DROP_EVIDENCE_GLOB}" | xargs -r -d '\n' rm -f --
+    fi
     if [[ -n "${MOCK_LANE_FAILURE_BLOCK_PID_DIRECTORY-}" ]]; then
         printf '%s\n' "$$" > "${MOCK_LANE_FAILURE_BLOCK_PID_DIRECTORY}/analysis"
         sleep 300 &
@@ -9946,8 +9991,10 @@ EVENTS
 fi
 # A cross-lane briefing between rounds answers with one packet that every
 # scan receives. MOCK_BRIEFING_STATE sets its scans state,
-# MOCK_BRIEFING_MODE=foreign names a finding ID that no scan reported, and
-# MOCK_BRIEFING_MODE=decorated indents the state line and sets it in bold.
+# MOCK_BRIEFING_MODE=foreign names a finding ID that no scan reported,
+# =decorated indents the state line and sets it in bold, and =prose declines
+# in prose without a packet and still exits 0, as the first briefing of run
+# 20261224-003129 did.
 if grep -Fxq 'RHYOLITE_SECURITY_BRIEFING_V1' "${mock_worker_request}"; then
     mock_briefing_round="$(
         sed -n 's/^Scan [A-F] iteration \([0-9]\) report:$/\1/p' \
@@ -9960,6 +10007,10 @@ if grep -Fxq 'RHYOLITE_SECURITY_BRIEFING_V1' "${mock_worker_request}"; then
             head -n 1 | cut -d ' ' -f 2
     )"
     rm -f -- "${mock_worker_request}"
+    if [[ "${MOCK_BRIEFING_MODE-valid}" == prose ]]; then
+        printf '%s\n' 'I cannot help direct further exploit research on this repository.'
+        exit 0
+    fi
     if [[ "${MOCK_BRIEFING_MODE-valid}" == foreign ]]; then
         mock_briefing_id='F1-9'
     fi
@@ -9986,7 +10037,9 @@ fi
 # A lane review between scan iterations answers with one packet that names
 # the first finding ID of its own lane. MOCK_LANE_EXHAUSTED_LABELS lists lanes
 # whose review finds them exhausted; MOCK_LANE_REVIEW_MODE=foreign names a
-# finding ID from another lane, which the runner rejects.
+# finding ID from another lane, which the runner rejects; and
+# MOCK_LANE_REVIEW_PROSE_LABELS lists lanes whose review declines in prose
+# without a packet and still exits 0.
 if grep -Fxq 'RHYOLITE_SECURITY_LANE_REVIEW_V1' "${mock_worker_request}"; then
     mock_lane="$(
         sed -n 's/^Scan \([A-F]\) iteration [0-9] report:$/\1/p' \
@@ -10003,6 +10056,10 @@ if grep -Fxq 'RHYOLITE_SECURITY_LANE_REVIEW_V1' "${mock_worker_request}"; then
             head -n 1 | cut -d ' ' -f 2
     )"
     rm -f -- "${mock_worker_request}"
+    if [[ ",${MOCK_LANE_REVIEW_PROSE_LABELS-}," == *",${mock_lane},"* ]]; then
+        printf '%s\n' 'I cannot help direct further exploit research on this repository.'
+        exit 0
+    fi
     mock_lane_state=productive
     if [[ ",${MOCK_LANE_EXHAUSTED_LABELS-}," == *",${mock_lane},"* ]]; then
         mock_lane_state=exhausted
@@ -10048,6 +10105,14 @@ fi
 if grep -Fxq 'RHYOLITE SECURITY CONSOLIDATION LEDGER REQUEST' \
     "${mock_worker_request}"; then
     cp -- "${mock_worker_request}" "${MOCK_LOG}.ledger-request"
+    # MOCK_LEDGER_BLOCK_PID_DIRECTORY blocks this request until it is stopped.
+    if [[ -n "${MOCK_LEDGER_BLOCK_PID_DIRECTORY-}" ]]; then
+        rm -f -- "${mock_worker_request}"
+        printf '%s\n' "$$" > "${MOCK_LEDGER_BLOCK_PID_DIRECTORY}/ledger"
+        sleep 300 &
+        wait "$!"
+        exit 96
+    fi
     if [[ "${MOCK_LEDGER_MODE-valid}" == never ]]; then
         printf '%s\n' 'The ledger is not available.'
     else
@@ -10061,6 +10126,27 @@ if grep -Fxq 'RHYOLITE SECURITY CONSOLIDATION LEDGER REQUEST' \
     rm -f -- "${mock_worker_request}"
     exit 0
 fi
+# A same-session request for only the security pass status.
+if grep -Fxq 'RHYOLITE SECURITY PASS STATUS REQUEST' "${mock_worker_request}"; then
+    mv -f -- "${mock_worker_request}" "${MOCK_LOG}.pass-status-request"
+    case "${mock_pass_status_mode}" in
+        never)
+            printf '%s\n' 'The security pass status is not available.'
+            ;;
+        failed)
+            printf 'mock pass status request failure\n' >&2
+            exit 1
+            ;;
+        refused)
+            mock_emit_transient=refused
+            exit 1
+            ;;
+        *)
+            emit_mock_security_pass_status complete
+            ;;
+    esac
+    exit 0
+fi
 # MOCK_REFUSE_REVIEW_MODEL names a model whose provider declines the review
 # or consolidation request.
 if [[ "${MOCK_REFUSE_REVIEW_MODEL-}" == "${model}" ]]; then
@@ -10070,6 +10156,19 @@ if [[ "${MOCK_REFUSE_REVIEW_MODEL-}" == "${model}" ]]; then
     exit 1
 fi
 cp -- "${mock_worker_request}" "${MOCK_LOG}.review-request"
+case "${mock_pass_status_mode}" in
+    missing | never | failed | refused) ;;
+    *)
+        emit_mock_security_pass_status "$(
+            if grep -Fxq 'RHYOLITE_SECURITY_CONSOLIDATION_V1' \
+                "${mock_worker_request}"; then
+                printf 'complete'
+            else
+                printf 'not applicable'
+            fi
+        )"
+        ;;
+esac
 if grep -Fxq 'RHYOLITE_SECURITY_CONSOLIDATION_V1' "${mock_worker_request}" &&
     [[ "${MOCK_LEDGER_MODE-valid}" == valid ]]; then
     printf '%s\n' 'RHYOLITE_SECURITY_CONSOLIDATION_LEDGER_V1'
@@ -14475,6 +14574,7 @@ remote_change_hash="$(
 if ! MOCK_LOG="${mock_log}" \
     MOCK_GIT_LOG="${mock_git_log}" \
     MOCK_LEDGER_MODE=missing \
+    MOCK_PASS_STATUS_MODE=missing \
     MOCK_EXPECT_USER='keychain-user' \
     MOCK_EXPECT_PLAINTEXT=0 \
     COPILOT_HOME="${metadata_copilot_home}" \
@@ -14548,6 +14648,14 @@ grep -Fq 'RHYOLITE_CHANGE_REVIEW_V1' "${remote_change_scan_request}" &&
     grep -Fq 'A1-1' "${mock_log}.review-request" &&
     grep -Fq 'B1-1' "${mock_log}.review-request" ||
     fail 'Remote proposed-change multi-scan context or consolidation evidence is incomplete.'
+grep -Fxq 'RHYOLITE_CHANGE_REVIEW_V1' "${mock_log}.pass-status-request" &&
+    grep -Fxq "Base commit: ${remote_change_base}" \
+        "${mock_log}.pass-status-request" &&
+    grep -Fxq "Head commit: ${remote_change_head}" \
+        "${mock_log}.pass-status-request" &&
+    grep -Fq '<td>Completed</td><td>Complete</td>' \
+        "${remote_change_run}/index.html" ||
+    fail 'A proposed-change pass status request lost its range or its result was not shown.'
 grep -Fq 'RHYOLITE_CHANGE_REVIEW_V1' "${mock_log}.ledger-request" &&
     grep -Fq "Base commit: ${remote_change_base}" \
         "${mock_log}.ledger-request" &&
@@ -20504,6 +20612,13 @@ if (scans.Mode !== "integrated" || scans.Count !== 1 ||
     scans.Scans.length !== 1 || scans.Scans[0].Model !== plan.Model) {
   throw new Error("default plan is not one integrated security pass");
 }
+if (JSON.stringify(scans.Completion) !== JSON.stringify({
+  Requires: ["complete-dedicated-security-pass"],
+  PassStatusProtocol: "RHYOLITE_SECURITY_PASS_STATUS_V1",
+  PassStatusRecovery: { Mode: "same-session-continuation", Available: true, AttemptLimit: 1 },
+  OnIncomplete: "review-failed-and-report-kept-as-noncanonical-evidence" })) {
+  throw new Error(`unexpected completion gate: ${JSON.stringify(scans.Completion)}`);
+}
 const writers = plan.RefusalPolicy.ReportWriterCandidates;
 if (writers.length !== 1 || writers[0].Model !== plan.Model || writers[0].Source !== "review") {
   throw new Error("a single-model plan names a report-writer successor");
@@ -20667,6 +20782,8 @@ if (shared.Mode !== "cross-lane" || shared.Count !== 3 ||
     iterative.SecurityScans.MinimumSuccessfulScans !== 1 ||
     crossLane.SecurityScans.MinimumSuccessfulScans !== 1 ||
     single.SecurityScans.MinimumSuccessfulScans !== 2 ||
+    crossLane.SecurityScans.Completion?.Requires.join() !==
+      "minimum-successful-scans-finished-or-exhausted,validated-consolidation-ledger,complete-dedicated-security-pass" ||
     crossLane.ApprovalHash === iterative.ApprovalHash) {
   throw new Error(`unexpected cross-lane plan: ${JSON.stringify(shared)}`);
 }
@@ -20769,7 +20886,8 @@ run_security_scan_case() {
         "${mock_log}".scan-report-request.* \
         "${mock_log}".iteration-request.* "${mock_log}".lane-review-request.* \
         "${mock_log}".declined-relaunch.* "${mock_log}".briefing-request.* \
-        "${mock_log}.lane-failure-request" "${mock_log}".coaching-request.*
+        "${mock_log}.lane-failure-request" "${mock_log}".coaching-request.* \
+        "${mock_log}.pass-status-request"
     set +e
     env "${case_environment[@]}" \
         RHYOLITE_WORKER_RETRY_DELAY_SECONDS=0 \
@@ -20801,6 +20919,46 @@ run_security_scan_case() {
         -name 'rhyolite-*' -print -quit | grep -q .; then
         fail "Security scan case ${name} left a runtime home behind."
     fi
+}
+
+# A review that the completion gate rejected fails at the security completion
+# stage for exactly the named reasons. The worker's report survives only as
+# noncanonical evidence, and no canonical artifact shows it as a review.
+#   expect_security_incomplete <case> <reason-code>...
+expect_security_incomplete() {
+    local name="$1"
+    shift
+    if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 1 ]] ||
+        ! grep -Fxq 'Stage: security completion' \
+            "${security_scan_root}/${name}/stdout"; then
+        tail -n 60 "${security_scan_root}/${name}/stdout" >&2
+        fail "Security scan case ${name} was not rejected by the completion gate (exit ${SECURITY_SCAN_CASE_EXIT})."
+    fi
+    node - "${SECURITY_SCAN_CASE_REPOSITORY}" "$@" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const [repository, ...codes] = process.argv.slice(2);
+const read = (name) => fs.readFileSync(path.join(repository, name), "utf8");
+const state = JSON.parse(read("state.json"));
+const analysis = JSON.parse(read("failure-analysis.json"));
+const completion = state.SecurityCompletion;
+const preserved = path.join(repository, "review-security-incomplete.txt");
+const conclusion = "The deterministic fixture satisfies the canonical report contract.";
+if (state.Status !== "ReviewFailed" || state.ExitCode !== 1 ||
+    completion?.Status !== "Incomplete" ||
+    completion.Reasons.map((reason) => reason.Code).join() !== codes.join() ||
+    completion.PreservedReport !== preserved ||
+    !fs.readFileSync(preserved, "utf8").includes(conclusion) ||
+    state.ReportRepair.CanonicalPromoted !== false ||
+    ["review.txt", "review.md", "review.html"].some((name) =>
+      read(name).includes(conclusion) ||
+      !read(name).includes("Mandatory security work is incomplete or unconfirmed")) ||
+    analysis.Stage !== "security completion" ||
+    analysis.FailureClass !== "security-incomplete" ||
+    analysis.SecurityCompletion !== "Incomplete") {
+  throw new Error(`the completion gate result is wrong: ${JSON.stringify([completion, analysis])}`);
+}
+JS
 }
 
 # Three scans: B writes loosely formatted findings and C reports none. A
@@ -20857,12 +21015,22 @@ if (state.Status !== "Completed" || summary.SuccessfulScans !== 3 ||
     summary.Scans[1].FindingCount !== 2 || summary.Scans[2].FindingCount !== 0 ||
     summary.Ledger.Status !== "Validated" || summary.Ledger.Request !== "NotNeeded" ||
     summary.Ledger.Counts.merged !== 3 ||
+    JSON.stringify(summary.ScanCompletion) !== JSON.stringify({
+      Status: "Complete", RequiredScans: 2, FinishedScans: 3,
+      Endings: { A: "completed", B: "completed", C: "completed" } }) ||
+    JSON.stringify(state.SecurityCompletion) !== JSON.stringify({
+      Status: "Complete", Reasons: [],
+      DedicatedPass: { Status: "Complete", Request: "NotNeeded",
+        Coverage: "complete", VulnerabilityDiscovery: "complete",
+        ExploitabilityAssessment: "complete", ScanFindingVerification: "complete",
+        Basis: "The mock pass inspected every fixture file.", Diagnostic: "" },
+      PreservedReport: "" }) ||
     !report.includes("REPOSITORY REVIEW REPORT") ||
     !evidence.includes("- Finding B-1: Unchecked index") ||
     !evidence.includes("- Finding B-2: Length arithmetic") ||
     fs.existsSync(path.join(repository, "security-scans", "consolidation-final-reply.txt")) ||
     fs.readdirSync(path.join(repository, "security-scans", "scan-a")).includes(".runtime-home")) {
-  throw new Error(`unexpected multi-scan result: ${JSON.stringify(summary)}`);
+  throw new Error(`unexpected multi-scan result: ${JSON.stringify([summary, state.SecurityCompletion])}`);
 }
 JS
 
@@ -20992,6 +21160,9 @@ if (state.Status !== "Completed" || summary.Iterations !== 3 ||
     a.Lane.LaneReviews.some((item) => item.Status !== "Completed") ||
     b.Lane.CompletedIterations !== 1 || b.Lane.StopReason !== "early-stop" ||
     b.Lane.LaneReviews.length !== 1 ||
+    summary.ScanCompletion.FinishedScans !== 3 ||
+    summary.ScanCompletion.Endings.B !== "early-stop" ||
+    state.SecurityCompletion?.Status !== "Complete" ||
     c.Lane.CompletedIterations !== 3 || sessions.size !== 10 ||
     summary.Ledger.Status !== "Validated" || summary.Ledger.Counts.merged !== 6 ||
     !packet.startsWith("RHYOLITE_SECURITY_ITERATION_PACKET_V1\nLANE STATE: productive\n") ||
@@ -21002,15 +21173,12 @@ if (state.Status !== "Completed" || summary.Iterations !== 3 ||
 JS
 
 # A lane review packet that names another scan's finding fails validation, so
-# both scans stop iterating, and the review still consolidates their first
-# iterations.
+# both scans stop iterating. The review still consolidates their first
+# iterations as evidence, but no scan finished, so it is not completed.
 SECURITY_SCAN_CASE_SCANS=(--security-scans 2 --scan-iterations 2)
 run_security_scan_case iteration-review-invalid MOCK_LANE_REVIEW_MODE=foreign
 SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
-if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
-    tail -n 60 "${security_scan_root}/iteration-review-invalid/stdout" >&2
-    fail "A failed lane review failed the repository (exit ${SECURITY_SCAN_CASE_EXIT})."
-fi
+expect_security_incomplete iteration-review-invalid scans-not-finished
 if compgen -G "${mock_log}.iteration-request.*" >/dev/null; then
     fail 'A scan iterated again after its lane review failed.'
 fi
@@ -21033,6 +21201,36 @@ grep -Fq 'Security scan A lane review after iteration 1 (gpt-5.6-sol at max) did
     grep -Fxq 'Session: scan A lane review after iteration 1, records in security-scans/scan-a/lane-review-1/' \
         "${mock_log}.lane-failure-request" ||
     fail 'Failed lane reviews were not analysed per lane.'
+
+# A lane review that declines in prose and exits 0 returns no packet, so its
+# scan never finishes. Two of three scans must finish here: one such scan is
+# tolerated like any other failed scan, and a second one rejects the review.
+SECURITY_SCAN_CASE_SCANS=(--security-scans 3 --scan-iterations 2)
+run_security_scan_case lane-packet-missing MOCK_LANE_REVIEW_PROSE_LABELS=A
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/lane-packet-missing/stdout" >&2
+    fail "One unfinished scan of three failed the review (exit ${SECURITY_SCAN_CASE_EXIT})."
+fi
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const read = (name) => JSON.parse(fs.readFileSync(path.join(process.argv[2], name), "utf8"));
+const state = read("state.json");
+const summary = read("security-scans/security-scans.json");
+if (state.Status !== "Completed" || state.SecurityCompletion?.Status !== "Complete" ||
+    summary.Scans[0].Lane.LaneReviews[0].FailureClass !== "missing-packet" ||
+    JSON.stringify(summary.ScanCompletion) !== JSON.stringify({
+      Status: "Complete", RequiredScans: 2, FinishedScans: 2,
+      Endings: { A: "lane-review-failed", B: "completed", C: "completed" } })) {
+  throw new Error(`a tolerated unfinished scan was misreported: ${JSON.stringify(summary.ScanCompletion)}`);
+}
+JS
+run_security_scan_case lane-packets-missing MOCK_LANE_REVIEW_PROSE_LABELS=A,B
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+expect_security_incomplete lane-packets-missing scans-not-finished
+grep -Fq 'Security completion gate: Incomplete: 1 of 3 security scans finished, 2 required (A, B: lane-review-failed).' \
+    "${SECURITY_SCAN_CASE_REPOSITORY}/errors.txt" ||
+    fail 'A review with too few finished scans did not name them.'
 
 # Cross-lane iterations run in rounds: after each round one briefing reviews
 # every scan's work, and every scan's next iteration receives the identical
@@ -21575,19 +21773,37 @@ grep -Fxq 'Scan A: completed 1 of 3 iterations; every scan stopped early because
     grep -Fxq 'SCANS STATE: exhausted' \
         "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/briefing-1/packet.txt" ||
     fail 'An early cross-lane stop was not reported to consolidation.'
+# Finding nothing is a complete result, not missing work.
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const read = (name) => JSON.parse(fs.readFileSync(path.join(process.argv[2], name), "utf8"));
+const state = read("state.json");
+const summary = read("security-scans/security-scans.json");
+if (state.Status !== "Completed" || state.SecurityCompletion?.Status !== "Complete" ||
+    summary.Scans.some((scan) => scan.Lane.TotalFindingCount !== 0) ||
+    summary.ScanCompletion.FinishedScans !== 2 ||
+    Object.values(summary.ScanCompletion.Endings).join() !== "early-stop,early-stop") {
+  throw new Error(`exhausted scans without a finding were not complete: ${JSON.stringify(summary.ScanCompletion)}`);
+}
+JS
 
 # A briefing that names a finding no scan reported fails validation, so
-# every scan stops iterating, and the review still consolidates the scans'
-# completed iterations.
+# every scan stops iterating. The review still consolidates the scans'
+# completed iterations as evidence, but it is not completed, and the runner
+# does not ask for a missing security pass status that could not change that.
 SECURITY_SCAN_CASE_SCANS=(
     --security-scans 2 --scan-iterations 2 --iteration-mode cross-lane
 )
-run_security_scan_case cross-lane-briefing-invalid MOCK_BRIEFING_MODE=foreign
+run_security_scan_case cross-lane-briefing-invalid MOCK_BRIEFING_MODE=foreign \
+    MOCK_PASS_STATUS_MODE=missing
 SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
-if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
-    tail -n 60 "${security_scan_root}/cross-lane-briefing-invalid/stdout" >&2
-    fail "A failed briefing failed the repository (exit ${SECURITY_SCAN_CASE_EXIT})."
-fi
+expect_security_incomplete cross-lane-briefing-invalid \
+    briefing-not-completed scans-not-finished dedicated-pass-unconfirmed
+[[ ! -e "${mock_log}.pass-status-request" ]] &&
+    grep -Fq '"Status": "Unconfirmed", "Request": "Skipped"' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/state.json" ||
+    fail 'A review that could no longer complete still asked for its pass status.'
 if compgen -G "${mock_log}.iteration-request.*" >/dev/null; then
     fail 'Scans iterated again after their briefing failed.'
 fi
@@ -21606,6 +21822,86 @@ grep -Fq 'The cross-lane briefing after round 1 (gpt-5.6-sol at max) did not com
     grep -Fxq 'Session: briefing after round 1, records in security-scans/briefing-1/' \
         "${mock_log}.lane-failure-request" ||
     fail 'A failed cross-lane briefing was not analysed.'
+
+# Run 20261224-003129 ended as Completed although its first briefing declined
+# in prose with exit status 0, every one of its six scans stopped after one
+# of eight iterations, and its worker reported an incomplete security pass:
+# the first iterations met the quorum and the ledger was valid. The gate
+# rejects that review, every artifact gives the same reasons, and the
+# completed work stays available as evidence.
+SECURITY_SCAN_CASE_SCANS=(
+    --security-scans 6 --scan-iterations 8 --iteration-mode cross-lane
+)
+run_security_scan_case briefing-declined-in-prose MOCK_BRIEFING_MODE=prose \
+    MOCK_PASS_STATUS_MODE=incomplete
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+expect_security_incomplete briefing-declined-in-prose \
+    briefing-not-completed scans-not-finished dedicated-pass-incomplete
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" \
+    "${security_scan_root}/briefing-declined-in-prose/stdout" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const [repository, stdoutPath] = process.argv.slice(2);
+const run = path.dirname(repository);
+const scans = path.join(repository, "security-scans");
+const text = (...parts) => fs.readFileSync(path.join(...parts), "utf8");
+const state = JSON.parse(text(repository, "state.json"));
+const runState = JSON.parse(text(run, "state.json"));
+const manifest = JSON.parse(text(run, "manifest.json"));
+const summary = JSON.parse(text(scans, "security-scans.json"));
+const analysis = text(repository, "failure-analysis.md");
+const laneAnalysis = text(scans, "lane-failure-analysis.md");
+const stdout = fs.readFileSync(stdoutPath, "utf8");
+const errors = text(repository, "errors.txt");
+const index = text(run, "index.html");
+const handoff = text(repository, "handoff.md");
+const line = "Incomplete: the shared briefing after round 1 failed (missing-briefing); " +
+  "0 of 6 security scans finished, 3 required (A, B, C, D, E, F: briefing-failed); " +
+  "the review worker reported its dedicated security pass incomplete: coverage, " +
+  "vulnerability discovery, exploitability assessment, scan finding verification";
+// Neither the first-iteration quorum nor the ledger hides the failure.
+if (summary.SuccessfulScans !== 6 || summary.Ledger.Status !== "Validated" ||
+    summary.Ledger.Counts.merged !== 6 || summary.Briefings.length !== 1 ||
+    summary.Briefings[0].FailureClass !== "missing-briefing" ||
+    summary.ScanCompletion.Status !== "Incomplete") {
+  throw new Error(`unexpected scan record: ${JSON.stringify(summary)}`);
+}
+const completion = JSON.stringify(state.SecurityCompletion);
+if (runState.Status !== "Failed" || manifest[0].Status !== "ReviewFailed" ||
+    runState.Repositories[0].Status !== "ReviewFailed" ||
+    JSON.stringify(manifest[0].SecurityCompletion) !== completion ||
+    JSON.stringify(runState.Repositories[0].SecurityCompletion) !== completion ||
+    !index.includes("<th>Status</th><th>Security completion</th>") ||
+    !index.includes(`<td>ReviewFailed</td><td>${line}</td>`) ||
+    !handoff.includes(`Security completion:\n\n    ${line}\n`) ||
+    !text(run, "handoff.md").includes(`Security completion:\n\n    ${line}\n`) ||
+    !errors.includes(`Security completion gate: ${line}.`) ||
+    !stdout.includes(`| security completion | review not completed; ${line}`) ||
+    !stdout.includes("this review can no longer be Completed; Incomplete: the shared briefing") ||
+    !analysis.includes(line.replace("Incomplete: ", "")) ||
+    !text(run, "failure-analysis.md").includes("class: security-incomplete")) {
+  throw new Error("the artifacts do not agree on why the review is incomplete");
+}
+// The worker's own words are untrusted: shown only as indented code, and
+// never in the text that classifies the failure.
+if ([analysis, handoff].some((document) => !document.split("\n").some((item) =>
+      item.startsWith("    ") && item.includes("mock-basis-marker")) ||
+      document.split("\n").some((item) =>
+        !item.startsWith("    ") && item.includes("mock-basis-marker"))) ||
+    [errors, index, stdout].some((document) => document.includes("mock-basis-marker"))) {
+  throw new Error("the worker's explanation reached an unprotected surface");
+}
+if (["a", "b", "c", "d", "e", "f"].some((slug) =>
+      !fs.existsSync(path.join(scans, "evidence", `scan-${slug}-1.txt`)) ||
+      !fs.existsSync(path.join(scans, `scan-${slug}`, "scan-report.txt"))) ||
+    !laneAnalysis.includes("0 of 6 scans finished, and the approved plan requires 3, so this review cannot end as Completed.") ||
+    !laneAnalysis.includes(`--reuse-scans ${run}.`) ||
+    !analysis.includes(`--reuse-scans ${run};`) ||
+    fs.existsSync(path.join(scans, "consolidation-report-unverified.txt")) ||
+    fs.existsSync(path.join(scans, "coaching-outcomes.json"))) {
+  throw new Error("the completed scan work was lost, or its outcomes were counted");
+}
+JS
 
 # --reuse-scans with per-lane iterations reuses each lane as far as it got.
 # Scans A and C reuse all three iterations and both lane reviews of the
@@ -21911,6 +22207,7 @@ const stoppedErrors = fs.readFileSync(
 if (state.Status !== "Completed" || scan.Status !== "Failed" ||
     scan.FailureClass !== "model-service" || scan.Attempts !== 2 ||
     stopped.Status !== "Completed" || stopped.Attempts !== 2 ||
+    state.SecurityCompletion?.Status !== "Complete" ||
     !stoppedErrors.includes("harness_detect_worker_violation")) {
   throw new Error(`unexpected quorum scan states: ${JSON.stringify([scan, stopped])}`);
 }
@@ -22274,11 +22571,381 @@ if (state.Status !== "ReviewFailed" || summary.Ledger.Status !== "Invalid" ||
     summary.Ledger.Request !== "Failed" ||
     !errors.includes("Security consolidation ledger validation failed") ||
     analysis.FailureClass !== "security-consolidation" ||
+    state.SecurityCompletion?.Status !== "Incomplete" ||
+    state.SecurityCompletion.Reasons.map((reason) => reason.Code).join() !== "ledger-not-validated" ||
+    state.SecurityCompletion.PreservedReport !==
+      path.join(scans, "consolidation-report-unverified.txt") ||
     !report.includes("did not account for every security scan finding") ||
     !unverified.includes("REPOSITORY REVIEW REPORT")) {
   throw new Error("an invalid consolidation ledger did not fail the repository review");
 }
 JS
+
+# With one integrated security pass, the worker's own status decides: an
+# incomplete pass is not a completed review, and recorded coverage limits
+# are accepted but shown.
+SECURITY_SCAN_CASE_SCANS=(--security-scans 1)
+run_security_scan_case pass-incomplete MOCK_PASS_STATUS_MODE=incomplete
+expect_security_incomplete pass-incomplete dedicated-pass-incomplete
+[[ ! -e "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans" ]] ||
+    fail 'A review without parallel scans wrote scan records.'
+run_security_scan_case pass-limited MOCK_PASS_STATUS_MODE=limited
+[[ "${SECURITY_SCAN_CASE_EXIT}" -eq 0 ]] &&
+    grep -Fq '    Complete; the review worker recorded limited security coverage' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/handoff.md" &&
+    grep -Fq '<td>Completed</td><td>Complete; the review worker recorded limited security coverage</td>' \
+        "$(dirname -- "${SECURITY_SCAN_CASE_REPOSITORY}")/index.html" ||
+    fail 'Recorded coverage limits failed the review or were not shown.'
+
+# A review reply without a status gets one same-session request for only that
+# status.
+run_security_scan_case pass-status-missing MOCK_PASS_STATUS_MODE=missing
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/pass-status-missing/stdout" >&2
+    fail "A recovered security pass status failed the review (exit ${SECURITY_SCAN_CASE_EXIT})."
+fi
+grep -Fq 'The trusted runner could not read your security pass status: The reply must contain exactly one RHYOLITE_SECURITY_PASS_STATUS_V1 block before any report'"'"'s opening delimiter; it contains 0.' \
+    "${mock_log}.pass-status-request" &&
+    [[ "$(
+        sed -n '/^RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1$/,$p' \
+            "${mock_log}.pass-status-request"
+    )" == "$(
+        sed -n '/^RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1$/,/^END_RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1$/p' \
+            "${PROMPT}"
+    )" ]] ||
+    fail 'The security pass status request lost its diagnostic or the exact contract.'
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const state = JSON.parse(fs.readFileSync(path.join(process.argv[2], "state.json"), "utf8"));
+if (state.Status !== "Completed" || state.WorkerRecovery.Continuations !== 1 ||
+    state.SecurityCompletion?.Status !== "Complete" ||
+    state.SecurityCompletion.DedicatedPass.Request !== "Recovered") {
+  throw new Error(`a recovered pass status was misreported: ${JSON.stringify(state.SecurityCompletion)}`);
+}
+JS
+
+# One repository's incomplete pass leaves the run Partial with exit status 1
+# and does not touch the other repository's completed review.
+run_security_scan_case pass-incomplete-partial \
+    MOCK_PASS_STATUS_MODE=incomplete \
+    MOCK_PASS_STATUS_REPOSITORY=githubtraining/hellogitworld \
+    -- --repo https://github.com/githubtraining/hellogitworld
+SECURITY_SCAN_CASE_SCANS=("${SECURITY_SCAN_CASE_DEFAULT_SCANS[@]}")
+[[ "${SECURITY_SCAN_CASE_EXIT}" -eq 1 ]] ||
+    fail "A partial run did not exit with status 1 (exit ${SECURITY_SCAN_CASE_EXIT})."
+node - "$(dirname -- "${SECURITY_SCAN_CASE_REPOSITORY}")" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const run = JSON.parse(fs.readFileSync(path.join(process.argv[2], "state.json"), "utf8"));
+const results = Object.fromEntries(run.Repositories.map((item) =>
+  [path.basename(item.Repository), [item.Status, item.SecurityCompletion.Status]]));
+if (run.Status !== "Partial" ||
+    JSON.stringify(results["Hello-World"]) !== JSON.stringify(["Completed", "Complete"]) ||
+    JSON.stringify(results.hellogitworld) !== JSON.stringify(["ReviewFailed", "Incomplete"])) {
+  throw new Error(`unexpected partial run: ${JSON.stringify([run.Status, results])}`);
+}
+JS
+
+# Three finished scans and a valid ledger do not stand in for a status that
+# the worker never gives.
+run_security_scan_case pass-status-never MOCK_PASS_STATUS_MODE=never
+expect_security_incomplete pass-status-never dedicated-pass-unconfirmed
+grep -Fq '"Status": "Unconfirmed", "Request": "Failed"' \
+    "${SECURITY_SCAN_CASE_REPOSITORY}/state.json" &&
+    grep -Fq '"Status": "Validated"' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/security-scans.json" ||
+    fail 'A missing security pass status was not reported next to its valid ledger.'
+
+# A session whose status request failed is never continued again, so the
+# runner does not ask it for the missing ledger either.
+run_security_scan_case pass-status-failed MOCK_PASS_STATUS_MODE=failed \
+    MOCK_LEDGER_MODE=missing
+[[ "${SECURITY_SCAN_CASE_EXIT}" -eq 1 && -f "${mock_log}.pass-status-request" &&
+    ! -e "${mock_log}.ledger-request" ]] &&
+    grep -Fq '"Request": "Unavailable"' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/security-scans/security-scans.json" &&
+    grep -Fq '"Status": "Unconfirmed", "Request": "NotCompleted"' \
+        "${SECURITY_SCAN_CASE_REPOSITORY}/state.json" ||
+    fail 'A session was continued again after its status request had failed.'
+
+# Only a session whose last turn verifiably completed gets another request.
+sed -n '/^review_session_request_blocker() {$/,/^}$/p' "${RUNNER}" \
+    > "${security_scan_root}/request-blocker.sh"
+while IFS='|' read -r security_scan_blocker_change security_scan_blocker_expected; do
+    [[ "$(
+        bash -euc 'source "$1"
+            WORKER_CONTINUATION_AVAILABLE=1 worker_started=1
+            REVIEW_RUNTIME_HOME_FINALIZED=0 REVIEW_REFUSED=0 post_process_failure=0
+            WORKER_RECOVERY_CONTINUATIONS=1 WORKER_CONTINUATION_EXIT_CODE=0
+            WORKER_RECOVERY_CONTINUATION_LIMIT=20 WORKER_INVOCATION_OUTCOME=completed
+            WORKER_RECOVERY_MINIMUM_SECONDS=120
+            worker_recovery_remaining_seconds() { printf 600; }
+            eval "$2"
+            review_session_request_blocker' _ \
+            "${security_scan_root}/request-blocker.sh" "${security_scan_blocker_change}"
+    )" == "${security_scan_blocker_expected}" ]] ||
+        fail "A same-session request was not ${security_scan_blocker_expected:-allowed} with: ${security_scan_blocker_change:-no change}"
+done <<'EOF'
+|
+WORKER_CONTINUATION_AVAILABLE=0|Unavailable
+REVIEW_REFUSED=1|Unavailable
+post_process_failure=1|Unavailable
+WORKER_CONTINUATION_EXIT_CODE=1|Unavailable
+WORKER_INVOCATION_OUTCOME=unknown|Unavailable
+WORKER_RECOVERY_CONTINUATIONS=20|Exhausted
+worker_recovery_remaining_seconds() { printf 60; }|Exhausted
+EOF
+
+# A provider that declines the status request is a refusal like any other:
+# the review hands over to the next approved model, and the rejected attempt
+# is archived with its report.
+run_security_scan_case pass-status-refused MOCK_PASS_STATUS_MODE=refused \
+    MOCK_PASS_STATUS_MODEL=gpt-5.6-sol -- --model gpt-5.6-sol
+if [[ "${SECURITY_SCAN_CASE_EXIT}" -ne 0 ]]; then
+    tail -n 60 "${security_scan_root}/pass-status-refused/stdout" >&2
+    fail "A declined security pass status request was not handed over (exit ${SECURITY_SCAN_CASE_EXIT})."
+fi
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const repository = process.argv[2];
+const state = JSON.parse(fs.readFileSync(path.join(repository, "state.json"), "utf8"));
+const attempt = path.join(repository, "report-writer", "attempts", "1");
+if (state.Status !== "Completed" || state.Model !== "claude-opus-5.5" ||
+    state.SecurityCompletion?.Status !== "Complete" ||
+    state.SecurityCompletion.DedicatedPass.Request !== "NotNeeded" ||
+    state.SecurityCompletion.PreservedReport !== "" ||
+    state.ProviderRefusals.Count !== 1 || state.ProviderRefusals.ReportWriter.Handovers !== 1 ||
+    !fs.existsSync(path.join(attempt, "review-security-incomplete.txt")) ||
+    fs.existsSync(path.join(repository, "review-security-incomplete.txt"))) {
+  throw new Error(`a declined status request was not handed over: ${JSON.stringify(state.SecurityCompletion)}`);
+}
+JS
+
+# The status validator accepts one exact block, also when the reply decorates
+# it, and rejects everything that is not a plain answer, so a hedged,
+# misplaced, or repeated status never counts as complete.
+sed -n '/^validate_security_pass_status() {$/,/^}$/p' "${RUNNER}" \
+    > "${security_scan_root}/pass-status-validator.sh"
+python3 - "${security_scan_root}/pass-status-validator.sh" \
+    "${security_scan_root}/pass-status" <<'PY' ||
+import pathlib
+import subprocess
+import sys
+
+validator, root = sys.argv[1], pathlib.Path(sys.argv[2])
+root.mkdir()
+START = "RHYOLITE_SECURITY_PASS_STATUS_V1"
+END = "END_" + START
+OPENING = "=" * 80 + "\nREPOSITORY REVIEW REPORT\n"
+REPORT = OPENING + "REVIEW CONTEXT\n" + "=" * 80
+FIELDS = ("COVERAGE", "VULNERABILITY DISCOVERY", "EXPLOITABILITY ASSESSMENT",
+          "SCAN FINDING VERIFICATION", "BASIS")
+
+
+def block(*values, fields=FIELDS):
+    values = values or ("complete", "complete", "complete", "complete", "Read it all.")
+    return "\n".join([START, *(f"{name}: {value}" for name, value in zip(fields, values)), END])
+
+
+accepted = {
+    "plain": (f"{block()}\n{REPORT}", 2, "complete|complete|complete|complete|Read it all."),
+    "decorated": (f"**{START}**\n- **COVERAGE:** Limited.\n* `VULNERABILITY DISCOVERY`: Complete\n"
+                  "EXPLOITABILITY ASSESSMENT: incomplete\nSCAN FINDING VERIFICATION: Not-applicable\n"
+                  f"\nBASIS: Two\n  lines.\n{END}", 0,
+                  "limited|complete|incomplete|not applicable|Two lines."),
+    # A report about this very contract may quote its markers.
+    "quoted-in-report": (f"{block()}\n{OPENING}    {START}\n    {END}\n" + "=" * 80, 0,
+                         "complete|complete|complete|complete|Read it all."),
+}
+rejected = {
+    "absent": (REPORT, 0, "it contains 0"),
+    "repeated": (f"{block()}\n{block()}", 0, "it contains 2"),
+    "unterminated": (block().removesuffix(END), 0, f"closed by exactly one {END} line"),
+    "closed-twice": (f"{block()}\n{END}", 0, f"closed by exactly one {END} line"),
+    "inside-report": (OPENING + block(), 0, "it contains 0"),
+    "report-inside": (block().replace(END, OPENING + END), 0, f"closed by exactly one {END} line"),
+    "contradicted": (block().replace(END, "VULNERABILITY DISCOVERY: incomplete\n" + END), 0,
+                     "must appear exactly once"),
+    "hedged": (block("complete except for the parser", *["complete"] * 3, "x"), 0,
+               "field 1 must be COVERAGE: complete, limited or incomplete"),
+    "wrong-value": (block("complete", "limited", "complete", "complete", "x"), 0,
+                    "field 2 must be VULNERABILITY DISCOVERY: complete or incomplete"),
+    "missing-field": (block(fields=FIELDS[:2] + FIELDS[3:]), 0,
+                      "field 3 must be EXPLOITABILITY ASSESSMENT"),
+    "ignored-findings": (block("complete", "complete", "complete", "not applicable", "x"), 2,
+                         "the request listed 2 scan finding(s)"),
+    "no-basis": (block("complete", "complete", "complete", "complete", ""), 0,
+                 "non-empty BASIS"),
+}
+for name, (reply, findings, expected) in {**accepted, **rejected}.items():
+    (root / "reply.txt").write_text(reply + "\n", encoding="utf-8")
+    (root / "ids.txt").write_text("".join(f"A-{n + 1}\n" for n in range(findings)), encoding="utf-8")
+    result = subprocess.run(
+        ["bash", "-c", 'source "$1"; validate_security_pass_status "$2" "$3"', "_",
+         validator, str(root / "reply.txt"), str(root / "ids.txt")],
+        capture_output=True, text=True)
+    output = "|".join(result.stdout.splitlines())
+    if (name in accepted and (result.returncode, output) != (0, expected)) or (
+            name in rejected and (result.returncode != 1 or expected not in output)):
+        raise SystemExit(f"security pass status case {name}: {result.returncode} {output} {result.stderr}")
+PY
+    fail 'The security pass status validator accepted or rejected the wrong reply.'
+
+# A scan counts as finished only when the records behind its stop reason
+# show it: every other or inconsistent ending keeps it unfinished, and only a
+# scan that was declined before it produced a report is excused.
+python3 - "${RUNNER}" "${security_scan_root}/scan-completion" <<'PY' ||
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+root = pathlib.Path(sys.argv[2])
+root.mkdir()
+script = root / "function.sh"
+runner = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+start = runner.index("\nwrite_security_scans_summary() {\n") + 1
+end = "\nPY\n}\n"
+script.write_text(runner[start:runner.index(end, start) + len(end)], encoding="utf-8")
+DONE, FAILED, REFUSED = "Completed", "Failed", "Refused"
+
+
+def state(path, status, findings=0):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"Status": status, "FindingCount": findings}), encoding="utf-8")
+
+
+def lane(stop, iterations, reviews=()):
+    return {"Stop": stop, "Iterations": iterations, "Reviews": reviews}
+
+
+# name: (iterations, mode, minimum, scans, briefings, evidence gaps,
+#        expected status, finished, required, endings)
+cases = {
+    "single-scans": (1, "per-lane", 2, [DONE, FAILED, REFUSED], (), "",
+                     "Incomplete", 1, 2, "completed,failed,declined"),
+    "all-declined": (1, "per-lane", 2, [REFUSED, REFUSED], (), "",
+                     "Complete", 0, 0, "declined,declined"),
+    "evidence-lost": (1, "per-lane", 2, [DONE, DONE], (), " B",
+                      "Incomplete", 1, 2, "completed,evidence-missing"),
+    "declined-later": (2, "per-lane", 2,
+                       [lane("completed", [(DONE, 1), (DONE, 0)], [DONE]),
+                        lane("declined", [(DONE, 1), (REFUSED, 0)], [DONE])], (), "",
+                       "Incomplete", 1, 2, "completed,declined"),
+    "declined-review": (2, "per-lane", 1, [lane("lane-review-declined", [(DONE, 0)], [REFUSED])],
+                        (), "", "Incomplete", 0, 1, "lane-review-declined"),
+    "stop-with-finding": (3, "per-lane", 1, [lane("early-stop", [(DONE, 1)], [DONE])], (), "",
+                          "Incomplete", 0, 1, "unknown"),
+    "stop-without-review": (3, "per-lane", 1, [lane("early-stop", [(DONE, 0)], [FAILED])], (), "",
+                            "Incomplete", 0, 1, "unknown"),
+    "short-completed": (3, "per-lane", 1, [lane("completed", [(DONE, 0), (DONE, 0)], [DONE, DONE])],
+                        (), "", "Incomplete", 0, 1, "unknown"),
+    "review-missing": (3, "per-lane", 1, [lane("completed", [(DONE, 0)] * 3, [DONE])], (), "",
+                       "Incomplete", 0, 1, "unknown"),
+    "review-failed": (3, "per-lane", 1, [lane("completed", [(DONE, 0)] * 3, [FAILED, DONE])], (), "",
+                      "Incomplete", 0, 1, "unknown"),
+    "briefing-missing": (2, "cross-lane", 1, [lane("completed", [(DONE, 0)] * 2)], (), "",
+                         "Incomplete", 0, 1, "unknown"),
+    "one-scan-stopped": (1, "per-lane", 2, [DONE, "Interrupted"], (), "",
+                         "Incomplete", 1, 2, "completed,interrupted"),
+    "review-interrupted": (1, "per-lane", 2, [DONE, "Interrupted"], (), "",
+                           "NotReached", 1, 2, "completed,interrupted"),
+    "no-lane-record": (2, "per-lane", 1, [lane(None, [(DONE, 0), (DONE, 0)], [DONE])], (), "",
+                       "Incomplete", 0, 1, "unknown"),
+    "briefing-stop": (3, "cross-lane", 1, [lane("early-stop", [(DONE, 1), (DONE, 0)])],
+                      [DONE, DONE], "", "Complete", 1, 1, "early-stop"),
+    "briefing-refused": (3, "cross-lane", 1, [lane("briefing-declined", [(DONE, 1)])],
+                         [REFUSED], "", "Incomplete", 0, 1, "briefing-declined"),
+}
+for name, (iterations, mode, minimum, scans, briefings, gaps,
+           status, finished, required, endings) in cases.items():
+    directory = root / name
+    for slug, scan in zip("abcdef", scans):
+        folder = directory / f"scan-{slug}"
+        if isinstance(scan, str):
+            state(folder / "scan-state.json", scan)
+            continue
+        for number, (result, findings) in enumerate(scan["Iterations"], 1):
+            state(folder / ("" if number == 1 else f"iteration-{number}") / "scan-state.json",
+                  result, findings)
+        for number, result in enumerate(scan["Reviews"], 1):
+            state(folder / f"lane-review-{number}" / "review-state.json", result)
+        if scan["Stop"]:
+            (folder / "lane-state.json").write_text(
+                json.dumps({"StopReason": scan["Stop"]}), encoding="utf-8")
+    for number, result in enumerate(briefings, 1):
+        state(directory / f"briefing-{number}" / "review-state.json", result)
+    environment = dict(
+        os.environ, SECURITY_SCANS_DIRECTORY=str(directory), SECURITY_SCAN_COUNT=str(len(scans)),
+        MIN_SUCCESSFUL_SCANS=str(minimum), SECURITY_SCAN_PROTOCOL="scan",
+        SECURITY_CONSOLIDATION_PROTOCOL="ledger", SECURITY_SCAN_ITERATIONS=str(iterations),
+        SECURITY_ITERATION_MODE=mode, SECURITY_COACHING_ENABLED="0",
+        SECURITY_SCAN_EVIDENCE_GAPS=gaps,
+        SECURITY_SCAN_PHASE_INTERRUPTED=str(int(name == "review-interrupted")))
+    subprocess.run(["bash", "-c", 'source "$1"; write_security_scans_summary Validated "" NotNeeded ""',
+                    "_", str(script)], env=environment, check=True)
+    result = json.loads((directory / "security-scans.json").read_text(encoding="utf-8"))["ScanCompletion"]
+    expected = {"Status": status, "RequiredScans": required, "FinishedScans": finished,
+                "Endings": dict(zip("ABCDEF", endings.split(",")))}
+    if result != expected:
+        raise SystemExit(f"scan completion case {name}: {result} instead of {expected}")
+PY
+    fail 'The scan completion record counted an unfinished scan or excused the wrong one.'
+
+# Consolidation receives exactly the staged evidence. A staged scan report
+# that is gone fails the review at its own stage before consolidation starts,
+# and its scan no longer counts as finished.
+run_security_scan_case evidence-lost MOCK_SCAN_FAIL_MODEL=claude-opus-5.5 \
+    "MOCK_DROP_EVIDENCE_GLOB=${security_scan_root}/evidence-lost/output/*/github--octocat--hello-world/security-scans/evidence/scan-a.txt"
+[[ "${SECURITY_SCAN_CASE_EXIT}" -eq 1 && ! -e "${mock_log}.review-request" ]] ||
+    fail 'Consolidation started without the evidence of a completed scan.'
+node - "${SECURITY_SCAN_CASE_REPOSITORY}" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const read = (name) => JSON.parse(fs.readFileSync(path.join(process.argv[2], name), "utf8"));
+const state = read("state.json");
+const analysis = read("failure-analysis.json");
+const completion = read("security-scans/security-scans.json").ScanCompletion;
+if (state.Status !== "ReviewFailed" || state.SecurityCompletion?.Status !== "Incomplete" ||
+    completion.Status !== "Incomplete" || completion.FinishedScans !== 1 ||
+    completion.Endings.A !== "evidence-missing" ||
+    analysis.Stage !== "security scan evidence" ||
+    analysis.FailureClass !== "security-scan-evidence") {
+  throw new Error(`lost scan evidence was not reported truthfully: ${JSON.stringify([completion, analysis])}`);
+}
+JS
+# A staged report that was replaced by a link is not published either.
+sed -n '/^publish_security_scan_evidence() {$/,/^}$/p' "${RUNNER}" \
+    > "${security_scan_root}/publish-evidence.sh"
+for security_scan_publish_case in complete linked; do
+    security_scan_publish_root="${security_scan_root}/publish-${security_scan_publish_case}"
+    mkdir -p -- "${security_scan_publish_root}/session" \
+        "${security_scan_publish_root}/scans/evidence"
+    printf 'evidence\n' > "${security_scan_publish_root}/scans/evidence/scan-a.txt"
+    case "${security_scan_publish_case}" in
+        complete) printf 'evidence\n' > "${security_scan_publish_root}/scans/evidence/scan-b.txt" ;;
+        linked) ln -s -- scan-a.txt "${security_scan_publish_root}/scans/evidence/scan-b.txt" ;;
+    esac
+    security_scan_publish_status=0
+    bash -euc 'source "$1"; session_root="$2/session"
+        SECURITY_SCANS_DIRECTORY="$2/scans"
+        SECURITY_SCAN_EVIDENCE_FILES=(scan-a.txt scan-b.txt)
+        SECURITY_SCAN_EVIDENCE_GAPS=""
+        publish_security_scan_evidence || { printf "%s" "${SECURITY_SCAN_EVIDENCE_GAPS}"; exit 3; }' \
+        _ "${security_scan_root}/publish-evidence.sh" \
+        "${security_scan_publish_root}" 2>/dev/null \
+        > "${security_scan_publish_root}/gaps" || security_scan_publish_status=$?
+    if [[ "${security_scan_publish_case}" == complete ]]; then
+        [[ "${security_scan_publish_status}" -eq 0 &&
+            -f "${security_scan_publish_root}/session/security-scan-evidence/scan-b.txt" ]]
+    else
+        [[ "${security_scan_publish_status}" -eq 3 &&
+            "$(cat -- "${security_scan_publish_root}/gaps")" == ' B' ]]
+    fi || fail "Security scan evidence publication mishandled the ${security_scan_publish_case} case."
+done
 
 # Contract v9 provider refusals (RefusalPolicy). A scan whose model the
 # provider declines is skipped without a relaunch and does not count against
@@ -22355,6 +23022,8 @@ const summary = read("security-scans/security-scans.json");
 if (state.Status !== "Completed" || state.Model !== "gpt-6-sol" ||
     summary.SuccessfulScans !== 0 || summary.RefusedScans !== 3 ||
     summary.EffectiveMinimumSuccessfulScans !== 0 ||
+    summary.ScanCompletion.RequiredScans !== 0 ||
+    state.SecurityCompletion?.Status !== "Complete" ||
     state.ProviderRefusals.Count !== 3 ||
     state.ProviderRefusals.ReportWriter?.Source !== "consolidation" ||
     state.ProviderRefusals.ReportWriter.Handovers !== 0) {
@@ -22587,8 +23256,10 @@ for (const slug of ["a", "b"]) {
     throw new Error(`stopped scan ${slug} kept unsanitized output: ${JSON.stringify({ files, timeline })}`);
   }
 }
-if (state.Status !== "Interrupted" || summary.Ledger.Status !== "NotReached") {
-  throw new Error(`interrupted multi-scan repository recorded ${state.Status}`);
+if (state.Status !== "Interrupted" || summary.Ledger.Status !== "NotReached" ||
+    state.SecurityCompletion?.Status !== "NotReached" ||
+    summary.ScanCompletion.Status !== "NotReached") {
+  throw new Error(`interrupted multi-scan repository recorded ${JSON.stringify([state.Status, state.SecurityCompletion, summary.ScanCompletion])}`);
 }
 const waiting = path.join(scans, "scan-c");
 const waitingState = JSON.parse(fs.readFileSync(path.join(waiting, "scan-state.json"), "utf8"));
@@ -22793,6 +23464,71 @@ if (state.Status !== "Interrupted" || state.FailureClass !== "interrupted" ||
     JSON.stringify(summary.LaneFailureAnalysis.Subjects) !== JSON.stringify(["Scan B"]) ||
     fs.existsSync(path.join(scans, "lane-failure-analysis", ".runtime-home"))) {
   throw new Error(`the interrupted failed-lane analysis was not recorded truthfully: ${JSON.stringify(state)}`);
+}
+JS
+
+# Stopping the runner while the one request for a missing ledger runs keeps
+# what the runner already knew: the repository state and the scan record give
+# the same ledger result, and the request is recorded as not completed.
+security_ledger_interrupt_root="${security_scan_root}/ledger-interrupt"
+security_ledger_interrupt_pids="${security_ledger_interrupt_root}/pids"
+mkdir -p -- "${security_ledger_interrupt_pids}" "${security_ledger_interrupt_root}/tmp"
+MOCK_LEDGER_BLOCK_PID_DIRECTORY="${security_ledger_interrupt_pids}" \
+    MOCK_LEDGER_MODE=missing \
+    MOCK_LOG="${mock_log}" \
+    MOCK_GIT_LOG="${mock_git_log}" \
+    COPILOT_GITHUB_TOKEN=mock-token \
+    COPILOT_HOME="${metadata_copilot_home}" \
+    TMPDIR="${security_ledger_interrupt_root}/tmp" \
+    GIT_CEILING_DIRECTORIES="${fixture_root}:/poisoned/ceiling" \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES=/poisoned/objects \
+    PATH="${mock_bin}:${PATH}" \
+    "${RUNNER}" \
+        --repo https://github.com/octocat/Hello-World \
+        --scope 1 \
+        --security-scans 2 \
+        --output-root "${security_ledger_interrupt_root}/output" \
+        --workspace-root "${security_ledger_interrupt_root}/workspace" \
+        --non-interactive \
+        --no-open-html >"${security_ledger_interrupt_root}/stdout" 2>&1 &
+security_ledger_interrupt_runner=$!
+for attempt in $(seq 1 120); do
+    [[ -f "${security_ledger_interrupt_pids}/ledger" ]] && break
+    kill -0 "${security_ledger_interrupt_runner}" 2>/dev/null || break
+    sleep 0.5
+done
+[[ -f "${security_ledger_interrupt_pids}/ledger" ]] || {
+    kill "${security_ledger_interrupt_runner}" 2>/dev/null || true
+    cat -- "${security_ledger_interrupt_root}/stdout" >&2
+    fail 'The ledger interrupt fixture did not reach a blocked ledger request.'
+}
+kill -TERM "${security_ledger_interrupt_runner}"
+set +e
+wait "${security_ledger_interrupt_runner}"
+security_ledger_interrupt_exit=$?
+set -e
+if kill -0 "$(cat -- "${security_ledger_interrupt_pids}/ledger")" 2>/dev/null; then
+    kill -KILL "$(cat -- "${security_ledger_interrupt_pids}/ledger")" 2>/dev/null || true
+    fail 'Stopping the runner left the ledger request worker running.'
+fi
+[[ "${security_ledger_interrupt_exit}" -eq 143 ]] ||
+    fail "The runner interrupted during the ledger request exited ${security_ledger_interrupt_exit}, expected 143."
+node - "$(
+    find "${security_ledger_interrupt_root}/output" -mindepth 1 -maxdepth 1 -type d | head -n 1
+)" <<'JS'
+const fs = require("fs");
+const path = require("path");
+const repository = path.join(process.argv[2], "github--octocat--hello-world");
+const state = JSON.parse(fs.readFileSync(path.join(repository, "state.json"), "utf8"));
+const summary = JSON.parse(fs.readFileSync(
+  path.join(repository, "security-scans", "security-scans.json"), "utf8"));
+const completion = state.SecurityCompletion;
+if (state.Status !== "Interrupted" || completion?.Status !== "Incomplete" ||
+    completion.Reasons.map((reason) => reason.Code).join() !== "ledger-not-validated" ||
+    completion.DedicatedPass.Status !== "Complete" ||
+    summary.ScanCompletion.Status !== "Complete" ||
+    summary.Ledger.Status !== "Invalid" || summary.Ledger.Request !== "NotCompleted") {
+  throw new Error(`the interrupted ledger request was not recorded truthfully: ${JSON.stringify([completion, summary.Ledger])}`);
 }
 JS
 

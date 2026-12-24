@@ -1556,9 +1556,11 @@ Options:
                       MODEL:EFFORT (high at least); default uses the review
                       model, and none turns coaching off. Not remembered.
   --min-successful-scans N
-                      Scans that must succeed before consolidation; default
-                      requires half the scans, rounded up, with three or
-                      more scans or with iterations, otherwise every scan.
+                      Scans that must succeed before consolidation and,
+                      with iterations, finish them or stop early as
+                      exhausted for a completed review; default requires
+                      half the scans, rounded up, with three or more scans
+                      or with iterations, otherwise every scan.
   --reuse-scans RUN_FOLDER
                       Reuse the validated reports of completed scans from an
                       earlier run output folder of the same one repository

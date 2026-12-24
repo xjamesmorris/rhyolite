@@ -182,6 +182,13 @@ only (`GPL-2.0-only`). See [LICENSE](LICENSE).
   verify which files the worker opened. Reports may omit unopened files
   from their limitations. A clean report means no qualifying defects were
   identified, not proof of exhaustive coverage or absence of vulnerabilities.
+- **Security pass status:** the
+  [completion gate](#when-a-review-counts-as-complete) checks for itself
+  that the scans finished and that the ledger is valid, but whether the
+  final dedicated pass was complete is the review worker's own statement. A
+  worker that wrongly reports a complete pass is not detected. Parallel scan
+  reports carry no such statement, so only the consolidation review can
+  notice a scan that skipped part of its pass and said so only in prose.
 - **Host sleep:** Rhyolite does not keep the host awake. Sleep pauses model
   work, but counts against the wall-clock time remaining for same-session
   recovery and consolidation-ledger requests. Keep the host awake during a
@@ -964,7 +971,9 @@ and consolidate them into the one canonical report.
   whose model provider declines the request (a content refusal) is reported,
   skipped, and never relaunched on that model, and it does not count against
   the required scans. The review fails before consolidation when fewer than
-  the approved minimum of the remaining scans succeed; by default every
+  the approved minimum of the remaining scans succeed, and scans that then
+  do not [finish](#when-a-review-counts-as-complete) still fail it after
+  consolidation; by default every
   scan of one or two, two of three or four, and three of five or six must
   succeed, and with iterative scans half of the scans, rounded up, so one of
   two. When every scan is
@@ -995,6 +1004,45 @@ minimum successful scans, the same-session scan report request, and any
 reused scan reports are part of the approved `EFFECTIVE REVIEW PLAN`, so
 changing any of them requires a new approval.
 
+### When a review counts as complete
+
+A repository ends as `Completed` only when its mandatory security work is
+complete, not merely when a well-formed report exists. The plan shows these
+approval-bound requirements as `Completion needs:`
+(`SecurityScans.Completion`):
+
+- **The final dedicated security pass.** The model that writes the report
+  states, in one `RHYOLITE_SECURITY_PASS_STATUS_V1` block outside the
+  report, whether its own coverage, vulnerability discovery, exploitability
+  assessment, and scan finding verification were complete. If the block is
+  missing or invalid, Rhyolite asks the same session once for only that
+  block; a pass that stays unconfirmed counts as incomplete. A pass that
+  found nothing is complete. `limited` coverage, where the report names every
+  file that the snapshot or the read-only tools did not let the model
+  inspect, is accepted and shown; anything that the model declined or skipped
+  is not.
+- **Enough finished scans**, with two to six scans: at least
+  `--min-successful-scans` of them, less any scan that its model provider
+  declined before it produced a report. A scan finishes when it runs every
+  approved iteration, or stops early because its lane review or briefing
+  found the work exhausted and its latest iteration added no finding. A scan
+  that a failed or declined iteration, lane review, or briefing stopped did
+  not finish.
+- **A valid consolidation ledger**, with two to six scans. A review without
+  one fails at its own stage, `security consolidation`, as described above.
+
+Neither a valid ledger nor enough completed first iterations makes up for a
+gap elsewhere. When the pass or the scans fall short, the repository ends as
+`ReviewFailed` at stage `security completion`, the run ends as `Failed`, or
+as `Partial` when another repository completed, and the runner exits with
+status 1. The work is not lost: the worker's report is kept as noncanonical
+evidence in `review-security-incomplete.txt`, every scan artifact stays in
+place, and `SecurityCompletion` in `state.json`, `manifest.json`, the run
+state, both handoffs, and the HTML index gives the same reasons.
+`failure-analysis.md` recommends what to change and, for a review of a whole
+public repository with completed scans, the `--reuse-scans` folder; local
+sources and proposed changes cannot reuse scans.
+
 ### Iterative scans
 
 With two to six scans, `--scan-iterations 2` through `8` turns each scan
@@ -1021,10 +1069,11 @@ into a lane that keeps looking for what its earlier iterations missed:
 - A lane stops early when its review finds it exhausted and its latest
   iteration added no finding. A failed or invalid lane review stops that
   lane's iterations, a failed later iteration ends the lane, and in both
-  cases the lane's completed iterations remain evidence. A lane counts
-  toward the required scans when its first iteration completed, and with
-  iterations the default minimum is half of the scans, rounded up, so up to
-  half of the lanes may fail while the review consolidates the others.
+  cases the lane's completed iterations remain evidence. Consolidation
+  starts when enough lanes completed their first iteration, but only lanes
+  that [finished](#when-a-review-counts-as-complete) count toward a
+  completed review. With iterations the default minimum is half of the
+  scans, rounded up, so up to half of the lanes may fail.
 - Each lane holds one of the concurrent scan slots for all its iterations,
   so `--scan-concurrency` still bounds the sessions that run at once. A run
   plans `scans x iterations` scan iterations and `scans x (iterations - 1)`
@@ -1069,7 +1118,8 @@ instead, in rounds:
   `per-lane`, keeps them independent.
 - Every lane stops early when a briefing finds the scans exhausted and the
   round added no finding. A failed or invalid briefing stops every lane's
-  iterations, and their completed iterations remain evidence.
+  iterations, so no lane finishes and the review cannot end as `Completed`;
+  the completed iterations are still consolidated as evidence.
 - A run plans `iterations - 1` briefings instead of the lane reviews, and
   the plan's `MaxBriefingSessions` is twice that count. A round waits for
   every lane, so a slow lane delays the next round.
@@ -1244,7 +1294,8 @@ family. Every choice can also be given on the command line:
                                        Lane reviews (default) or one
                                        shared briefing per round.
 --consolidation-model MODEL[:EFFORT]|default
---min-successful-scans N|default       Scans that must succeed (default:
+--min-successful-scans N|default       Scans that must succeed, and finish
+                                       for a completed review (default:
                                        half, rounded up, with three or
                                        more scans or with iterations,
                                        otherwise every scan).
@@ -1587,9 +1638,13 @@ Each repository output directory creates:
 - `request.txt`: exact rendered request.
 - `errors.txt`: sanitized standard error output.
 - `state.json`: source kind, public remote URL, requested and resolved
-  commits, status, scope, `ChangeReview`, `LocalResearchDisclosure`,
-  `ResearchTransport`, `ReportRepair`, research status/paths, and saved
-  session IDs.
+  commits, status, `SecurityCompletion`, scope, `ChangeReview`,
+  `LocalResearchDisclosure`, `ResearchTransport`, `ReportRepair`, research
+  status/paths, and saved session IDs.
+- `review-security-incomplete.txt`, only when the
+  [completion gate](#when-a-review-counts-as-complete) rejected the review:
+  the worker's report, kept as noncanonical evidence. The sibling review
+  formats then hold only the failure summary.
 - `handoff.md`: safe continuation guidance, research/private-evidence
   warning, and artifact inventory.
 - `agent-state/`: isolated Copilot home and persisted session state.
@@ -1613,7 +1668,8 @@ Each repository output directory creates:
   - `security-scans.json`: every scan's model, effort, status, attempts,
     finding count, failure class, same-session report request result
     (`ReportRequest`), context compactions, and reuse source (`Reused`),
-    plus the consolidation ledger status.
+    how each scan ended and how many finished (`ScanCompletion`), and the
+    consolidation ledger status.
   - `scan-a/` through `scan-f/`, one per scan: the scan report, sanitized
     timeline, transcript, errors, `scan-state.json`, agent state, any
     same-session report request with its reply, and any relaunched attempt
@@ -1656,7 +1712,8 @@ The additive `ReportRepair` object is consistent across repository state,
 manifest entries, run-state repositories, handoffs, and the HTML index. The
 fixed `ReportRepairPolicy`, including `DeterministicNormalizations`, and the
 `MechanicalWorker` model that runs the confidence edit are disclosed by the
-effective plan and included in its approval hash.
+effective plan and included in its approval hash. The additive
+`SecurityCompletion` object is consistent across the same artifacts.
 
 The approval-bound `WorkerRecoveryPolicy` adds bounded same-session recovery
 for the Copilot, Claude Code, and Codex harnesses. When a report is missing, cut off
@@ -1765,7 +1822,10 @@ path. Run, state, and report paths are relative to that root so the summary
 and output tree can be moved, archived, or published together. JSON also
 records the summary ID, UTC generation time, local current date, hostname,
 single-versus-multi run metadata, report paths, model detail, dates, counts,
-and any Rhyolite versions explicitly recorded by artifacts. The utility's
+and any Rhyolite versions explicitly recorded by artifacts. Its
+`security_completion` field is null for a review from before the
+[completion gate](#when-a-review-counts-as-complete), whose `Completed`
+status therefore says nothing about unfinished security work. The utility's
 own Rhyolite version is always recorded; older review artifacts do not contain
 a release version, so their review version is reported as unknown rather than
 guessed.

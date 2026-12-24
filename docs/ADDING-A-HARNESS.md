@@ -226,7 +226,9 @@ worker_continuation
 `worker_continuation` is `yes` only after a live probe proves that the CLI
 resumes an existing non-interactive worker session, with its context, under
 the identical approved settings. The runner continues a review worker only
-when it is `yes`.
+when it is `yes`. Without it, a review whose final reply lacks a valid
+security pass status or consolidation ledger fails, because the runner cannot
+ask the same session for it.
 
 Capabilities describe proven adapter behavior; they do not relax runner
 policy. `unverified` is not `yes`. A production adapter must report

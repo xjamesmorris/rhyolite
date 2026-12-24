@@ -459,11 +459,37 @@ for required in (
     "Controlled values:",
     "Prohibited content:",
     "Terminal rules:",
+    "Security pass status:",
     "restart this self-check",
     "independent extraction and strict validation",
 ):
     if required not in main_block:
         raise SystemExit(f"main-report self-check lost required coverage: {required}")
+
+status_blocks = {
+    name: extract_block(
+        name,
+        "RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1",
+        "END_RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1",
+    )
+    for name in (
+        "review skill",
+        "review prompt",
+        "Copilot worker",
+        "Claude worker",
+    )
+}
+if len(set(status_blocks.values())) != 1:
+    raise SystemExit("Copilot and Claude security pass status contracts diverged")
+status_block = next(iter(status_blocks.values()))
+for required in (
+    "RHYOLITE_SECURITY_PASS_STATUS_V1",
+    "A pass that found nothing is still complete",
+    "An activity that you declined, skipped, or decided that you cannot perform is `incomplete`",
+    "Never write `complete` only to satisfy this format.",
+):
+    if required not in " ".join(status_block.split()):
+        raise SystemExit(f"security pass status contract lost: {required}")
 
 security_start = (
     "SECURITY PASS RETURN SELF-CHECK (RHYOLITE_AGENT_SELF_CHECK_V2)"

@@ -4341,6 +4341,59 @@ def _():
                 [])
 
 
+# The completion gate rejected a report that every earlier check accepted.
+# This comes before the text signatures below, because errors.txt then also
+# holds the scan-phase failures that led to it.
+@rule("security-incomplete")
+def _():
+    if stage != "security completion":
+        return None
+    codes = {reason.get("Code") for reason in completion_reasons}
+    actions = []
+    maintainer = []
+    if "briefing-not-completed" in codes:
+        actions.append(
+            "A shared briefing stopped every scan. Rerun, or approve a new plan with another consolidation model, "
+            "or with per-lane iterations, where one failed lane review stops only its own scan.")
+    elif "scans-not-finished" in codes:
+        actions.append(
+            "Resolve why the named scans stopped, then rerun; for a scan or lane review that keeps failing, "
+            "choose another scan or consolidation model in a new approved plan.")
+    if codes & {"briefing-not-completed", "scans-not-finished"}:
+        if (isinstance(security_scans.get("LaneFailureAnalysis"), dict)
+                and security_scans["LaneFailureAnalysis"].get("Document")):
+            actions.append("Read security-scans/lane-failure-analysis.md for each failed session's records, next steps, "
+                           "and an advisory root-cause analysis.")
+        # The minimum is at least one, so lowering it cannot help when no scan
+        # finished, as after a failed shared briefing.
+        scan_completion = security_scans.get("ScanCompletion")
+        if isinstance(scan_completion, dict) and scan_completion.get("FinishedScans"):
+            actions.append(
+                f"Lower --min-successful-scans (now {security_scans.get('MinimumSuccessfulScans', '?')}) "
+                "only if fewer finished scans are acceptable.")
+        maintainer.append("Inspect the failed session's errors.txt, analysis-timeline.txt, and state file under security-scans/.")
+    if "dedicated-pass-incomplete" in codes:
+        actions.append(
+            "Read the worker's own explanation under Evidence for the missing work. Rerun, or choose another report-writing model "
+            "(the consolidation model, or the review model with one scan) in a new approved plan.")
+    if "dedicated-pass-unconfirmed" in codes:
+        actions.append("Rerun; without a valid status Rhyolite cannot tell whether the dedicated security pass was completed.")
+        maintainer.append("Compare the worker's final reply with RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1 in review-prompt.txt "
+                          "and add a regression for the observed reply.")
+    if "scan-record-unavailable" in codes:
+        actions.append("Check free disk space and permissions of the output folder, then rerun.")
+    actions.append(
+        "Treat review-security-incomplete.txt as evidence only, never as a completed review; its confirmed findings can still be real.")
+    cause = "; ".join(str(reason.get("Detail")) for reason in completion_reasons) or "no reason was recorded"
+    cause = ("The worker's report passed the report contract, but Rhyolite accepts a review only when its mandatory "
+             f"security work is complete: {cause}.")
+    if dedicated_pass.get("Status") == "Unconfirmed":
+        cause += (f" Status diagnostic: {dedicated_pass.get('Diagnostic') or 'none recorded'}"
+                  f" Same-session status request: {dedicated_pass.get('Request', 'NotReached')}.")
+    return ("Mandatory security work is incomplete or unconfirmed, so the review is not completed.",
+            cause, actions, maintainer)
+
+
 @rule("timeout")
 def _():
     if status == "TimedOut" or has(r"Session exceeded [0-9]+ minutes"):
@@ -4393,6 +4446,9 @@ def _():
 
 
 security_scans = read_json(directory / "security-scans" / "security-scans.json")
+completion = state.get("SecurityCompletion") if isinstance(state.get("SecurityCompletion"), dict) else {}
+completion_reasons = [reason for reason in completion.get("Reasons") or [] if isinstance(reason, dict)]
+dedicated_pass = completion.get("DedicatedPass") if isinstance(completion.get("DedicatedPass"), dict) else {}
 provider_refusals = state.get("ProviderRefusals") if isinstance(state.get("ProviderRefusals"), dict) else {}
 refusal_events = [event for event in provider_refusals.get("Events") or [] if isinstance(event, dict)]
 # A harness error such as "Request exceeds the model's prompt budget after
@@ -4535,6 +4591,17 @@ def _():
              if isinstance(security_scans.get("LaneFailureAnalysis"), dict)
              and security_scans["LaneFailureAnalysis"].get("Document") else [])
             + ["Inspect security-scans/scan-*/errors.txt, analysis-timeline.txt, and scan-state.json for the failed scans."])
+
+
+@rule("security-scan-evidence")
+def _():
+    if stage != "security scan evidence":
+        return None
+    return ("The validated security scan reports could not be handed to the consolidation review.",
+            "Rhyolite could not copy every staged scan report into the read-only evidence folder, "
+            "so consolidation did not start.",
+            ["Check free disk space and the permissions of the output and workspace folders, then rerun."],
+            [])
 
 
 @rule("security-consolidation")
@@ -4699,7 +4766,11 @@ if (completed_scans and status != "Completed" and source_kind != "LocalPath"
         f"approve a new plan with --reuse-scans {directory.parent}; Rhyolite reuses a report only for the "
         "same repository, commit, harness, context tier, scan model, and reasoning effort, and runs every "
         "other scan and the consolidation again."]
-evidence = [line for line in errors if line.strip()][:MAX_EVIDENCE]
+evidence = [line for line in errors if line.strip()]
+if name == "security-incomplete" and dedicated_pass.get("Basis"):
+    # Model text, so it is shown only here, as indented code.
+    evidence.insert(0, f"Worker's security pass explanation: {dedicated_pass['Basis']}")
+evidence = evidence[:MAX_EVIDENCE]
 if limit_line and limit_line not in evidence:
     evidence.append(limit_line)
 artifacts = sorted(
@@ -4708,7 +4779,7 @@ artifacts = sorted(
         [directory / "errors.txt", directory / "analysis-timeline.txt", directory / "state.json"]
         + [recovery_directory / "state.json", recovery_directory / "delivery" / "delivery.json",
            directory / "report-repair" / "state.json", directory / "research" / "research-errors.txt",
-           directory / "security-scans" / "security-scans.json"]
+           directory / "review-security-incomplete.txt", directory / "security-scans" / "security-scans.json"]
     )
     if path.is_file()
 )
@@ -4730,6 +4801,7 @@ record = {
     "OutputTokenLimit": limit_value,
     "FallbackModels": fallback_models,
     "ProviderRefusals": len(refusal_events),
+    "SecurityCompletion": str(completion.get("Status", "Unknown")),
     "PromptBudget": approved_budget,
     "PeakPromptTokens": recorded_peak,
     "ReasoningEffortFallback": effort_fallback,
@@ -4760,6 +4832,9 @@ lines = [
     f"- Failure class: {name}",
     f"- Harness, model, effort: {record['Harness']}, {record['Model']}, {record['ReasoningEffort']}",
     f"- Scope: {record['Scope']}",
+    f"- Security completion: {record['SecurityCompletion']}"
+    + (": " + "; ".join(str(reason.get("Detail")) for reason in completion_reasons)
+       if completion_reasons else ""),
 ]
 if effort_fallback is not None:
     lines.append(
@@ -4896,6 +4971,7 @@ write_review_handoff() {
     local repair_summary="${29:-}"
     local refusal_summary="${30:-}"
     local change_review_summary="${31:-Disabled}"
+    local security_completion="${32:-}"
     local continuation
 
     if [[ -n "${session_id}" ]]; then
@@ -4913,6 +4989,13 @@ write_review_handoff() {
         printf 'Selected source path:\n\n    %s\n\n' "${source_path}"
         printf 'Commit:\n\n    %s\n\n' "${commit}"
         printf 'Status:\n\n    %s\n\n' "${status}"
+        if [[ -n "${security_completion}" ]]; then
+            printf 'Security completion:\n\n'
+            while IFS= read -r line || [[ -n "${line}" ]]; do
+                printf '    %s\n' "${line}"
+            done <<< "${security_completion}"
+            printf '\n'
+        fi
         printf 'Harness:\n\n    %s (%s)\n\n' \
             "${harness_display_name}" "${harness}"
         printf 'Model:\n\n    %s\n\n' "${model}"

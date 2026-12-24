@@ -355,5 +355,13 @@ performed.
 ### END NOOP FIXTURE FINAL RESPONSE
 EOF
 
-printf '%s\n' \
-    'NOOP FIXTURE: repository analysis intentionally skipped.'
+cat <<'EOF'
+NOOP FIXTURE: repository analysis intentionally skipped.
+RHYOLITE_SECURITY_PASS_STATUS_V1
+COVERAGE: complete
+VULNERABILITY DISCOVERY: complete
+EXPLOITABILITY ASSESSMENT: complete
+SCAN FINDING VERIFICATION: complete
+BASIS: Fixed fixture value; no repository content was inspected.
+END_RHYOLITE_SECURITY_PASS_STATUS_V1
+EOF

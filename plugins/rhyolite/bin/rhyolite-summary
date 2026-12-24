@@ -1642,6 +1642,7 @@ for run_index, run_entry in enumerate(run_entries, start=1):
             if isinstance(repository_state.get("Source"), dict)
             else {}
         )
+        completion = repository_state.get("SecurityCompletion")
         repository = repository_key(repository_state)
         state_relative = (
             relative_path(state_path) if is_regular_file(state_path) else None
@@ -1654,6 +1655,12 @@ for run_index, run_entry in enumerate(run_entries, start=1):
                 "source_repository": repository or None,
                 "source_kind": compact(source.get("Kind")) or None,
                 "status": compact(repository_state.get("Status")) or "Unknown",
+                # Null for a review from before the security completion gate.
+                "security_completion": (
+                    compact(completion.get("Status")) or None
+                    if isinstance(completion, dict)
+                    else None
+                ),
                 "commit": compact(repository_state.get("Commit")) or None,
                 "requested_commit": compact(
                     repository_state.get("RequestedCommit")

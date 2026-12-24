@@ -289,9 +289,10 @@ path.parent.mkdir(parents=True, exist_ok=True)
 path.write_text(text, encoding="utf-8")
 PY
 
-# Answers one same-session report delivery request the way a resumed Claude
-# Code print-mode session does: it appends the request and the reply to the
-# existing session record and prints only the reply.
+# Answers one same-session report delivery or security pass status request
+# the way a resumed Claude Code print-mode session does: it appends the
+# request and the reply to the existing session record and prints only the
+# reply.
 claude_session_continuer="${fixture_root}/claude-session-continuer.py"
 cat > "${claude_session_continuer}" <<'PY'
 import json
@@ -299,17 +300,9 @@ import pathlib
 import sys
 
 (record_path, request_path, report_path, model, effort, session_id, cwd,
- mode) = sys.argv[1:9]
+ mode, status_path) = sys.argv[1:10]
 request = pathlib.Path(request_path).read_text(encoding="utf-8").splitlines()
 report = pathlib.Path(report_path).read_text(encoding="utf-8").splitlines()
-page_id = next(line.split(": ", 1)[1] for line in request
-               if line.startswith("Request: "))
-start = request.index("Requested sections, in this exact order:") + 1
-sections = []
-for line in request[start:]:
-    if not line.startswith("- "):
-        break
-    sections.append(line[2:])
 headings = {
     "REVIEW CONTEXT", "EXECUTIVE SUMMARY", "FINDINGS",
     "AGENT-TARGETING AND REVIEW MANIPULATION ASSESSMENT",
@@ -322,20 +315,38 @@ headings = {
     "AREAS REVIEWED WITHOUT QUALIFYING FINDINGS", "PRIORITIZED REMEDIATION",
     "OVERALL ASSESSMENT",
 }
-page = [f"Delivering {len(sections)} section(s).",
-        f"RHYOLITE REPORT PAGE {page_id} BEGIN"]
-for section in sections:
-    index = report.index(section)
-    body = []
-    for line in report[index + 1:]:
-        if line in headings or (len(line) >= 80 and set(line) == {"="}):
+
+
+def delivery_page(page_id):
+    start = request.index("Requested sections, in this exact order:") + 1
+    sections = []
+    for line in request[start:]:
+        if not line.startswith("- "):
             break
-        body.append(line)
-    page.append(section)
-    page.append("\n".join(body).rstrip("\n"))
-    page.append("")
-page.append(f"RHYOLITE REPORT PAGE {page_id} END")
-reply = "\n".join(page)
+        sections.append(line[2:])
+    page = [f"Delivering {len(sections)} section(s).",
+            f"RHYOLITE REPORT PAGE {page_id} BEGIN"]
+    for section in sections:
+        index = report.index(section)
+        body = []
+        for line in report[index + 1:]:
+            if line in headings or (len(line) >= 80 and set(line) == {"="}):
+                break
+            body.append(line)
+        page.append(section)
+        page.append("\n".join(body).rstrip("\n"))
+        page.append("")
+    page.append(f"RHYOLITE REPORT PAGE {page_id} END")
+    return "\n".join(page)
+
+
+if request[0] == "RHYOLITE SECURITY PASS STATUS REQUEST":
+    page_id = "status"
+    reply = pathlib.Path(status_path).read_text(encoding="utf-8").rstrip("\n")
+else:
+    page_id = next(line.split(": ", 1)[1] for line in request
+                   if line.startswith("Request: "))
+    reply = delivery_page(page_id)
 base = {
     "sessionId": session_id,
     "cwd": cwd,
@@ -1476,7 +1487,8 @@ if [[ "${phase}" == continuation ]]; then
         "${project}/${session_id}.jsonl" "${capture}/request" \
         "${RHYOLITE_MOCK_CLAUDE_REPORT:?}" "${model}" "${effort}" \
         "${session_id}" "$(pwd)" \
-        "${RHYOLITE_MOCK_CLAUDE_CONTINUATION:-valid}"
+        "${RHYOLITE_MOCK_CLAUDE_CONTINUATION:-valid}" \
+        "${RHYOLITE_MOCK_CLAUDE_PASS_STATUS:?}"
     exit 0
 fi
 # Like Claude Code, a new-session argv cannot reuse an existing session ID.
@@ -1535,6 +1547,12 @@ if [[ "${mode}" != no-transcript ]]; then
         "${RHYOLITE_MOCK_CLAUDE_EMAIL:?}" \
         "${RHYOLITE_MOCK_CLAUDE_UNSAFE:-}"
 fi
+# The security pass status opens the final reply. A reply that Claude Code
+# split at the token limit prints only its last part, without the status.
+case "${mode}" in
+    max-tokens | unsafe | failed) ;;
+    *) cat -- "${RHYOLITE_MOCK_CLAUDE_PASS_STATUS:?}" ;;
+esac
 case "${mode}" in
     incomplete)
         sed -n '1,4p' "${RHYOLITE_MOCK_CLAUDE_REPORT}"
@@ -1583,6 +1601,7 @@ claude_runner_environment=(
     "RHYOLITE_MOCK_CLAUDE_WRITER=${claude_session_writer}"
     "RHYOLITE_MOCK_CLAUDE_CONTINUER=${claude_session_continuer}"
     "RHYOLITE_MOCK_CLAUDE_REPORT=${claude_canonical_report}"
+    "RHYOLITE_MOCK_CLAUDE_PASS_STATUS=${mock_pass_status}"
     "RHYOLITE_MOCK_CLAUDE_EMAIL=${claude_fixture_email}"
     ANTHROPIC_MODEL=hostile-substitute-model
     CLAUDE_CODE_EFFORT_LEVEL=low
@@ -1990,6 +2009,9 @@ cmp -s "${claude_canonical_report}" "${CLAUDE_RUN_REPOSITORY}/review.txt" ||
 assert_contains "${CLAUDE_RUN_REPOSITORY}/session.md" \
     'Separator inserted at each joint: space, line break, none (whitespace already present).' \
     'Claude Code run token-limit join notice'
+assert_contains "${CLAUDE_RUN_REPOSITORY}/state.json" \
+    '"Status": "Complete", "Request": "Recovered"' \
+    'Claude Code status request after a token-limit reply'
 
 claude_assert_failed_run() {
     local label="$1"

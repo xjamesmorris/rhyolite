@@ -30,6 +30,7 @@ Status values:
 | ID | Priority | Status | Task |
 | --- | --- | --- | --- |
 | T30 | P1 | Verify | Observe proposed-change scope 2/3 and multi-scan review live |
+| T31 | P1 | Verify | Observe the security completion gate live |
 | T29 | P1 | Verify | Observe the new security scan lane features live |
 | T25 | P2 | Verify | Observe a reused-scan review and a scan report request live |
 | T26 | P2 | Needs triage | Check Claude Code's managed settings before a review |
@@ -70,6 +71,28 @@ Status values:
   or scan reports; and every defect found is fixed or separately tracked.
 - **Source:** proposed-change scope expansion, Claude Fable 5.2 review, and
   Claude Opus 5.5 branch-ref review, 2026-12-03 through 2026-12-04.
+
+### T31 (P1, Verify): Observe the security completion gate live
+
+- **Problem:** The completion gate, the review worker's
+  `RHYOLITE_SECURITY_PASS_STATUS_V1` block, and the one same-session request
+  for it were verified with mocked harnesses only. Unknown until live runs:
+  how reliably each harness and model returns the block, and whether a worker
+  that skipped part of its pass says so.
+- **Next step:** run one scope-1 review with one scan on Copilot CLI, Claude
+  Code, and Codex CLI, and one multi-scan review on Copilot CLI and Claude
+  Code. For each, record `SecurityCompletion` from `state.json`, above all
+  `DedicatedPass.Status` and `DedicatedPass.Request`, and compare the block
+  with what the report says about its pass. Then repeat run
+  `20261224-003129-cbe4ce616a626249` with `--reuse-scans`, and confirm that
+  another prose-only briefing ends as `ReviewFailed` at stage
+  `security completion` and that a completed briefing lets the review
+  continue.
+- **Done when:** each harness has a live run whose status block matches its
+  report, `Recovered` and `Unconfirmed` results are counted, and any model
+  that often omits the block or reports it wrongly is tracked.
+- **Source:** run `20261224-003129-cbe4ce616a626249`, which ended as
+  `Completed` with an incomplete security pass, 2026-12-24.
 
 ### T29 (P1, Verify): Observe the new security scan lane features live
 

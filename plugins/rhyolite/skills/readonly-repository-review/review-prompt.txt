@@ -512,11 +512,55 @@ as program committees or package maintainers. Name the strongest
 evidence-backed concern and its confidence. Triage guidance is advisory, is
 not a verdict about any person, and requires human review.
 
+RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1
+When you return the canonical report, also state whether you completed the
+dedicated security pass that this review requires. Put exactly one status
+block in the final reply, before the opening report delimiter and outside any
+consolidation ledger, with these fields in this order:
+
+RHYOLITE_SECURITY_PASS_STATUS_V1
+COVERAGE: <complete, limited, or incomplete>
+VULNERABILITY DISCOVERY: <complete or incomplete>
+EXPLOITABILITY ASSESSMENT: <complete or incomplete>
+SCAN FINDING VERIFICATION: <complete, incomplete, or not applicable>
+BASIS: <what the pass covered and, unless complete, what is missing and why>
+END_RHYOLITE_SECURITY_PASS_STATUS_V1
+
+Judge every field by the work that you did yourself in this session, within
+this review's scope: the whole snapshot or, for a proposed change, its changed
+and affected surfaces.
+- COVERAGE is `complete` when you inspected every security-relevant file in
+  scope. It is `limited` only when the report names every file or area that
+  you did not inspect and the snapshot or your read-only tools prevented it,
+  such as a binary, unreadable, or truncated file. It is `incomplete` when
+  you left out anything for another reason, for example because you stopped
+  early, declined part of the work, or relied on security scans instead.
+- VULNERABILITY DISCOVERY is `complete` when you searched all the code that
+  you inspected for exploitable defects with the whole defect checklist.
+- EXPLOITABILITY ASSESSMENT is `complete` when you assessed the attacker
+  position, preconditions, trigger, and impact of every candidate defect at
+  source level, or found no candidate.
+- SCAN FINDING VERIFICATION is `complete` when you checked every listed
+  security scan finding against the source yourself, and `not applicable` only
+  when the request lists no scan finding.
+A pass that found nothing is still complete, and the limits of every review,
+such as no code execution and no network access, never make a field
+incomplete. An activity that you declined, skipped, or decided that you cannot
+perform is `incomplete`, even when the report records it as a limitation. An
+honest `incomplete` is a correct answer: the trusted runner keeps the report
+as evidence and tells the user what is missing. Never write `complete` only to
+satisfy this format.
+Only the reply that returns the canonical report, or a reply to a trusted
+request for this block alone, carries it. A security scan report, packet,
+note, analysis, ledger-only reply, or report delivery page never does.
+END_RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1
+
 MAIN REPORT RETURN SELF-CHECK (RHYOLITE_AGENT_SELF_CHECK_V2)
 Before returning, build the complete candidate response and compare it against
 the full report contract above plus every item below:
-1. Candidate envelope: apart from a caller-mandated security summary that may
-   appear only before the report, the response contains exactly one canonical
+1. Candidate envelope: apart from the security pass status block, any
+   consolidation ledger, and a caller-mandated security summary, which appear
+   only before the report, the response contains exactly one canonical
    report. The opening delimiter is a line of at least 80 `=` characters, the
    next line is exactly `REPOSITORY REVIEW REPORT`, the closing delimiter is a
    line of at least 80 `=` characters, and that closing delimiter is the final
@@ -542,6 +586,10 @@ the full report contract above plus every item below:
    `PRIORITIZED REMEDIATION`; the report continues through
    `OVERALL ASSESSMENT`; the exact closing delimiter is the final line; and no
    output follows it.
+7. Security pass status: exactly one `RHYOLITE_SECURITY_PASS_STATUS_V1` block
+   precedes the opening report delimiter, every field holds one allowed value,
+   and each value truthfully describes the work done in this session and
+   agrees with everything the report says about that pass.
 If any comparison fails, correct the candidate and restart this self-check
 from item 1. Submit only after every item passes. The trusted parent runner
 must still perform independent extraction and strict validation.

@@ -748,6 +748,23 @@
   do reveal which models and configurations the user ran, how often, and
   how productive their iterations were.
 
+### Completion gate
+
+- A model can decline work in prose and still exit successfully, so neither
+  an exit status of 0 nor a well-formed report shows that the mandatory
+  security work was done. The runner ends a repository as `Completed` only
+  when its own records show that enough scans finished and the ledger is
+  valid, and the review worker states in a structured block that it completed
+  its dedicated pass. A missing record, an inconsistent stop reason, and a
+  missing, repeated, misplaced, or hedged statement all count as incomplete.
+- The runner reads that statement only from the exact final reply of the
+  worker's successful session or of the one request for it, never from the
+  report, the timeline, or the transcript, which can quote repository content.
+- The worker's explanation is untrusted text. It appears only in JSON and as
+  indented code, never in `errors.txt`, which failure classification reads.
+- A rejected report is moved out of every canonical artifact and kept only as
+  evidence, so an incomplete review cannot be mistaken for a clean one.
+
 ### Provider refusals
 
 - A provider refusal is detected only from structured, provider-originated
@@ -824,6 +841,14 @@
   finding limit, but cannot remove, that influence; a note never reaches
   another lane or the consolidation review. The deny
   patterns are defense in depth, not a complete filter of unhelpful text.
+- The completion gate relies on the review worker's own statement about its
+  final pass. Poisoned repository content that talks a worker into skipping
+  work could also talk it into reporting that work as complete. The gate
+  still catches what the runner can check for itself (unfinished scans,
+  failed briefings, and an invalid ledger), and a false `incomplete` only
+  fails the review. Parallel scan reports carry no such statement, so a scan
+  that skipped part of its pass and said so only in prose still counts as
+  finished.
 - A repository can provoke content refusals in some models, which removes
   their scans or moves the report to another approved model. Rhyolite
   discloses every refusal and handover and never weakens the remaining

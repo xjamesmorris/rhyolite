@@ -561,7 +561,12 @@ handle that specific command result rather than using a broad catch:
    to every other approved model it had not declined and never retries a
    refusing model, so suggest approving a plan with security scan models
    from other vendors or families, which also become report-writer and
-   research candidates; timeouts may use a
+   research candidates; a `security completion` stage means the
+   report passed its contract but mandatory security work is incomplete or
+   unconfirmed, so name every reason in the failed repository's
+   `SecurityCompletion`, follow the actions in `failure-analysis.md`, and
+   never present `review-security-incomplete.txt` as a completed review;
+   timeouts may use a
    larger runner timeout or narrower scope; incomplete reports require
    a rerun; research-capability failures require restoring the exact bundled
    broker/tool contract; research failures require the dedicated phase to
@@ -574,7 +579,7 @@ field and using `UNAVAILABLE` when necessary:
 ```text
 RHYOLITE ERROR
 Summary: <plain-language cause supported by returned evidence>
-Stage: <setup validation, plan, preflight, clone, commit, snapshot, research capability, research worker, research validation, research cleanup, worker, model availability, model service, approved model enforcement, provider refusal, report validation, worker recovery, cleanup, or finalization>
+Stage: <setup validation, plan, preflight, clone, commit, snapshot, research capability, research worker, research validation, research cleanup, worker, model availability, model service, approved model enforcement, provider refusal, security scans, security scan evidence, report validation, worker recovery, security consolidation, security completion, cleanup, or finalization>
 Source: <repository URL or NOT APPLICABLE>
 Details: <safe returned status, exit code, and underlying detail>
 Consequence: <what did not run or complete>
@@ -794,7 +799,8 @@ start the review yet. Instead:
    `per-lane`, show that each later iteration is a fresh session that sees
    only its own scan's earlier validated reports and the packet of a lane
    review on `Iterations.LaneReview.Model` at its reasoning effort, that a
-   failed lane review stops that scan's iterations while its completed
+   failed or declined lane review stops that scan's iterations, so the scan
+   does not count as finished although its completed
    iterations stay evidence, that a scan stops early when its lane review
    finds it exhausted and its latest iteration added no finding, and
    `MaxScanSessions` and `MaxLaneReviewSessions`. When `Iterations.Mode`
@@ -803,8 +809,9 @@ start the review yet. Instead:
    effort reviews every scan's validated reports and writes one packet
    that every scan's next iteration receives identically, with only its
    own earlier reports, so the scans are less independent after their
-   first iteration, that a failed briefing stops every scan's iterations
-   while their completed iterations stay evidence, that every scan stops
+   first iteration, that a failed or declined briefing stops every scan's
+   iterations, so the review cannot complete although their completed
+   iterations stay evidence, that every scan stops
    early when a briefing finds the scans exhausted and the round added no
    finding, and `MaxScanSessions` and `MaxBriefingSessions`.
    When `Iterations.Coaching.Enabled` is `true`, state that before a scan's
@@ -826,7 +833,13 @@ start the review yet. Instead:
    its `TimeoutSeconds`, analyses the runner's sanitized failure records,
    that Rhyolite writes `security-scans/lane-failure-analysis.md` with
    record-based next steps either way, and that the analysis never changes
-   the outcome. For
+   the outcome. From `SecurityScans.Completion`, state that the review ends
+   as `Completed` only when the worker that writes the report completes its
+   own dedicated security pass and, with several scans, its ledger is valid
+   and at least the minimum scans finish, by running every iteration or
+   stopping early as exhausted; that a missing pass status is requested once
+   in the same session; and that otherwise the review fails and keeps its
+   report only as noncanonical evidence. For
    `RefusalPolicy`, state that a provider refusal is reported, that the
    refusing model is never retried for the repository, that no model
    outside the plan ever answers, that a declined scan is skipped and

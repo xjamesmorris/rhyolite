@@ -286,8 +286,11 @@ with `harness_worker_argv`, `harness_prepare_worker_home`,
 `harness_verify_isolation`, `harness_persist_agent_state`, and
 `harness_sanitize_runtime_home`, on that scan's approved model and effort in
 its own runtime home, and with `harness_render_request` for the scan
-request. The ledger request after consolidation is an ordinary counted
-review-worker continuation.
+request. The ledger request after consolidation and the request for a
+missing security pass status are ordinary counted review-worker
+continuations. The completion gate adds no adapter function either: the
+runner reads the status from the exact final reply that
+`harness_normalize_worker_output` returns.
 Array-producing functions receive the destination array name first.
 
 ## Capabilities

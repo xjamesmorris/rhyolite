@@ -35,7 +35,10 @@ that pass. Then consolidate:
    evidence supports and explain the adjudication in that finding.
 4. When one scan reports a finding in an area that another scan declared
    clean, treat the clearance as unverified and decide from the snapshot.
-5. Reject a scan finding only with a stated, evidence-based reason.
+5. Reject a scan finding only with a stated, evidence-based reason. A finding
+   that you could not verify is not refuted: its ledger reason must say that
+   you did not verify it, and SCAN FINDING VERIFICATION in the security pass
+   status must then be `incomplete`.
 6. In each consolidated security finding in FINDINGS, add a
    `Scan corroboration:` line naming the scan finding IDs it covers, or
    `consolidation pass only` for a finding that no scan reported.
@@ -57,7 +60,9 @@ Use `confirmed` when the report keeps the finding as the scan stated it,
 `merged` when the report combines it with another finding, `refined` when the
 report keeps it with a corrected severity, location, or impact, and `rejected`
 when verification does not support it. Every line must have a non-empty third
-field. Never place the ledger between the report delimiters.
+field. Never place the ledger between the report delimiters. The security pass
+status block that the request above requires also comes before the opening
+report delimiter, outside the ledger.
 
 Scan finding IDs to classify:
 {{SECURITY_SCAN_FINDING_IDS}}

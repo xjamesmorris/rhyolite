@@ -2935,6 +2935,10 @@ def assistant(text):
         "content": [{"type": "output_text", "text": text}]}}
 
 
+pass_status = pathlib.Path(__file__).with_name("pass-status.txt").read_text(
+    encoding="utf-8").rstrip("\n")
+
+
 def emit(events):
     for event in ({"type": "thread.started", "thread_id": thread}, {"type": "turn.started"},
                   *events):
@@ -2944,15 +2948,19 @@ def emit(events):
 if resumed:
     # Codex appends the resumed turn to the same rollout after restarting the
     # required MCP servers (the snapshot read above), and answers the
-    # runner's report delivery page from the fixture report.
+    # runner's report delivery page from the fixture report, or its request
+    # for only the security pass status.
     rollouts = sorted((home / "sessions").glob(f"**/rollout-*-{thread}.jsonl"))
     if phase != "review" or args[-2] != thread or len(rollouts) != 1:
         fail("only the review session may be resumed, by its own native thread")
     request = prompt.splitlines()
     report = pathlib.Path(report_path).read_text(encoding="utf-8").splitlines()
-    page_id = next(line.split(": ", 1)[1] for line in request if line.startswith("Request: "))
+    status_only = request[0] == "RHYOLITE SECURITY PASS STATUS REQUEST"
+    page_id = "status" if status_only else next(
+        line.split(": ", 1)[1] for line in request if line.startswith("Request: "))
     sections = []
-    for line in request[request.index("Requested sections, in this exact order:") + 1:]:
+    for line in [] if status_only else request[
+            request.index("Requested sections, in this exact order:") + 1:]:
         if not line.startswith("- "):
             break
         sections.append(line[2:])
@@ -2972,7 +2980,7 @@ if resumed:
             body.append(line)
         page.extend([section, "\n".join(body).rstrip("\n"), ""])
     page.append(f"RHYOLITE REPORT PAGE {page_id} END")
-    reply = "\n".join(page)
+    reply = pass_status if status_only else "\n".join(page)
     with rollouts[0].open("a", encoding="utf-8") as stream:
         for record in (*turn_records, assistant(reply)):
             stream.write(json.dumps(record) + "\n")
@@ -3001,7 +3009,8 @@ rerouted = phase == "review" and pathlib.Path(__file__).with_name("reroute-mode"
 # Codex plan can name.
 refused = (phase == "review" and not resumed
            and pathlib.Path(__file__).with_name("refusal-mode").exists())
-reply = pathlib.Path(report_path).read_text(encoding="utf-8").rstrip("\n") if phase == "review" else ""
+reply = pass_status + "\n" + pathlib.Path(report_path).read_text(
+    encoding="utf-8").rstrip("\n") if phase == "review" else ""
 if phase == "review" and pathlib.Path(__file__).with_name("repair-mode").exists():
     # The compound value of a real incident: no deterministic normalization
     # applies, so the runner must hand it to the isolated confidence edit.
@@ -3072,6 +3081,7 @@ emit(events)
 }), encoding="utf-8")
 raise SystemExit(124 if stopped else 0 if phase == "review" and not transient and not refused else 1)
 CODEX_E2E_WORKER
+cp -- "${mock_pass_status}" "${codex_e2e_bin}/pass-status.txt"
 {
     printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail'
     printf 'codex_e2e_bin=%q\n' "${codex_e2e_bin}"
@@ -3357,8 +3367,9 @@ const pages = read(path.join(captureRoot, "review-continuations.json"));
 if (state.Status !== "Completed" || plan.WorkerRecoveryPolicy?.Available !== true ||
     recovery?.Status !== "Recovered" || recovery.Trigger !== "interrupted" ||
     recovery.Available !== true || recovery.TransientRetries !== 1 ||
-    recovery.Continuations < 1 || recovery.Continuations !== pages.length ||
-    recovery.PagesAccepted !== pages.length) {
+    recovery.Continuations < 2 || recovery.Continuations !== pages.length ||
+    pages.at(-1).Page !== "status" || recovery.PagesAccepted !== pages.length - 1 ||
+    state.SecurityCompletion?.DedicatedPass.Request !== "Recovered") {
   throw new Error(`Codex transient failure was not recovered in the same session: ${JSON.stringify(recovery)}`);
 }
 if (pages.some((page) => page.SnapshotTools.length !== 4)) {

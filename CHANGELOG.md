@@ -53,7 +53,8 @@
   now reuses later iterations only when the earlier run's lane coaching
   matches the plan's.
 - Coaching learnings: every iterative run with a validated consolidation
-  ledger writes `security-scans/coaching-outcomes.json`, which judges each
+  ledger and a complete final security pass writes
+  `security-scans/coaching-outcomes.json`, which judges each
   lane boundary's next iteration by the ledger. When the plan remembers
   preferences, Rhyolite adds those outcomes, as counts per harness, coached
   model, effort, context tier, and iteration mode, split by coaching
@@ -96,7 +97,8 @@
   identically, with only its own earlier reports. Lanes are therefore less
   independent after their first round; the default `per-lane` mode keeps
   each lane's own lane review. A failed briefing stops every lane's
-  iterations while their completed iterations remain evidence, and every
+  iterations while their completed iterations remain evidence, so the review
+  cannot end as `Completed`, and every
   lane stops early when a briefing finds the scans exhausted and the round
   added no finding. The effective plan shows `Iterations.Mode`, the
   `Briefing` model, and `MaxBriefingSessions`; `security-scans.json` adds
@@ -198,6 +200,34 @@
 
 ### Fixed
 
+- A review no longer ends as `Completed` when its mandatory security work is
+  known to be incomplete. In run `20261224-003129-cbe4ce616a626249` the first
+  cross-lane briefing declined in prose with exit status 0, all six scans
+  stopped after one of eight iterations, and the report itself said that its
+  security pass was incomplete; the review still ended as `Completed`,
+  because the first iterations met the scan minimum and the consolidation
+  ledger was valid. Per-lane iterations had the same defect: in run
+  `20261216-105613-4f434c912bc0e291` every lane stopped early after a lane
+  review that returned no packet. A new completion gate, shown in the
+  effective plan as
+  `Completion needs:` and approval-bound as `SecurityScans.Completion`, now
+  also requires that enough scans finished, by running every iteration or
+  stopping early as exhausted, and that the model writing the report states
+  in a structured `RHYOLITE_SECURITY_PASS_STATUS_V1` block that it completed
+  its own dedicated security pass. This applies to every review, including
+  one with a single integrated security pass. A missing or invalid block is
+  requested once in the same session, and a pass that found nothing is
+  complete. When a requirement is not met, the repository ends as
+  `ReviewFailed` at the new stage `security completion` with exit status 1.
+  Its report is kept only as noncanonical evidence in
+  `review-security-incomplete.txt`, all scan work is preserved, with
+  completed scans reusable through `--reuse-scans` where that option is
+  available, and `SecurityCompletion` in the state, manifest,
+  handoffs, and HTML index, and `failure-analysis.md`, name every reason.
+  Reviews that earlier releases recorded as `Completed` are not re-evaluated;
+  `rhyolite-summary` JSON shows their new `security_completion` field as
+  null. See
+  [When a review counts as complete](README.md#when-a-review-counts-as-complete).
 - Same-session recovery works again with Copilot CLI 1.0.118-2. That
   release refuses `--agent` together with `--model` when Rhyolite resumes an
   existing worker session ("No such agent: rhyolite:repo-review-worker"), so

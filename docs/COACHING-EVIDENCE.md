@@ -57,7 +57,8 @@ and caveats.
   counts, and approved model IDs.
 - Runs with `--cheerleader-model none` still record the signals, so
   triggered-but-uncoached boundaries form the comparison group.
-- After a validated consolidation ledger, `security-scans/coaching-outcomes.json`
+- After a validated consolidation ledger and a complete final security pass,
+  `security-scans/coaching-outcomes.json`
   adds what each boundary's next iteration produced, judged by the ledger.
 - When the approved plan remembers preferences, the runner adds those
   outcomes, as counts only, to the user-only store

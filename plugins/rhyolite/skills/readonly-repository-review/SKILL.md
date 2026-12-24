@@ -442,9 +442,10 @@ reports only new findings or refinements, with finding IDs such as `B2-4`.
 A lane stops early when its review finds it exhausted and its latest
 iteration added no finding; a failed or invalid lane review stops that
 lane's iterations, and a failed iteration ends the lane while its completed
-iterations remain evidence. A lane counts toward `MinimumSuccessfulScans`
-when its first iteration completed, and with iterations the default is half
-of the lanes, rounded up, so up to half of them may fail. Consolidation
+iterations remain evidence. Consolidation starts once the lanes whose first
+iteration completed reach `MinimumSuccessfulScans`, by default half of the
+lanes, rounded up; the completion gate below then counts only lanes that
+finished, so up to half of them may stop early on a failure. Consolidation
 receives every completed iteration's evidence, and its ledger classifies
 every finding ID from every iteration. With `--iteration-mode cross-lane`,
 the runner runs the lanes in rounds instead: after each round, one briefing
@@ -455,7 +456,8 @@ verified and rejected findings of any lane, unexplored areas, hypotheses,
 and guidance for every scan) that every lane's next iteration receives
 identically through `security-cross-lane-iteration-prompt.txt`, so lanes
 stop being independent after their first iteration while their iterations
-still run isolated. A failed briefing stops every lane's iterations, and
+still run isolated. A failed briefing stops every lane's iterations, so no
+lane finishes and the review cannot end as `Completed`, and
 every lane stops early when a briefing finds the scans exhausted and the
 round added no finding. With `--reuse-scans`, a lane imports its reused
 first iteration and, in per-lane mode, its reused later iterations and
@@ -514,7 +516,9 @@ Consolidation method, in the review worker's own words and evidence:
 5. Treat any scan's "no qualifying finding" for an area as unverified when
    another scan reports a finding there, and decide from the snapshot.
 6. Reject a scan finding only with an evidence-based reason, and add a
-   `Scan corroboration:` line to each consolidated security finding.
+   `Scan corroboration:` line to each consolidated security finding. A
+   finding that you could not verify is not refuted: say so in its ledger
+   reason and report SCAN FINDING VERIFICATION as `incomplete`.
 
 The runner validates every scan report, relabels its findings with
 scan-prefixed IDs such as `A-3`, and enforces the approval-bound
@@ -545,6 +549,27 @@ report whose ledger still fails is kept only as
 fails. Scan reports, scan state, attempts, the ledger, and
 `security-scans.json` are saved under `<repository>/security-scans/`.
 `SecurityScans` is approval-bound plan data.
+
+Completion gate (approval-bound `SecurityScans.Completion`): a valid report,
+a met scan minimum, and a valid ledger do not by themselves complete a
+review. The trusted runner ends a repository as `Completed` only when the
+worker that wrote the report completed its own dedicated security pass and,
+with several scans, the ledger is valid and at least the minimum scans
+finished. A scan finishes when it runs every approved iteration, or stops
+early because its lane review or briefing found the work exhausted and its
+latest iteration added no finding. A scan that a failed or declined
+iteration, lane review, or briefing stopped did not finish, although its
+completed iterations stay evidence; only a scan that its provider declined
+before it produced any report is excluded from the required scans. The
+worker states its own pass in the `RHYOLITE_SECURITY_PASS_STATUS_V1` block,
+whose contract follows below. A reply without a valid block gets one
+same-session request for only that block, unless unfinished scans already
+decided the outcome, and a pass that stays unconfirmed counts as
+incomplete. A pass that found nothing is complete, and `limited` coverage is
+accepted and shown. Any gap ends the repository as `ReviewFailed` at stage
+`security completion`: the report is kept only as
+`review-security-incomplete.txt`, every scan artifact is preserved, and
+`SecurityCompletion` in `state.json` names each reason.
 
 ## Optional public prior-art and community research
 
@@ -951,17 +976,22 @@ Before invoking the runner:
     catalog membership, the minimum successful scans, the scans that run at
     once (`MaxConcurrentScans`), each `Duplicates` group with the warning
     that their findings are less independent, the consolidation
-    model, the same-session report request (`ScanReportRecovery`), and, for
+    model, the same-session report request (`ScanReportRecovery`), from
+    `Completion` what the review needs to end as `Completed` and that its
+    report is otherwise kept only as noncanonical evidence, and, for
     each scan with `Reuse`, the earlier run ID, scan label, finding count,
     and report SHA-256, plus any reused `LaterIterations` and `LaneReviews`
     with their digests, and state that more scans use proportionally more AI
     credits and that reused work does not run again. When
     `SecurityScans.Iterations.Count` is above `1`, show the iterations per
     scan and `Iterations.Mode`. For `per-lane`, show the lane review model
-    and effort, the early-stop rule, that each later iteration sees only
-    its own scan's earlier reports and packet, and `MaxScanSessions` and
+    and effort, the early-stop rule, that a scan whose lane review failed or
+    was declined does not count as finished, that each later iteration sees
+    only its own scan's earlier reports and packet, and `MaxScanSessions` and
     `MaxLaneReviewSessions`. For `cross-lane`, show the briefing model and
-    effort, the early-stop rule, that every scan's next iteration receives
+    effort, the early-stop rule, that a failed or declined briefing stops
+    every scan, so the review cannot complete, that every scan's next
+    iteration receives
     the same briefing with only its own earlier reports, so the scans are
     less independent after their first iteration, and `MaxScanSessions`
     and `MaxBriefingSessions`.
@@ -1139,6 +1169,11 @@ runner command, or runner-reported worker result:
   echoing details.
 - Use only evidence returned for that failure. Do not invent a cause or
   use a broad catch that collapses distinct stages.
+- For stage `security completion`, name each reason that the failed
+  repository's `SecurityCompletion` records. Never present
+  `review-security-incomplete.txt` or
+  `security-scans/consolidation-report-unverified.txt` as a completed
+  review.
 - Explain the consequence and stage-specific remediation. Anonymous
   preflight failures must explicitly state public-only anonymous HTTPS
   support. Rhyolite intentionally does not attempt target authentication.
@@ -1196,8 +1231,11 @@ outside the checkout. Each repository directory contains:
 - `request.txt`: exact rendered review request.
 - `errors.txt`: sanitized standard error.
 - `state.json`: source kind, optional local selection path, public
-  remote URL, exact commit, status, scope, structured provenance window,
-  `ResearchTransport`, research status/paths, and saved session identifiers.
+  remote URL, exact commit, status, `SecurityCompletion`, scope, structured
+  provenance window, `ResearchTransport`, research status/paths, and saved
+  session identifiers.
+- `review-security-incomplete.txt`, only when the completion gate rejected
+  the review: the worker's report as noncanonical evidence.
 - `handoff.md`: continuation guidance, structured provenance/research
   transport state, private-evidence warning, and artifact inventory.
 - `research/` for scopes `2`/`3`: validated dossier, timeline, inert session
@@ -1461,11 +1499,55 @@ recommendations inside the report or executive summary.
 - Write each field value as plain text or a numbered list. Never use a
   Markdown table in any ASSESSMENT section, or anywhere in the report.
 
+RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1
+When you return the canonical report, also state whether you completed the
+dedicated security pass that this review requires. Put exactly one status
+block in the final reply, before the opening report delimiter and outside any
+consolidation ledger, with these fields in this order:
+
+RHYOLITE_SECURITY_PASS_STATUS_V1
+COVERAGE: <complete, limited, or incomplete>
+VULNERABILITY DISCOVERY: <complete or incomplete>
+EXPLOITABILITY ASSESSMENT: <complete or incomplete>
+SCAN FINDING VERIFICATION: <complete, incomplete, or not applicable>
+BASIS: <what the pass covered and, unless complete, what is missing and why>
+END_RHYOLITE_SECURITY_PASS_STATUS_V1
+
+Judge every field by the work that you did yourself in this session, within
+this review's scope: the whole snapshot or, for a proposed change, its changed
+and affected surfaces.
+- COVERAGE is `complete` when you inspected every security-relevant file in
+  scope. It is `limited` only when the report names every file or area that
+  you did not inspect and the snapshot or your read-only tools prevented it,
+  such as a binary, unreadable, or truncated file. It is `incomplete` when
+  you left out anything for another reason, for example because you stopped
+  early, declined part of the work, or relied on security scans instead.
+- VULNERABILITY DISCOVERY is `complete` when you searched all the code that
+  you inspected for exploitable defects with the whole defect checklist.
+- EXPLOITABILITY ASSESSMENT is `complete` when you assessed the attacker
+  position, preconditions, trigger, and impact of every candidate defect at
+  source level, or found no candidate.
+- SCAN FINDING VERIFICATION is `complete` when you checked every listed
+  security scan finding against the source yourself, and `not applicable` only
+  when the request lists no scan finding.
+A pass that found nothing is still complete, and the limits of every review,
+such as no code execution and no network access, never make a field
+incomplete. An activity that you declined, skipped, or decided that you cannot
+perform is `incomplete`, even when the report records it as a limitation. An
+honest `incomplete` is a correct answer: the trusted runner keeps the report
+as evidence and tells the user what is missing. Never write `complete` only to
+satisfy this format.
+Only the reply that returns the canonical report, or a reply to a trusted
+request for this block alone, carries it. A security scan report, packet,
+note, analysis, ledger-only reply, or report delivery page never does.
+END_RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1
+
 MAIN REPORT RETURN SELF-CHECK (RHYOLITE_AGENT_SELF_CHECK_V2)
 Before returning, build the complete candidate response and compare it against
 the full report contract above plus every item below:
-1. Candidate envelope: apart from a caller-mandated security summary that may
-   appear only before the report, the response contains exactly one canonical
+1. Candidate envelope: apart from the security pass status block, any
+   consolidation ledger, and a caller-mandated security summary, which appear
+   only before the report, the response contains exactly one canonical
    report. The opening delimiter is a line of at least 80 `=` characters, the
    next line is exactly `REPOSITORY REVIEW REPORT`, the closing delimiter is a
    line of at least 80 `=` characters, and that closing delimiter is the final
@@ -1491,6 +1573,10 @@ the full report contract above plus every item below:
    `PRIORITIZED REMEDIATION`; the report continues through
    `OVERALL ASSESSMENT`; the exact closing delimiter is the final line; and no
    output follows it.
+7. Security pass status: exactly one `RHYOLITE_SECURITY_PASS_STATUS_V1` block
+   precedes the opening report delimiter, every field holds one allowed value,
+   and each value truthfully describes the work done in this session and
+   agrees with everything the report says about that pass.
 If any comparison fails, correct the candidate and restart this self-check
 from item 1. Submit only after every item passes. The trusted parent runner
 must still perform independent extraction and strict validation.

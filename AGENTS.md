@@ -614,8 +614,9 @@ supported and must not drive new work.
   ID of every iteration. A lane stops early when its review reports it
   exhausted and its latest iteration added no finding; a failed lane review
   or later iteration stops the lane, whose completed iterations remain
-  evidence, and `MinimumSuccessfulScans` counts lanes whose first iteration
-  completed, by default half of the lanes, rounded up. With
+  evidence. `MinimumSuccessfulScans`, by default half of the lanes, rounded
+  up, counts lanes whose first iteration completed before consolidation and
+  lanes that finished at the completion gate. With
   `--iteration-mode cross-lane` (`Iterations.Mode`), the lanes run in
   rounds instead: after each round but the last, one briefing on the
   consolidation model receives `RHYOLITE_SECURITY_BRIEFING_V1` from
@@ -625,7 +626,8 @@ supported and must not drive new work.
   finding IDs that some lane reported), which every lane's next iteration
   receives identically through `security-cross-lane-iteration-prompt.txt`
   with only its own earlier reports. A failed briefing stops every lane's
-  iterations, every lane stops early when a briefing reports the scans
+  iterations, so the review cannot complete, every lane stops early when a
+  briefing reports the scans
   exhausted and the round added no finding, the consolidation request's
   scan status says that agreement after a shared briefing is not
   independent corroboration, and briefings live under
@@ -639,6 +641,41 @@ supported and must not drive new work.
   child-first, so no waiting scan, iteration, or briefing starts after a
   stop request. Iterative scans are unavailable on the offline snapshot
   transport.
+- The completion gate is approval-bound as `SecurityScans.Completion`. The
+  runner ends a repository as `Completed` only when the worker that wrote the
+  report completed its own dedicated security pass and, with two to six
+  scans, the ledger is valid and at least the required scans finished. A
+  scan finishes when it runs every approved iteration, or stops early as
+  exhausted with no finding in its latest iteration, and only when every
+  lane review or briefing between its iterations is recorded as completed;
+  `security-scans.json` records it as `ScanCompletion`, derived from the
+  state records rather than the stop reason alone. Only a scan declined
+  before any completed iteration is excluded from the required scans, and a
+  scan whose completed report never became consolidation evidence is
+  unfinished. A stop request that ends running scans records `NotReached`,
+  not a verdict. The worker states its pass in one
+  `RHYOLITE_SECURITY_PASS_STATUS_V1` block before the report. Its contract,
+  between `RHYOLITE_SECURITY_PASS_STATUS_CONTRACT_V1` and its end marker, is
+  byte-for-byte the same in `review-prompt.txt`, the shared skill, and both
+  worker agents. The runner reads the block only from the exact final reply
+  of the successful session, never from the report, a report page, the
+  timeline, or the transcript; asks the same session once for only that
+  block (a counted continuation), unless unfinished scans already decided
+  the outcome; and treats a pass without a valid block as incomplete. Neither
+  this request nor the ledger request continues a session whose last turn did
+  not verifiably complete.
+  `limited` coverage and a pass without findings are complete. Never let a
+  met quorum, a valid ledger, or a valid report hide a known gap, and never
+  infer completeness from report text. A rejected repository is
+  `ReviewFailed` with exit code 1 at stage `security completion` and failure
+  class `security-incomplete`; its report survives only as
+  `review-security-incomplete.txt`, every scan artifact is preserved, and the
+  additive `SecurityCompletion` object gives the same reasons in repository
+  state, manifest, run state, handoffs, and the HTML index. The worker's own
+  words stay in `DedicatedPass.Basis` and indented code, never in
+  `errors.txt`, progress lines, or the index. A refusal of the status request
+  hands the report over like any other report-writer refusal; a pass that the
+  worker itself reports incomplete does not.
 - The failed-lane analysis is approval-bound as
   `SecurityScans.LaneFailureAnalysis` (null with one scan). After the scan
   phase, when a scan, iteration, lane review, or cross-lane briefing
@@ -687,7 +724,8 @@ supported and must not drive new work.
   approved model IDs, and `security-scans.json` adds `Lane.Coaching` and
   `Coaching`. Both iteration prompts carry the standing psychological-safety
   paragraph and ask the lane to say under LIMITATIONS where it got stuck.
-  After a validated consolidation ledger, every iterative run writes
+  After a validated consolidation ledger and a complete dedicated security
+  pass, every iterative run writes
   `security-scans/coaching-outcomes.json`, judging each boundary's next
   iteration by the ledger (productive when at least one of its findings was
   confirmed, merged, or refined; rejections counted separately). When the
@@ -1082,7 +1120,8 @@ supported and must not drive new work.
   The `provider-refusal` class reports declined models and explains that a
   harness prompt-budget error after a refusal names the limit of the
   harness's fallback model, not the approved model's; the `context-limit`
-  class reports a genuine overflow of the approved model's prompt budget.
+  class reports a genuine overflow of the approved model's prompt budget;
+  and the `security-incomplete` class reports a completion gate rejection.
   A scan or report that failed its contract after a context compaction names
   the compaction, and when completed scans exist the analysis recommends a
   new plan with `--reuse-scans` and the run output folder.
