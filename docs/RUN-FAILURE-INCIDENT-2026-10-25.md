@@ -224,5 +224,6 @@ before execution.
   invocation was needed.
 
 This repeats the release verification on the candidate that includes the
-compaction fixes. A live compaction and a live reused-scan review remain
-open; see [TASKS.md](TASKS.md).
+compaction fixes. A live compaction followed on 2026-10-27 and a live
+reused-scan review on 2026-12-24; see
+[RUN-FAILURE-INCIDENT-2026-10-26.md](RUN-FAILURE-INCIDENT-2026-10-26.md).

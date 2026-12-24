@@ -7,7 +7,7 @@ and their priorities. It records work state only:
 still report bugs and request features through the routes in
 [SUPPORT.md](../SUPPORT.md).
 
-**Last updated:** 2026-12-04
+**Last updated:** 2026-12-24
 
 ## Priorities
 
@@ -32,7 +32,6 @@ Status values:
 | T30 | P1 | Verify | Observe proposed-change scope 2/3 and multi-scan review live |
 | T31 | P1 | Verify | Observe the security completion gate live |
 | T29 | P1 | Verify | Observe the new security scan lane features live |
-| T25 | P2 | Verify | Observe a reused-scan review and a scan report request live |
 | T26 | P2 | Needs triage | Check Claude Code's managed settings before a review |
 | T28 | P2 | Open | Keep orchestrators from forging local-review consent |
 | T20 | P3 | Open | Report security-relevant files that the security pass did not open |
@@ -76,18 +75,27 @@ Status values:
 
 - **Problem:** The completion gate, the review worker's
   `RHYOLITE_SECURITY_PASS_STATUS_V1` block, and the one same-session request
-  for it were verified with mocked harnesses only. Unknown until live runs:
-  how reliably each harness and model returns the block, and whether a worker
-  that skipped part of its pass says so.
+  for it were verified with mocked harnesses before the live run below. Still
+  unknown: how reliably each harness and model returns the block, and whether
+  a worker that skipped part of its pass says so.
+- **Progress:** run `20261224-103639-bc164bd9d8980d4c` (Copilot CLI
+  1.0.130-6, scope 1, six scans, eight cross-lane iterations) repeated run
+  `20261224-003129-cbe4ce616a626249` with `--reuse-scans` and another
+  consolidation model. All seven briefings completed, every scan finished
+  its eight iterations, and the review ended as `Completed`. Its first final
+  reply held a valid block that reported every activity complete
+  (`DedicatedPass.Request` `NotNeeded`). Nothing in the report contradicts
+  the block, and the session record shows that the worker opened every file
+  of the snapshot. Live count so far: one review, no `Recovered`, and no
+  `Unconfirmed` result. The gate has not yet rejected a live review.
 - **Next step:** run one scope-1 review with one scan on Copilot CLI, Claude
-  Code, and Codex CLI, and one multi-scan review on Copilot CLI and Claude
-  Code. For each, record `SecurityCompletion` from `state.json`, above all
+  Code, and Codex CLI, and one multi-scan review on Claude Code. For each,
+  record `SecurityCompletion` from `state.json`, above all
   `DedicatedPass.Status` and `DedicatedPass.Request`, and compare the block
-  with what the report says about its pass. Then repeat run
-  `20261224-003129-cbe4ce616a626249` with `--reuse-scans`, and confirm that
-  another prose-only briefing ends as `ReviewFailed` at stage
-  `security completion` and that a completed briefing lets the review
-  continue.
+  with what the report says about its pass. When a live review is first
+  rejected at stage `security completion`, for example after another
+  prose-only briefing, check that its artifacts agree and that its scan work
+  is preserved.
 - **Done when:** each harness has a live run whose status block matches its
   report, `Recovered` and `Unconfirmed` results are counted, and any model
   that often omits the block or reports it wrongly is tracked.
@@ -110,7 +118,18 @@ Status values:
   ran, because no signal fired. The two defects that the run found are
   fixed; see
   [RUN-FAILURE-INCIDENT-2026-11-27.md](RUN-FAILURE-INCIDENT-2026-11-27.md).
-- **Next step:** with Copilot CLI and with Claude Code, approve a review
+  Run `20261224-103639-bc164bd9d8980d4c` (Copilot CLI 1.0.130-6, six scans,
+  eight cross-lane iterations, `--scan-concurrency 3`) verified cross-lane
+  iterations and their briefings, at most three scan or coaching sessions at
+  once, reuse of an iterative run's first iterations, and lane coaching: a
+  signal fired before 32 of the 42 later iterations, and each time a
+  validated coaching note was written. It wrote `coaching-outcomes.json` and
+  did not update the learnings store, because its plan did not remember
+  preferences. The run took 3 hours 58 minutes: a scan iteration took 3 to
+  30 minutes, a briefing under 4, and each round after the first 23 to 36.
+  The largest iteration request grew from 32 KiB in the second iteration to
+  117 KiB in the eighth. Its mechanical model was approved but not needed.
+- **Next step:** with Claude Code, approve a review
   with `--security-scans 3 --scan-iterations 3`, once per iteration mode,
   and confirm each lane's iterations and lane reviews or briefings, any
   coaching note under `security-scans/scan-<x>/coaching-<n>/`,
@@ -118,40 +137,16 @@ Status values:
   `./rhyolite-summary --coaching-learnings --format text`. Force one lane
   failure, for example with an unavailable scan model and
   `--allow-unlisted-model`, and read
-  `security-scans/lane-failure-analysis.md`. Run once with six scans and
-  `--scan-concurrency 2`, once with `--mechanical-model`, and once with
-  `--reuse-scans` and the folder of an iterative run, and once with
-  `--scan-iterations 8` to observe the time and the growth of later
-  iteration requests. Record significant coaching observations in
+  `security-scans/lane-failure-analysis.md`. With Copilot CLI, still observe
+  a plan whose scans share a model and effort, a report repair on
+  `--mechanical-model`, and `--reuse-scans` with the folder of a per-lane
+  run, which also reuses later iterations and lane reviews. Record
+  significant coaching observations in
   [COACHING-EVIDENCE.md](COACHING-EVIDENCE.md).
 - **Done when:** each feature has a recorded live run ID with Copilot CLI
   and Claude Code, or a recorded reason why it cannot be observed, and every
   defect found is tracked.
 - **Source:** the scan lane, iteration, and coaching work of November 2026.
-
-### T25 (P2, Verify): Observe a reused-scan review and a scan report request live
-
-- **Problem:** Run `20261027-000751-3702922ead504995` verified live that a
-  compacted scan keeps its report contract: scan C was compacted and still
-  returned a valid report. `--reuse-scans` is verified with mocked harnesses
-  only. Run `20261127-195157-3e1deb442a4fc79d` made the first live scan
-  report request, for scan C's third iteration, and Copilot CLI 1.0.118-2
-  refused that continuation before any model call with `No such agent`. The
-  Copilot adapter now resumes without `--model`, which a live probe
-  verified, but a completed live report request has not been observed, and
-  a report request cannot be forced on demand.
-- **Next step:** approve a plan with `--reuse-scans` and the folder of a
-  failed or interrupted multi-scan run, and confirm that only the missing
-  scans ran. In later multi-scan reviews, check `ReportRequest` in each
-  `scan-state.json`, including each iteration's
-  `scan-<x>/iteration-<n>/scan-state.json`, and record any value other than
-  `NotNeeded`. With Copilot CLI, also confirm that any same-session
-  continuation, such as a ledger request or paged report delivery, completed.
-- **Done when:** a live reused-scan review completes with the reused
-  reports' digests verified, and a live scan report request completes or
-  the project records that none has occurred since the Copilot fix.
-- **Source:** [RUN-FAILURE-INCIDENT-2026-10-26.md](RUN-FAILURE-INCIDENT-2026-10-26.md)
-  and [RUN-FAILURE-INCIDENT-2026-11-27.md](RUN-FAILURE-INCIDENT-2026-11-27.md).
 
 ### T26 (P2, Needs triage): Check Claude Code's managed settings before a review
 

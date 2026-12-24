@@ -2,8 +2,8 @@
 
 **Date:** 2026-11-27 (local time)
 **Status:** Root cause confirmed live; fix implemented in the Copilot
-adapter. A live same-session scan report request after the fix is still to
-be observed.
+adapter and verified live on 2026-12-24 with a same-session scan report
+request
 **Severity:** Medium (review reliability; one scan iteration's report was
 lost, and every Copilot same-session recovery path was unavailable)
 **Security impact:** None observed. The refused continuation never reached a
@@ -89,7 +89,9 @@ request shows earlier reports with relabelled headings such as
 
 ## Follow-up
 
-- Observe a live same-session scan report request, ledger request, or paged
-  report delivery on Copilot CLI 1.0.118-2 or later after this fix.
+- Done on 2026-12-24: in run `20261224-103639-bc164bd9d8980d4c`, Copilot CLI
+  1.0.130-6 resumed a scan's own session for a report request. The session
+  record shows the resume on the same model with the worker agent selected
+  again, and the runner accepted the reply as a valid scan report.
 - The iteration heading weakness is handled with the scan lane changes that
   follow this incident.

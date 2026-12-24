@@ -2,8 +2,9 @@
 
 **Date:** 2026-10-26 (local time)
 **Status:** Root cause confirmed; fixes implemented for 0.9.0 (Harness
-Contract v10). A compacted scan returned a valid report live on 2026-10-27;
-the scan report request and scan reuse await live verification
+Contract v10) and verified live: a compacted scan returned a valid report
+on 2026-10-27, and a scan report request and a reused-scan review completed
+on 2026-12-24
 **Severity:** Medium (review reliability; two completed scans and a third
 scan's findings were not consolidated)
 **Security impact:** None observed. No output from a model outside the
@@ -176,8 +177,9 @@ run only scan C and the consolidation.
   Code `compact_boundary` counting, and the launcher's
   `--min-successful-scans`, `--commit`, and `--reuse-scans` options.
 
-Live verification of a compacted scan's report request and of a reused-scan
-review remains open; see [TASKS.md](TASKS.md).
+Live verification of a scan report request and of a reused-scan review
+followed on 2026-12-24; see
+[the last follow-up](#follow-up-live-report-request-and-scan-reuse-2026-12-24).
 
 ## Follow-up: libsignal review on the fixed runner (2026-10-26)
 
@@ -219,4 +221,21 @@ with `long_context`. The plan used the new default of two required scans and
 
 This verifies live that a compacted scan keeps its report contract. The
 same-session scan report request was not needed, and no reused-scan review
-has run live; both remain open in [TASKS.md](TASKS.md).
+had run live yet.
+
+## Follow-up: live report request and scan reuse (2026-12-24)
+
+Run `20261224-103639-bc164bd9d8980d4c` (Copilot CLI 1.0.130-6, six scans,
+eight cross-lane iterations, a different public repository) reused the first
+iterations of run `20261224-003129-cbe4ce616a626249`.
+
+- All six reused reports matched the SHA-256 digests in the approved plan and
+  the earlier run's files, and none of those iterations ran again.
+- Scan E's fourth iteration ended without a complete scan report. The runner
+  asked the same session once for only the report, and the reply passed the
+  report contract: `ReportRequest` `Recovered`, in the first attempt.
+- The review completed with a validated ledger.
+
+This verifies scan reuse and the same-session scan report request live. The
+session that got the request was not compacted, so this run does not cover a
+report request after a compaction.
